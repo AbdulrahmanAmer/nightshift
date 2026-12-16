@@ -12,7 +12,7 @@ import yaml
 from pydantic import BaseModel, ValidationError
 
 from ns_common.errors import NsError
-from ns_common.models import ClipPlanItem, Idea, PolicyCheckResult, Seo, VisualBeat
+from ns_common.models import Idea, PolicyCheckResult, Seo, VisualBeat
 from ns_common.paths import Paths, contracts_dir, repo_root
 from ns_studio.context import JobContext
 from ns_studio.text.exemplars import load_exemplars
@@ -134,20 +134,37 @@ PROMPT_SCHEMAS: dict[str, dict[str, Any]] = {
 
 
 _STR = {"type": "string"}
+MAX_WINDOW_CLIPS = 10  # the most moments asked of one transcript window
 
-# clip_select also returns the layout (a format preset id) the model picked per candidate, and why (C8), and
-# the cleaned caption text of the moment (spec 17.2; kept beside the plan, which has no field for it).
-_CLIP_ITEM = ClipPlanItem.model_json_schema()
-_CLIP_EXTRA = {"layout": _STR, "layout_reason": _STR, "caption_style": _STR, "caption_text": _STR}
-_CLIP_ITEM["properties"] = {**_CLIP_ITEM["properties"], **_CLIP_EXTRA}
+# One moment of a clip_select answer. Short on purpose: ten of them come out of one window, and everything the
+# code or a later call per clip can find out (framing, the spoken text) is not asked here (02-03).
+_SCORE = {"type": "number", "minimum": 0, "maximum": 1}
+_CLIP_ITEM: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "start_s": {"type": "number", "minimum": 0},
+        "end_s": {"type": "number", "minimum": 0},
+        "title": {**_STR, "maxLength": 100},
+        "why": {**_STR, "maxLength": 200},
+        "score": _SCORE,
+        "keywords": _arr(_STR, maxItems=6),
+        "caption_style": _STR,
+        "emphasis": _arr(_STR, maxItems=3),
+    },
+    "required": ["start_s", "end_s", "title", "why", "score"],
+}
 _INT = {"type": "integer"}
 _SEO_PROPS = Seo.model_json_schema()["properties"]
+# clip_seo: the metadata, and the clip's words as a reader expects them (spec 17.2).
+_CLIP_SEO = Seo.model_json_schema()
+_CLIP_SEO["properties"] = {**_SEO_PROPS, "caption_text": _STR}
 _SEO_TITLES = Seo.model_json_schema()
 _SEO_TITLES["properties"] = {**_SEO_PROPS, "titles": _arr(_STR, minItems=1, maxItems=8)}
 
 PROMPT_SCHEMAS.update(
     {
         "seo_titles": _SEO_TITLES,
+        "clip_seo": _CLIP_SEO,
         "long_plan": {
             "type": "object",
             "properties": {
@@ -283,12 +300,16 @@ PROMPT_SCHEMAS.update(
         "policy_check": _policy_check_schema(),
         "clip_judge": {
             "type": "object",
-            "properties": {"ok": {"type": "boolean"}, "reasons": _arr(_STR)},
-            "required": ["ok", "reasons"],
+            "properties": {
+                "ok": {"type": "boolean"},
+                "score": {"type": "number", "minimum": 0, "maximum": 10},
+                "reasons": _arr({**_STR, "maxLength": 200}, maxItems=6),
+            },
+            "required": ["ok", "score", "reasons"],
         },
         "clip_plan": {
             "type": "object",
-            "properties": {"clips": _arr(_CLIP_ITEM, minItems=1)},
+            "properties": {"clips": _arr(_CLIP_ITEM, maxItems=MAX_WINDOW_CLIPS)},
             "required": ["clips"],
         },
     }
@@ -415,7 +436,7 @@ BASE_TEMPERATURE = 0.8  # the LLM clients' default
 #: Prompts that judge instead of write. They stay cool on every pass, a regeneration too: at 0.8 the real
 #: model scored one unchanged story between 5.1 and 7.1 (GPU bench, 2026-12-16).
 JUDGE_TEMPERATURE = 0.2
-JUDGES = frozenset({"critic", "plan_review"})
+JUDGES = frozenset({"critic", "plan_review", "clip_judge"})
 RETRY_TEMPERATURE_STEP = 0.15
 MAX_TEMPERATURE = 1.1
 
@@ -431,6 +452,13 @@ def attempt_kwargs(ctx: JobContext, name: str = "") -> dict[str, Any]:
     if name in JUDGES:
         return {"temperature": JUDGE_TEMPERATURE}
     return {"temperature": attempt_temperature(ctx.attempt)} if ctx.attempt else {}
+
+
+def rendered(ctx: JobContext, name: str, **vars: Any) -> tuple[str, str]:
+    """The system and user text `call_json` sends for prompt `name` with `vars`."""
+    p = load_prompt(name)
+    all_vars = _common_vars(ctx) | vars
+    return render_system(p, **all_vars), render(p, **all_vars)
 
 
 def call_json(
@@ -453,9 +481,7 @@ def call_json(
     if not schema_key:
         raise ValueError(f"prompt {name} has no schema")
     ctx.note_prompt(name, p.version)
-    all_vars = _common_vars(ctx) | vars
-    user = render(p, **all_vars)
-    system = render_system(p, **all_vars)
+    system, user = rendered(ctx, name, **vars)
     return retry_once(
         ctx,
         lambda: ctx.services.llm.complete_json(

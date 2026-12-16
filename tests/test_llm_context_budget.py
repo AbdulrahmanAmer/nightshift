@@ -124,18 +124,14 @@ def clip_select_vars(seconds: float) -> dict[str, Any]:
     }  # fmt: skip
 
 
-def clip_select_answer(seconds: float) -> dict[str, Any]:
-    """The largest `clip_select` answer for such a window: ten candidates whose caption text together holds
-    every word of the window once."""
-    words = round(seconds * CLIP_WORDS_PER_S)
+def clip_select_answer() -> dict[str, Any]:
+    """The largest `clip_select` answer: ten moments with every field at its longest."""
     return {
         "clips": [
-            {"k": k, "start_s": 6480.0 + k * 70, "end_s": 6540.0 + k * 70, "title": prose(12),
-             "hook_line": prose(14), "why": prose(20), "score": 0.82, "speakers": [0, 1],
-             "keywords": ["staircase", "doorbell", "camera", "rain", "kitchen", "footprints"],
-             "layout": "podcast_stacked", "layout_reason": prose(14), "caption_style": "punch_yellow",
-             "emphasis": ["stairs", "camera", "footprints"], "caption_text": prose(max(1, words // 10))}
-            for k in range(1, 11)
+            {"start_s": 6480.0 + k * 70, "end_s": 6540.0 + k * 70, "title": prose(12), "why": prose(35),
+             "score": 0.82, "keywords": ["staircase", "doorbell", "camera", "rain", "kitchen", "footprints"],
+             "caption_style": "punch_yellow", "emphasis": ["stairs", "camera", "footprints"]}
+            for k in range(P.MAX_WINDOW_CLIPS)
         ]
     }  # fmt: skip
 
@@ -180,14 +176,14 @@ def worst_vars(name: str) -> dict[str, Any]:
             "snapped": True,
             "first_sentence": prose(35),
             "last_sentence": prose(35),
-            "clip_text": prose(2000)[:3000],
+            "clip_text": prose(round(179 * CLIP_WORDS_PER_S)),
         },
         "clip_select": clip_select_vars(select.WINDOW_S),
         "clip_seo": {
             "source_title": prose(20),
             "primary_keyword": "scary story",
             "clip_title": prose(12),
-            "clip_text": prose(1000)[:1500],
+            "clip_text": prose(round(179 * CLIP_WORDS_PER_S)),
         },  # fmt: skip
         "continuity": {"scope": "the whole part", "chapters": chapters},
         "critic": {
@@ -354,29 +350,23 @@ def repair_tokens(prompt: int, answer: int) -> int:
     return prompt + answer + estimate_tokens(REPAIR_LINE) + CHAT_OVERHEAD + answer
 
 
-def test_clip_selection_repairs_a_cut_answer_inside_the_floor_or_asks_the_halves(tmp_home: Path) -> None:
-    """`complete_json` sends a cut answer back once (`REPAIR_LINE`). For a whole window of nonstop fast speech
-    that request is larger than the floor; `SelectStage` then asks the window's two halves
-    (`stages_clip.split_window`), whose requests, repair included, fit."""
+def test_clip_selection_repairs_a_cut_answer_inside_the_floor(tmp_home: Path) -> None:
+    """`complete_json` sends a cut answer back once (`REPAIR_LINE`). Since the spoken text left the answer
+    (02-03) that request fits the floor for a whole window of nonstop fast speech, and a window that is cut
+    all the same is asked as two halves (`stages_clip.split_window`)."""
     needs_the_table()
     src = inspect.getsource(LlmClient.complete_json)
     assert REPAIR_LINE in src and "thinking=False" in src and "max_tokens=max_tokens" in src
     ctx = make_ctx(tmp_home, fmt="master_first")
     floor = tune.min_ctx_for(Runtime.default("cpu-dev"))
     whole = select.WINDOW_S
-    answer = estimate_tokens(json.dumps(clip_select_answer(whole)))
-    assert answer <= CLIP_SELECT_MAX_TOKENS  # the answer itself fits its limit
-    full = repair_tokens(prompt_tokens("clip_select", ctx, clip_select_vars(whole)), answer)
-    assert full > floor  # why the halves exist: the table in the report says so
-    assert hasattr(sc, "split_window"), "a cut window is lost: no split_window (before D-44 small3)"
+    answer = estimate_tokens(json.dumps(clip_select_answer()))
+    assert answer <= CLIP_SELECT_MAX_TOKENS / 2  # more than half of the limit is left to think
+    assert repair_tokens(prompt_tokens("clip_select", ctx, clip_select_vars(whole)), answer) <= floor
     halves = sc.split_window(7200.0 - whole, 7200.0)
     assert len(halves) == 2 and whole > sc.SPLIT_MIN_S
     for ws, we in halves:
-        seconds = we - ws
-        prompt = prompt_tokens("clip_select", ctx, clip_select_vars(seconds))
-        half_answer = estimate_tokens(json.dumps(clip_select_answer(seconds)))
-        assert prompt + CLIP_SELECT_MAX_TOKENS <= floor
-        assert repair_tokens(prompt, half_answer) <= floor, (ws, we)
+        assert prompt_tokens("clip_select", ctx, clip_select_vars(we - ws)) + CLIP_SELECT_MAX_TOKENS <= floor
 
 
 def test_only_clip_selection_overrides_the_answer_limit() -> None:

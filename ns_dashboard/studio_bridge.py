@@ -308,7 +308,7 @@ def clip_params_of(source_path: Path, channel_slug: str, params: dict[str, Any])
         "source": str(source_path),
         "channel": channel_slug,
         "template": str(params.get("template") or "auto"),
-        "max_clips": int(params.get("max_clips") or 6),
+        "max_clips": int(params["max_clips"]) if params.get("max_clips") else None,
         "min_s": float(params.get("min_s") or 20),
         "max_s": float(params.get("max_s") or 60),
         "rights_confirmed": bool(params.get("rights_confirmed")),
@@ -343,9 +343,7 @@ def run_clip(
     channel = get_channel(home, str(params["channel"]))
     clip_params = clip_params_of(source_path, channel.slug, params)
     clip_params.validate()
-    # the import copies the video into the clip's own folder, a linked video that was downloaded for this job
-    # too (`ImportStage` gets a file path, so it copies; the download is deleted after the import): both
-    # are on the drive twice for a moment, so `source_path` is always counted
+    # the real file is here now, a linked video's too: its length and size say what the job writes
     diskroom.require_clip_room(
         home, NsLogger("dashboard", home.logs, echo=False), max_clips=clip_params.max_clips,
         source=source_path, fake=fake,
@@ -384,7 +382,7 @@ def rerun_clip(
     new = dataclasses.replace(
         old,
         template=str(changes.get("template") or old.template),
-        max_clips=int(changes.get("max_clips") or old.max_clips),
+        max_clips=int(changes["max_clips"]) if changes.get("max_clips") else old.max_clips,
         min_s=float(changes.get("min_s") or old.min_s),
         max_s=float(changes.get("max_s") or old.max_s),
     )
@@ -393,7 +391,8 @@ def rerun_clip(
         new = dataclasses.replace(new, caption_style=str(style))
     new.validate()
     diskroom.require_clip_room(  # the later stages only: the renders
-        home, NsLogger("dashboard", home.logs, echo=False), max_clips=new.max_clips, rerun=True, fake=fake)
+        home, NsLogger("dashboard", home.logs, echo=False), max_clips=new.max_clips, rerun=True, fake=fake,
+        job_dir=home.job_dir(studio_job_id))
     ctx = with_acquirer(
         resume_clip_job(home, studio_job_id, get_channel(home, old.channel), fake=frozenset(fake)), acquirer
     )

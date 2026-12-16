@@ -185,9 +185,9 @@ class NightClock:
 
 def kit_story_files(ctx: Any, kind: str) -> None:
     """`story.json`, `plan.json` and `clips/shots.json` as the product writes them, for K3 to measure: five
-    chapters of 300 words against a budget of 300, each opening differently and showing its own clips. `kind`
-    spoils one thing: `thin` (chapter 2 has 100 words), `same` (every chapter opens alike), `reused` (every
-    shot shows one clip)."""
+    chapters of 300 words against a budget of 300, each opening differently, and 20 shots of which one shows a
+    clip again. `kind` spoils one thing: `thin` (chapter 2 has 100 words), `same` (every chapter opens alike),
+    `reused` (every shot shows one clip)."""
     chapters, plan = [], []
     for n in range(1, 6):
         words = 100 if kind == "thin" and n == 2 else 300
@@ -197,7 +197,8 @@ def kit_story_files(ctx: Any, kind: str) -> None:
         plan.append({"n": n, "title": f"Chapter {n}", "beats": ["b"], "cliff": "c", "word_budget": 300})
     ctx.write_json("story.json", {"working_title": "The House That Waited", "chapters": chapters})
     ctx.write_json("plan.json", {"target_minutes": 9, "target_words": 1500, "chapters": plan})
-    shots = [{"source": "fake", "clip_id": "c1" if kind == "reused" else f"c{i}"} for i in range(20)]
+    shots = [{"source": "fake", "clip_id": "c1" if kind == "reused" else f"c{i % 19}"}
+             for i in range(20)]  # fmt: skip
     ctx.write_json("clips/shots.json", {"long": {"total_s": 760.0, "treatment": "x", "shots": shots}})
 
 
@@ -237,8 +238,9 @@ class KitStage:
             tone_bursts(Path(ctx.file("audio/s001.wav")))
             kit_story_files(ctx, w.story_kind)
         if self.name == "kit_qc":
-            loud = qc.loudness_check(Loudness(-14.2, -1.4))
-            result = QcResult(item="long", passed=True, checks={"loudness": loud}, reason=None)
+            checks = {"loudness": qc.loudness_check(Loudness(-14.2, -1.4)),
+                      "black_frames": qc.QcCheck(passed=True, value=0, limit="0 intervals")}  # fmt: skip
+            result = QcResult(item="long", passed=True, checks=checks, reason=None)
             ctx.write_json("qc/long.json", result.model_dump(mode="json"))
             ctx.write_json("qc/report.json", {"long": qc.summary_entry(result)})
         if self.name == "kit_outbox":
@@ -683,7 +685,8 @@ class World:
         self.server = _Server(app)
         self.code: CodeProc | None = None
         self.frees_card = True
-        self.clip_status = "done"
+        self.clip_status = self.volume_status = "done"
+        self.volume_kept, self.volume_why = 3, "the moment has no ending"
         self.dashboard_down = real_engine
         self.refuse_cancel = False
         self.jobs_route_times_out = False
@@ -786,6 +789,9 @@ class World:
         from ns_common.logging import NsLogger
 
         sid = f"clip-{job_id[-6:]}"
+        if Path(str(self.dash_state.store.get(job_id).params.get("source_path"))).parent.name == "recording":
+            self.finish_volume(job_id, sid)
+            return
         if self.clip_status == "running":  # the worker never ends it (the kit's bound)
             return
         if self.clip_status == "done":
@@ -809,6 +815,39 @@ class World:
             )
         else:
             self.dash_state.store.finish(job_id, "failed", "NS-E404: every clip failed QC", None)
+
+    def finish_volume(self, job_id: str, sid: str) -> None:
+        """A clip job of a whole recording: the clipper's own report, the ledger lines of the product's
+        runner, one outputs row and one QC entry a clip."""
+        if self.volume_status == "running":
+            return
+        folder, n = self.home / "data" / "jobs" / sid, self.volume_kept
+        (folder / "qc").mkdir(parents=True, exist_ok=True)
+        row = {"title": "T", "start_s": 0.0, "end_s": 30.0, "score": 0.7}
+        report = {"target": 5, "duration_s": 3600.0, "kept": [{**row, "k": k} for k in range(1, n + 1)],
+                  "dropped": [{**row, "k": 9, "why": self.volume_why}], "unused": [],
+                  "lost_windows": [], "framing_notes": {}}  # fmt: skip
+        (folder / "clip_report.json").write_text(json.dumps(report), encoding="utf-8")
+        passed = {f"c{k}": {"passed": True, "reason": None} for k in range(1, n + 1)}
+        (folder / "qc" / "report.json").write_text(json.dumps(passed), encoding="utf-8")
+        now = datetime.now(UTC)
+        for k in range(1, n + 1):
+            Db(self.paths.db_path).execute(
+                "insert into outputs (output_id, job_id, channel, kind, k, title, path, duration_s, "
+                "created_at) values (?, ?, 'gpu-kit', 'clip', ?, 'T', ?, 30.0, ?)",
+                (f"{sid}/c{k}", sid, k, str(self.paths.outbox / f"v{k}.mp4"), now.isoformat()),
+            )  # fmt: skip
+        from ns_studio import ledger
+
+        for kind, stage in (("acquire", "clip_transcribe"), ("stage", "clip_transcribe"),
+                            ("acquire", "clip_select"), ("stage", "clip_select")):  # fmt: skip
+            ledger.write(self.paths, {"kind": kind, "at": now.isoformat(), "job_id": sid, "stage": stage,
+                                      "seconds": 40.0, "outcome": "done"}, when=now)  # fmt: skip
+        Db(self.paths.db_path).execute(
+            "update dashboard_jobs set started_at = ? where job_id = ?",
+            ((now - timedelta(seconds=600)).isoformat(), job_id),
+        )
+        self.dash_state.store.finish(job_id, "done", "Done", {"studio_job_ids": [sid], "output_ids": []})
 
     def ask(self, prompt: str) -> str | None:
         self.asked.append(prompt)
@@ -1038,7 +1077,7 @@ def test_the_kit_reads_what_the_product_writes(world: World) -> None:
     assert story["length_s"] == 760.0 and story["video"].endswith("The House That Waited.mp4")
     assert story["story_problems"] == [] and story["story_numbers"]["words"] == 1500  # 11-04
     numbers = story["story_numbers"]
-    assert numbers["distinct_openings"] == 5 and numbers["reused_shots_share"] == 0
+    assert numbers["distinct_openings"] == 5 and numbers["reused_shots_share"] == 0.05
     assert (world.ev / "story" / "story.txt").read_text(encoding="utf-8").startswith("## 1. Chapter 1")
     assert (
         (world.ev / "story" / "sheet.txt")
@@ -1066,7 +1105,7 @@ def test_the_kit_reads_what_the_product_writes(world: World) -> None:
     ("kind", "said"),
     [("thin", "chapter 2 has 100 words against a budget of 300"),
      ("same", "only 1 of 5 chapters open differently"),
-     ("reused", "95% of the shots show a clip already shown")],
+     ("reused", "95% of the shots show footage already shown")],
 )  # fmt: skip
 def test_a_video_whose_story_is_below_the_plain_limits_fails_k3_and_keeps_the_text(
     world: World, kind: str, said: str
@@ -2050,6 +2089,59 @@ def test_a_kill_after_the_clip_post_makes_no_second_clip_job(world: World) -> No
         len(world.dash_state.store.list_jobs(None, "clip", 50)) == 1 and world.state()["clip"]["found_again"]
     )
     assert world.results()["KC"] == "PASS"
+
+
+def _recording(world: World) -> Path:
+    vod = world.ev / "recording" / "vod.mp4"
+    vod.parent.mkdir(parents=True)
+    vod.write_bytes(b"mp4")
+    return vod
+
+
+def test_a_recording_is_cut_at_volume_and_its_numbers_are_the_products_own(world: World) -> None:
+    vod = _recording(world)
+    assert world.run() == 0, world.out
+    line = world.state()["steps"]["KC"]["line"]
+    assert world.results()["KC"] == "PASS" and "1 clip(s), QC 1 of 1 passed" in line, line
+    assert (
+        "3 of 5 clips from 1 h 0 min of recording in 10 min 0 s (3 min 20 s for each), 1 dropped "
+        "(1 x the moment has no ending)"
+    ) in line and "handed over 2 time(s); QC 3 of 3 passed" in line, line  # fmt: skip
+    assert "20 shots from 19 clips (1 shown again, 0 also in other videos" in line
+    assert "black parts: 0" in line
+    bodies = [c[3] for c in world.product.calls if c[:3] == ("api", "POST", "/api/jobs/clip")]
+    assert bodies[1] == {"channel": "gpu-kit", "path": str(vod), "rights_confirmed": True}  # by its length
+    facts = json.loads((world.ev / "clip" / "volume.json").read_text(encoding="utf-8"))["volume"]
+    assert facts["stages"] == {"clip_transcribe": 40.0, "clip_select": 40.0}
+    assert facts["seconds_per_clip"] == 200
+    assert facts["reports"][0]["dropped"][0]["why"] == "the moment has no ending"
+
+
+def test_without_a_recording_the_clip_step_says_volume_was_not_run(world: World) -> None:
+    assert world.run() == 0, world.out
+    line = world.state()["steps"]["KC"]["line"]
+    assert world.results()["KC"] == "PASS" and "VOLUME NOT RUN: " in line, line
+    assert str(world.ev / "recording") in line
+
+
+@pytest.mark.parametrize(("kept", "why"), [(1, "the moment has no ending"), (3, "")])
+def test_one_clip_or_a_drop_without_a_reason_is_no_proof_of_volume(world: World, kept: int, why: str) -> None:
+    _recording(world)
+    world.volume_kept, world.volume_why = kept, why
+    assert world.run() == 1, world.out
+    assert "VOLUME FAIL: " in world.state()["steps"]["KC"]["line"] and world.results()["K4"] == "PASS"
+
+
+def test_a_volume_job_the_kit_posted_is_followed_and_never_posted_twice(world: World) -> None:
+    _recording(world)
+    world.volume_status, world.say_trap = "running", "  the volume job: "
+    assert world.run() == 130, world.out
+    jid = world.state()["clip_volume"]["job_id"]
+    world.volume_status = "done"
+    world.finish_clip(jid)
+    assert world.run() == 0, world.out
+    assert jid in world.state()["steps"]["KC"]["line"] and world.results()["KC"] == "PASS"
+    assert len(world.dash_state.store.list_jobs(None, "clip", 50)) == 2
 
 
 def test_a_clip_job_past_its_bound_is_cancelled(world: World) -> None:

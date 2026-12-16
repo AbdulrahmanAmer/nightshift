@@ -65,10 +65,6 @@ def spec_for(
 
 
 # ---------- pure helpers ----------
-def test_filter_path_escapes_drive_colon_and_backslashes() -> None:
-    assert rd.filter_path(Path("C:\\Users\\x y\\c1.ass")) == "C\\:/Users/x y/c1.ass"
-
-
 def test_lerp_expr_constant_and_ramp() -> None:
     assert rd.lerp_expr([(0.0, 100.0), (2.0, 100.0)]) == "100"
     e = rd.lerp_expr([(0.0, 100.0), (1.0, 100.0), (2.0, 300.0)])
@@ -120,7 +116,8 @@ def test_graph_per_layout_contains_the_expected_filters(tmp_path: Path) -> None:
 
 def test_graph_burns_captions_when_given(tmp_path: Path) -> None:
     g = rd.build_filter_graph(spec_for("center_crop", tmp_path / "o.mp4", ass=tmp_path / "c1.ass"))
-    assert ",ass='" in g and g.index("ass=") < g.index("[vout]")
+    assert ",ass=filename='" in g and g.index("ass=") < g.index("[vout]")
+    assert "c1.ass':fontsdir='" in g  # as the story videos: libass finds the fonts shipped beside the presets
 
 
 def test_graph_without_crops_is_an_error(tmp_path: Path) -> None:

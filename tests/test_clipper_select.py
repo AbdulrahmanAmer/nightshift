@@ -374,18 +374,6 @@ def test_plan_keeps_a_ninety_character_title_at_seventy_or_less() -> None:
     assert title.startswith(plan[0].title)
 
 
-def test_to_cand_reads_and_merge_keeps_the_caption_text() -> None:
-    c = sel.to_cand({"start_s": 1, "end_s": 30, "caption_text": "  Hello, world.  "}, 100.0)
-    assert c is not None and c.caption_text == "Hello, world."
-    for bad in (None, "", "   ", 7, ["Hello"]):
-        got = sel.to_cand({"start_s": 1, "end_s": 30, "caption_text": bad}, 100.0)
-        assert got is not None and got.caption_text is None
-    a = sel.Cand(10, 40, score=0.5, caption_text="old text")
-    b = sel.Cand(12, 42, score=0.9, caption_text="new text")
-    assert sel.merge_overlaps([a, b], max_s=60)[0].caption_text == "new text"
-    assert sel.merge_overlaps([a, sel.Cand(12, 42, score=0.9)], max_s=60)[0].caption_text == "old text"
-
-
 def test_align_caption_text_restores_case_and_punctuation_and_keeps_every_asr_word() -> None:
     words = _spoken("hello there my friend today we have twenty items um left")
     text = "Hello there, my friend! Today we have 20 items left."
@@ -405,26 +393,6 @@ def test_align_caption_text_does_not_invent_or_trust_a_different_text() -> None:
     # an extra word the model added is ignored; the recogniser's words and count stay
     got = sel.align_caption_text(words, "Hello there, my dear friend! Today we have twenty items left.")
     assert got is not None and len(got) == len(words) and "dear" not in got and got[1] == "there,"
-
-
-def test_plan_carries_the_cleaned_words_of_the_kept_clips_and_only_those() -> None:
-    tr = sample()
-    span = sel.words_in(tr.words, 0.5, 50.0)
-    raw = {"clips": [
-        {"k": 1, "start_s": 0.5, "end_s": 50.0, "title": "With", "score": 0.9,
-         "caption_text": " ".join(w.w.upper() for w in span)},
-        {"k": 2, "start_s": 64.0, "end_s": 118.0, "title": "Without", "score": 0.8},
-    ]}
-    items, captions = sel.select_plan_and_captions(tr, params(), Asker(raw))
-    with_text = next(i for i in items if i.title == "With")
-    without = next(i for i in items if i.title == "Without")
-    assert list(captions) == [str(with_text.k)] and str(without.k) not in captions
-    heard = sel.words_in(tr.words, with_text.start_s, with_text.end_s)
-    shown = captions[str(with_text.k)]
-    assert len(shown) == len(heard)  # one display string per ASR word: the word timings stay
-    assert all(s in (w.w, w.w.upper()) for s, w in zip(shown, heard, strict=True))
-    assert sum(s != w.w for s, w in zip(shown, heard, strict=True)) >= len(heard) // 2
-    assert sel.select_plan(tr, params(), Asker(raw)) == items
 
 
 # ---------- a partly applied rewrite never shows garbled text (break-it round) ----------

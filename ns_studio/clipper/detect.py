@@ -18,6 +18,7 @@ import numpy as np
 from ns_common import ffmpeg
 from ns_common.errors import NsError
 from ns_common.models import FaceFrame, Rect
+from ns_studio.clipper.models import SeenFrame
 
 BoxT = tuple[int, int, int, int]  # x, y, w, h
 
@@ -35,6 +36,7 @@ TEMPLATE_NEEDS: dict[str, str] = {
     "podcast_single": "faces_1",
     "talking_head": "faces_1",
     "center_crop": "none",
+    "whole_frame": "none",
 }
 
 
@@ -87,14 +89,19 @@ def _frames_from_raw(
 def sample_range(
     video: Path, start: float, end: float, size: tuple[int, int], tmp_dir: Path, *, color: bool = False
 ) -> list[Frame]:
-    """One frame per second in [start, end) scaled to `size`."""
+    """One frame per second in [start, end) scaled to `size`.
+
+    `round=up` gives the frame that is on screen at each second; FFmpeg's default gives the one half a second
+    later, which at a scene cut is a frame of the next shot.
+    """
     tmp_dir.mkdir(parents=True, exist_ok=True)
     raw_path = tmp_dir / f"range_{int(start * 1000)}_{int(end * 1000)}.raw"
     pix = "bgr24" if color else "gray"
     ffmpeg.run(
         [
             "-ss", f"{start:.3f}", "-t", f"{max(0.5, end - start):.3f}", "-i", str(video), "-an",
-            "-vf", f"fps=1,scale={size[0]}:{size[1]}", "-f", "rawvideo", "-pix_fmt", pix, str(raw_path),
+            "-vf", f"fps=1:round=up,scale={size[0]}:{size[1]}",
+            "-f", "rawvideo", "-pix_fmt", pix, str(raw_path),
         ]
     )
     try:
@@ -476,7 +483,7 @@ def _box_inside(b: BoxT, rect: BoxT) -> bool:
 # ---------- template rule ----------
 def decide_template(requested: str, facecam: Rect | None, n_faces: int) -> tuple[str, str | None]:
     """(template, warning code). `auto` picks by facecam / stable faces; an inapplicable request falls back
-    to center_crop with `NS-W402`."""
+    to whole_frame with `NS-W402`."""
     if requested == "auto":
         if facecam is not None:
             return "gaming_facecam", None
@@ -484,7 +491,7 @@ def decide_template(requested: str, facecam: Rect | None, n_faces: int) -> tuple
             return "podcast_stacked", None
         if n_faces == 1:
             return "talking_head", None
-        return "center_crop", None
+        return "whole_frame", None
     need = TEMPLATE_NEEDS.get(requested)
     if need is None:
         raise NsError("NS-E320", f"unknown clip layout {requested!r}")
@@ -494,7 +501,7 @@ def decide_template(requested: str, facecam: Rect | None, n_faces: int) -> tuple
         or (need == "faces_1" and n_faces >= 1)
         or (need == "faces_2" and n_faces >= 2)
     )
-    return (requested, None) if ok else ("center_crop", "NS-W402")
+    return (requested, None) if ok else ("whole_frame", "NS-W402")
 
 
 # ---------- whole-video detection (analysis step) ----------
@@ -509,6 +516,7 @@ class DetectResult:
     faces: list[FaceFrame]  # one entry per sampled second; boxes follow the stable tracks, left to right
     n_stable_faces: int
     faces_detected: bool  # False when no face detector was available
+    seen: list[SeenFrame] | None = None  # every face of every sampled second, None without a detector
 
 
 @dataclass
@@ -518,7 +526,8 @@ class _Det:
 
 
 def _scale_box(b: BoxT, f: float) -> Rect:
-    return Rect(x=int(b[0] * f), y=int(b[1] * f), w=max(1, int(b[2] * f)), h=max(1, int(b[3] * f)))
+    x, y, w, h = (int(v * f) for v in b)
+    return Rect(x=max(0, x), y=max(0, y), w=max(1, w), h=max(1, h))
 
 
 def lower_third_motion(prev: np.ndarray, cur: np.ndarray, box: BoxT) -> float:
@@ -607,9 +616,15 @@ def detect_video(
             per_frame.append(dets)
             prev = f.gray
         start = end
+    seen = [
+        SeenFrame(
+            t=t, boxes=[_scale_box(d.box, scale) for d in fr], motion=[round(d.motion, 2) for d in fr]
+        )
+        for t, fr in zip(times, per_frame, strict=True)
+    ]
     tracks = cluster_faces([*spread_dets, *[[d.box for d in fr] for fr in per_frame]], size[0])
     if not tracks:
-        return DetectResult(facecam=facecam, faces=[], n_stable_faces=0, faces_detected=True)
+        return DetectResult(facecam=facecam, faces=[], n_stable_faces=0, faces_detected=True, seen=seen)
     radius = FACE_RADIUS_FRAC * size[0]
     matched = [[_closest(fr, tr, radius) for tr in tracks] for fr in per_frame]
     rows = [[m.motion if m else 0.0 for m in row] for row in matched]
@@ -622,32 +637,6 @@ def detect_video(
         )
         for i, row in enumerate(matched)
     ]
-    return DetectResult(facecam=facecam, faces=faces, n_stable_faces=len(tracks), faces_detected=True)
-
-
-# ---------- per-clip layout choice (spec 23.5 step 3) ----------
-def normalize_layout_id(name: str | None) -> str | None:
-    """`clip_gaming_facecam` (format preset id) or `gaming_facecam` -> the template name; None if unknown."""
-    if not name:
-        return None
-    n = name.strip().lower().removeprefix("clip_")
-    return n if n in TEMPLATE_NEEDS else None
-
-
-def decide_clip_template(
-    user_template: str, model_layout: str | None, facecam: Rect | None, n_faces: int
-) -> tuple[str, str | None]:
-    """Template for one clip and a warning code.
-
-    An explicit user template follows `decide_template` (not applicable -> center_crop, NS-W402). With
-    `auto`, the model's layout wins when it applies; when it does not, the section 19.4 auto rule is the
-    fallback and the warning is NS-W402.
-    """
-    if user_template != "auto":
-        return decide_template(user_template, facecam, n_faces)
-    auto, _ = decide_template("auto", facecam, n_faces)
-    wanted = normalize_layout_id(model_layout)
-    if wanted is None:
-        return auto, ("NS-W402" if model_layout else None)
-    chosen, warn = decide_template(wanted, facecam, n_faces)
-    return (chosen, None) if warn is None else (auto, "NS-W402")
+    return DetectResult(
+        facecam=facecam, faces=faces, n_stable_faces=len(tracks), faces_detected=True, seen=seen
+    )

@@ -157,7 +157,7 @@ CAMRECT = Rect(x=1, y=1, w=10, h=6)
         (CAMRECT, 3, "gaming_facecam"),
         (None, 2, "podcast_stacked"),
         (None, 1, "talking_head"),
-        (None, 0, "center_crop"),
+        (None, 0, "whole_frame"),
     ],
 )
 def test_auto_rule(facecam: Rect | None, faces: int, want: str) -> None:
@@ -181,7 +181,7 @@ def test_requested_template_applicable() -> None:
     ],
 )
 def test_inapplicable_template_falls_back_with_w402(requested: str, facecam: Rect | None, faces: int) -> None:
-    assert det.decide_template(requested, facecam, faces) == ("center_crop", "NS-W402")
+    assert det.decide_template(requested, facecam, faces) == ("whole_frame", "NS-W402")
 
 
 def test_unknown_template_is_an_error() -> None:
@@ -261,30 +261,3 @@ def test_speaking_from_motion_picks_the_moving_face_and_smooths() -> None:
     rows = [[0.0, 0.0], [4.0, 0.1], [4.0, 0.1], [0.2, 0.1]]
     assert det.speaking_from_motion(rows) == [None, 0, 0, 0]  # last row still carries half of the previous
     assert det.speaking_from_motion([]) == []
-
-
-# ---------- per-clip layout choice ----------
-def test_normalize_layout_id() -> None:
-    assert det.normalize_layout_id("clip_gaming_facecam") == "gaming_facecam"
-    assert det.normalize_layout_id(" Podcast_Stacked ") == "podcast_stacked"
-    assert det.normalize_layout_id("nope") is None and det.normalize_layout_id(None) is None
-
-
-def test_model_layout_wins_when_it_applies() -> None:
-    assert det.decide_clip_template("auto", "clip_screen_plus_cam", CAMRECT, 0) == ("screen_plus_cam", None)
-    assert det.decide_clip_template("auto", "podcast_stacked", None, 2) == ("podcast_stacked", None)
-
-
-def test_inapplicable_model_layout_falls_back_to_the_auto_rule_with_w402() -> None:
-    assert det.decide_clip_template("auto", "clip_podcast_stacked", CAMRECT, 0) == (
-        "gaming_facecam", "NS-W402")
-    assert det.decide_clip_template("auto", "bogus", None, 1) == ("talking_head", "NS-W402")
-
-
-def test_no_model_layout_uses_the_auto_rule_silently() -> None:
-    assert det.decide_clip_template("auto", None, None, 0) == ("center_crop", None)
-
-
-def test_explicit_user_template_beats_the_model() -> None:
-    assert det.decide_clip_template("center_crop", "gaming_facecam", CAMRECT, 0) == ("center_crop", None)
-    assert det.decide_clip_template("gaming_facecam", "center_crop", None, 0) == ("center_crop", "NS-W402")
