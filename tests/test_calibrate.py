@@ -504,3 +504,62 @@ def test_a_rerun_does_not_carry_an_old_human_score_onto_a_new_story(tmp_home: Pa
     cal.write_generation(paths, db, "after-dark", _make_stories([6.0]))
     rows = db.query("select story_id, human_json from calibration where channel='after-dark'")
     assert [(r["story_id"], r["human_json"]) for r in rows] == [("cal-01", None)]
+
+
+# ------------------------------------------------------------------ 04-07 follow-up: weak stories are kept
+def _below_the_bar(tmp_home: Path):
+    """A job whose critic always scores 5, under the channel's bar; and the calibration marker's name."""
+    from ns_common.llm_client import FakeLlm
+    from ns_studio.context import CALIBRATION_FILE, FIXTURES_LLM
+
+    jobs.load_stage_modules()
+    ctx = make_ctx(tmp_home)
+    assert ctx.channel.critic_bar > 5
+    low = {"scores": {k: 5 for k in cal.RUBRIC}, "fixes": ["Make it better."]}
+    ctx.services.llm = FakeLlm(FIXTURES_LLM, overrides={"critic": low})
+    return ctx, CALIBRATION_FILE
+
+
+def test_calibration_keeps_a_story_that_ends_below_the_bar_with_its_own_critique(tmp_home: Path):
+    """A story the pipeline would refuse is what the bar is calibrated on: it is scored, not failed."""
+    ctx, marker = _below_the_bar(tmp_home)
+    ctx.write_json(marker, {"calibration": True})
+    (story,) = cal.generate(lambda i: ctx, 1)
+    assert (story.failed, story.refusal, story.error_code) == (False, False, "")
+    assert story.text and story.critic_avg == pytest.approx(5.0)
+    paths, db = _env(tmp_home)
+    cal.write_generation(paths, db, "after-dark", [story])
+    row = db.one("select critic_json from calibration where story_id='cal-01'")
+    saved = json.loads(row["critic_json"])
+    assert saved["avg"] == pytest.approx(5.0) and saved["failed"] is False
+
+
+def test_a_normal_job_still_fails_below_the_bar(tmp_home: Path):
+    from ns_studio.stages import REGISTRY, run_stage
+
+    ctx, _marker = _below_the_bar(tmp_home)
+    for name in ("ideas", "plan", "draft"):
+        run_stage(ctx, REGISTRY[name], force=True)
+    with pytest.raises(NsError) as ei:
+        run_stage(ctx, REGISTRY["critic_revise"], force=True)
+    assert ei.value.code == "NS-E304"
+
+
+def test_a_real_dedupe_stop_in_a_calibration_job_stays_failed(tmp_home: Path):
+    """NS-E304 from the ideas stage (every idea too like history) is a failure, not a weak story."""
+    ctx, marker = _below_the_bar(tmp_home)
+    ctx.write_json(marker, {"calibration": True})
+    stop = NsError("NS-E304", "all 8 ideas too similar to history")
+    from ns_studio.stages import REGISTRY
+
+    real = REGISTRY["ideas"].run
+
+    def refuse(_ctx):
+        raise stop
+
+    REGISTRY["ideas"].run = refuse  # type: ignore[method-assign]
+    try:
+        (story,) = cal.generate(lambda i: ctx, 1)
+    finally:
+        REGISTRY["ideas"].run = real  # type: ignore[method-assign]
+    assert (story.failed, story.error_code, story.text) == (True, "NS-E304", "")
