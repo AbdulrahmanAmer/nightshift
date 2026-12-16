@@ -20,13 +20,14 @@ from typing import Any
 
 from ns_common import ffmpeg
 from ns_common.atomic import copy_atomic, write_text_atomic
-from ns_common.db import Db
+from ns_common.db import Db, open_studio_db
 from ns_common.errors import NsError
 from ns_common.languages import speech_model_hears
 from ns_common.logging import NsLogger
 from ns_common.paths import Paths
 from ns_studio.clipper import download_cleanup
 from ns_studio.media.diskfull import run_ffmpeg
+from ns_studio.notifications import db_note
 
 MAX_DURATION_S = 4 * 3600.0
 SIDECAR_SUFFIX = ".transcript.json"
@@ -120,7 +121,7 @@ def require_heard(model: str, language: str | None, whose: str) -> None:
     """NS-E405 when speech model `model` cannot transcribe `language`: its transcript would be nonsense, found
     out an hour later. `whose` says where the language comes from ("this channel is set to")."""
     if not speech_model_hears(model, language):
-        raise NsError("NS-E405", f"{whose} '{language}', and the installed speech model ({model}) only "
+        raise NsError("NS-E405", f"{whose} {language}, and the installed speech model ({model}) only "
                                  "understands English")
 
 
@@ -190,7 +191,7 @@ def release_old_sources(paths: Paths, log: NsLogger | None = None) -> list[str]:
     if not paths.db_path.exists():
         return []
     gone: list[str] = []
-    db = Db(paths.db_path)
+    db = open_studio_db(paths, log, note=db_note(paths))  # checked once a process
     try:
         rows = db.query("SELECT source_id, path FROM sources WHERE status = 'done'")
     except sqlite3.Error:  # no such table yet: nothing was ever imported
