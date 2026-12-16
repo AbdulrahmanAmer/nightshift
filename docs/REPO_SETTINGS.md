@@ -98,6 +98,11 @@ gh api -X PUT repos/AbdulrahmanAmer/nightshift/actions/permissions/workflow -f d
 Cutting a release (orchestrator; the full loop including the qwentts pin is under "Release loop" below): move the `## [Unreleased]` entries in `CHANGELOG.md` under `## [x.y.z]`, set `VERSION`,
 `pyproject.toml` and `ns_common.__version__` to `x.y.z`, merge to `main`, wait for green CI, then
 `git tag vX.Y.Z && git push origin vX.Y.Z`. `release.yml` fails when the tag, `VERSION` or the changelog heading disagree.
+The release preparation is these hand steps (there is no script for them, and CI only builds, signs and publishes); the
+last one before the tag is `powershell -ExecutionPolicy Bypass -File dev\release_keys.ps1 -Create -IfMissing` on the PC with the
+repository: it makes the release key and its backup when `ns_common/release_keys.py` pins none, and says so and does nothing
+when it does. CI cannot make the key (the signing step has no way to commit the public keys and no right to set a secret);
+commit `ns_common/release_keys.py` if the script changed it, then tag.
 
 ## Release loop: tag, release workflow, `bins.qwentts` pin
 
@@ -105,7 +110,8 @@ Cutting a release (orchestrator; the full loop including the qwentts pin is unde
 Release tags cannot be moved or deleted (tag ruleset above), so each step is done once, in this order.
 
 1. **Before tagging.** `main` CI is green; `VERSION`, `pyproject.toml` and `ns_common.__version__` say `0.1.0`; `CHANGELOG.md` has
-   `## [0.1.0] - <date>` with the entries under it.
+   `## [0.1.0] - <date>` with the entries under it; the release key exists (`dev\release_keys.ps1 -Create -IfMissing`, see "Cutting
+   a release" above) and `ns_common/release_keys.py` with its public keys is committed and merged.
 2. **Tag.** `git tag v0.1.0 && git push origin v0.1.0` on the green `main` commit.
 3. **Two workflows start on the tag, independently.**
    - `release.yml` (about 10 minutes): tests, the tag/`VERSION`/changelog check, `ns_dashboard/ui` build (`npm run build` also builds the installer
@@ -129,9 +135,10 @@ Release tags cannot be moved or deleted (tag ruleset above), so each step is don
 
 `release.yml` signs `Nightshift-Update-<ver>.zip` and `Nightshift-Setup-<ver>.zip` in its step "Sign" and uploads
 `<zip>.sig` beside each. The step reads one repository secret, `NS_RELEASE_SIGNING_KEY` (base64 of the 32-byte
-Ed25519 private key); no other step, job or workflow is given it. The owner creates it once with
-`dev\release_keys.ps1 -Create -BackupFolder <off the PC>` (OPERATOR.md, "The release key"), which also writes the
-two public keys into `ns_common/release_keys.py`. State of the secret: NOT SET until that step is done. Without
+Ed25519 private key); no other step, job or workflow is given it. The release preparation creates it once with
+`dev\release_keys.ps1 -Create -IfMissing` (OPERATOR.md, "The release key"; no step of the owner), which also saves the backup
+key by itself in a folder only this Windows account can read, and writes the two public keys into `ns_common/release_keys.py`.
+Setting the secret needs, per GitHub's documentation, write access to the repository and a `gh` token with the `repo` scope. State of the secret: NOT SET until that step is done. Without
 it a candidate of a commit that pins no key is published unsigned (a warning in the run summary); a final tag,
 and any tag of a commit that pins keys, fails in "Sign". The step installs `cryptography` from
 `dev/sign-requirements.txt` with `--require-hashes` and runs the shipped verifier on what it signed.
