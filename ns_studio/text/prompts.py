@@ -24,6 +24,21 @@ FIXTURES = repo_root() / "tests" / "fixtures" / "llm"
 _ENV = jinja2.Environment(
     undefined=jinja2.StrictUndefined, trim_blocks=True, lstrip_blocks=True, autoescape=False
 )
+
+
+@lru_cache(maxsize=1)
+def _labels() -> dict[str, str]:
+    return yaml.safe_load((PROMPTS_DIR.parent / "presets" / "story_labels.yaml").read_text(encoding="utf-8"))
+
+
+def label_meaning(label: str) -> str:
+    """A pool label as the model reads it: "slow burn (small wrong details pile up...)" (08b-04)."""
+    words = str(label).replace("_", " ")
+    said = _labels().get(str(label))
+    return f"{words} ({said})" if said else words
+
+
+_ENV.globals["meaning"] = label_meaning
 # The thresholds a prompt names (reading grade, beats per chapter) come from the job's story profile
 # (`_common_vars`); a caller that renders a prompt without one says what the prompts always said.
 _ENV.globals["story_profile"] = NORMAL
@@ -126,6 +141,37 @@ PROMPT_SCHEMAS.update(
             "type": "object",
             "properties": {
                 "working_title": _STR,
+                # (before the chapters: the model answers in this order, and the chapters use it. Spelled out:
+                # the references of `StoryBible`'s own schema would point outside of it here)
+                "bible": {
+                    "type": "object",
+                    "properties": {
+                        "cast": _arr(
+                            {
+                                "type": "object",
+                                "properties": {"name": _STR, "who": _STR, "wants": _STR},
+                                "required": ["name", "who", "wants"],
+                            },
+                            minItems=1,
+                            maxItems=6,
+                        ),
+                        "places": _arr(_STR, minItems=1, maxItems=6),
+                        "rules": _arr(_STR, maxItems=6),
+                        "plants": _arr(
+                            {
+                                "type": "object",
+                                "properties": {
+                                    "what": _STR,
+                                    "planted_in": {"type": "integer", "minimum": 1},
+                                    "pays_off_in": {"type": "integer", "minimum": 1},
+                                },
+                                "required": ["what", "planted_in", "pays_off_in"],
+                            },
+                            maxItems=6,
+                        ),
+                    },
+                    "required": ["cast", "places", "rules", "plants"],
+                },
                 "chapters": _arr(
                     {
                         "type": "object",
@@ -133,16 +179,32 @@ PROMPT_SCHEMAS.update(
                             "n": _INT,
                             "title": _STR,
                             "beats": _arr(_STR, minItems=1),
+                            "when": _STR,
+                            "turn": _STR,
                             "cliff": _STR,
                             "word_budget": _INT,
                         },
-                        "required": ["title", "beats", "cliff"],
+                        "required": ["title", "when", "beats", "turn", "cliff"],
                     },
                     minItems=5,
                     maxItems=7,
                 ),
             },
-            "required": ["working_title", "chapters"],
+            "required": ["working_title", "bible", "chapters"],
+        },
+        "plan_review": {
+            "type": "object",
+            "properties": {
+                "problems": _arr(
+                    {
+                        "type": "object",
+                        "properties": {"chapter": _INT, "problem": _STR, "fix": _STR},
+                        "required": ["chapter", "problem", "fix"],
+                    },
+                    maxItems=6,
+                ),
+            },
+            "required": ["problems"],
         },
         "chapter_draft": {
             "type": "object",
@@ -342,7 +404,7 @@ BASE_TEMPERATURE = 0.8  # the LLM clients' default
 #: Prompts that judge instead of write. They stay cool on every pass, a regeneration too: at 0.8 the real
 #: model scored one unchanged story between 5.1 and 7.1 (GPU bench, 2026-12-16).
 JUDGE_TEMPERATURE = 0.2
-JUDGES = frozenset({"critic"})
+JUDGES = frozenset({"critic", "plan_review"})
 RETRY_TEMPERATURE_STEP = 0.15
 MAX_TEMPERATURE = 1.1
 

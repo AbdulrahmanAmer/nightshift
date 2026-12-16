@@ -148,7 +148,11 @@ def worst_vars(name: str) -> dict[str, Any]:
     owner = prose(OWNER_WORDS)
     chapters = chapters_of(LONG_WORDS)
     plan_chapter = {"n": MAX_CHAPTERS, "title": "The Second Staircase", "beats": [prose(25)] * 8,
-                    "cliff": prose(25), "word_budget": 900}  # fmt: skip
+                    "when": prose(15), "turn": prose(30), "cliff": prose(25), "word_budget": 900}  # fmt: skip
+    bible = {"cast": [{"name": prose(3), "who": prose(20), "wants": prose(20)}] * 6,
+             "places": [prose(10)] * 6,
+             "rules": [prose(20)] * 6,
+             "plants": [{"what": prose(20), "planted_in": MAX_CHAPTERS, "pays_off_in": 1}] * 6}  # fmt: skip
     idea = {"premise": prose(60), "twist": prose(30), "setting": prose(10), "protagonist": prose(10),
             "why_chapters": prose(30)}  # fmt: skip
     concept = {"title": prose(8), "premise": owner, "cast": [prose(12)] * 8, "setting": prose(30),
@@ -160,7 +164,7 @@ def worst_vars(name: str) -> dict[str, Any]:
     by_name: dict[str, dict[str, Any]] = {
         "chapter_draft": {
             "idea": idea,
-            "plan": {"chapters": [plan_chapter] * MAX_CHAPTERS},
+            "plan": {"chapters": [plan_chapter] * MAX_CHAPTERS, "bible": bible},
             "chapter": plan_chapter,
             "summaries": [
                 {"n": i, "title": "The Second Staircase", "summary": prose(60)} for i in range(1, 12)
@@ -211,6 +215,8 @@ def worst_vars(name: str) -> dict[str, Any]:
                 "chapters": 7,
                 "chapter_budgets": [372] * 7,
             },
+            "previous": prose(1500),
+            "problems": [{"chapter": 7, "problem": prose(40), "fix": prose(40)}] * 6,
         },  # fmt: skip
         "long_seo": {
             **seo,
@@ -218,6 +224,7 @@ def worst_vars(name: str) -> dict[str, Any]:
             "opening": prose(150),
             "chapters": [{"n": c["n"], "title": c["title"], "summary": c["summary"]} for c in chapters],
         },
+        "plan_review": {"idea": idea, "plan": prose(1500)},
         "policy_check": {
             "story": long_text,
             "span_text": short_text,

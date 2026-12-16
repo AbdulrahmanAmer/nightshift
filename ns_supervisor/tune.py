@@ -118,6 +118,7 @@ CONTEXT_USES: tuple[ContextUse, ...] = (
             "story_plan",
             "story_draft",
             "long_plan",
+            "plan_review",
             "chapter_draft",
             "critic",
             "revise",

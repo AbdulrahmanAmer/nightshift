@@ -120,14 +120,14 @@ def test_t1_a_short_rewrite_that_scores_over_the_bar_is_lengthened_scored_again_
     short = _cut(full, 210)
     assert 150 < word_count(short) < 247 <= word_count(full) <= 371  # the fixture is what the card says
     ctx.services.llm = ScriptedLlm(
-        {"revise": [short]}, overrides={"critic": [BAD, GOOD, GOOD, GOOD, GOOD, GOOD, GOOD]}
+        {"revise": [short]}, overrides={"critic": [BAD, *[GOOD] * 7]}
     )
     REGISTRY["chapters_critic"].run(ctx)  # before the card: NS-E303 "length: 1xx words, allowed 247-371"
     revised = ctx.read_json("story_revised.json")["chapters"]
     text = revised[0]["text"]
     assert 247 <= word_count(text) <= 371 and _kept(short, text) >= len(split_sentences(short)) - 1
     critic_calls = _calls(ctx, "critic")
-    assert len(critic_calls) == 7  # chapter 1: draft, rewrite, repaired text; then one per chapter
+    assert len(critic_calls) == 8  # chapter 1: draft, rewrite, repaired text; one per chapter; the whole story
     assert text in critic_calls[2]["user"]
     events = ctx.log.of("length_repair")
     assert len(events) == 1
@@ -162,7 +162,7 @@ def test_t3_a_rewrite_that_comes_back_too_long_is_trimmed_and_accepted(
     full = _chapter(1)
     long = f"{full}\n\n{_chapter(2)}"
     assert word_count(long) > 371
-    ctx.services.llm = ScriptedLlm({"revise": [long]}, overrides={"critic": [BAD, *[GOOD] * 6]})
+    ctx.services.llm = ScriptedLlm({"revise": [long]}, overrides={"critic": [BAD, *[GOOD] * 7]})
     REGISTRY["chapters_critic"].run(ctx)
     assert 247 <= word_count(ctx.read_json("story_revised.json")["chapters"][0]["text"]) <= 371
     events = ctx.log.of("length_repair")

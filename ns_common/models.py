@@ -508,6 +508,28 @@ class PlanChapter(Strict):
     beats: list[str] = Field(min_length=1)
     cliff: str
     word_budget: int = Field(ge=1)
+    when: str = ""                        # where and when the chapter takes place
+    turn: str = ""                        # what is different at its end
+
+
+# What every chapter of a long story must agree on (P-02): planned once, shown to each chapter's writer.
+class StoryPerson(Strict):
+    name: str
+    who: str
+    wants: str
+
+
+class StoryPlant(Strict):
+    what: str
+    planted_in: int = Field(ge=1)
+    pays_off_in: int = Field(ge=1)
+
+
+class StoryBible(Strict):
+    cast: list[StoryPerson] = Field(min_length=1, max_length=6)
+    places: list[str] = Field(min_length=1, max_length=6)
+    rules: list[str] = Field(default=[], max_length=6)     # facts that never change: times, objects, limits
+    plants: list[StoryPlant] = Field(default=[], max_length=6)
 
 
 class Plan(Strict):
@@ -516,6 +538,7 @@ class Plan(Strict):
     target_minutes: int = Field(ge=1)
     target_words: int = Field(ge=1)
     chapters: list[PlanChapter] = Field(min_length=5, max_length=7)
+    bible: StoryBible | None = None       # none in a plan from before 0.1.16 and in an imported script
 
 
 # A sentence of a chapter with its 0-based index (the unit Shorts selection and beats address).

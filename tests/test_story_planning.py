@@ -1,0 +1,109 @@
+"""T06C: a long story is planned once for everybody (P-01, P-02, P-05, P-12), read by an editor before it is
+written (P-03), and judged as a whole (P-04); pool labels reach the model with their meaning (08b-04)."""
+
+from __future__ import annotations
+
+import json
+import shutil
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from ns_common.errors import NsError
+from ns_studio.stages import REGISTRY
+from ns_studio.text import prompts as P
+from tests.test_story_robust import BAD, FIXTURES_LLM, GOOD, ScriptedLlm, _calls, _chapter, _master
+
+PLAN = json.loads((FIXTURES_LLM / "long_plan.json").read_text(encoding="utf-8"))
+PROBLEM = {"chapter": 3, "problem": "Nothing changes in chapter 3.", "fix": "Let her lose the key."}
+
+
+def _plan_calls(ctx: Any) -> list[dict[str, Any]]:
+    return _calls(ctx, "long_plan")
+
+
+def test_the_editor_reads_the_plan_and_its_problems_are_solved_in_one_more_planning(
+    tmp_home: Path, monkeypatch: pytest.MonkeyPatch
+):
+    ctx = _master(monkeypatch, tmp_home)
+    better = {**PLAN, "working_title": "The Second Plan"}
+    ctx.services.llm = ScriptedLlm(
+        {}, overrides={"long_plan": [PLAN, better], "plan_review": {"problems": [PROBLEM]}}
+    )
+    REGISTRY["long_plan"].run(ctx)
+    first, second = _plan_calls(ctx)
+    assert "An editor read it" not in first["user"]
+    assert PROBLEM["problem"] in second["user"] and PROBLEM["fix"] in second["user"]
+    assert PLAN["chapters"][0]["turn"] in second["user"]  # with the plan it is about
+    assert ctx.read_json("plan_meta.json")["working_title"] == "The Second Plan"
+    assert ctx.read_json("plan_meta.json")["review"] == [PROBLEM]
+
+
+def test_a_good_plan_is_planned_once_and_an_unreadable_review_stops_nothing(
+    tmp_home: Path, monkeypatch: pytest.MonkeyPatch
+):
+    ctx = _master(monkeypatch, tmp_home)
+    ctx.services.llm = ScriptedLlm({})
+    REGISTRY["long_plan"].run(ctx)
+    assert len(_plan_calls(ctx)) == 1 and len(_calls(ctx, "plan_review")) == 1
+
+    class Unreadable(ScriptedLlm):
+        def complete_json(self, *, prompt_name: str, **kw: Any) -> dict:
+            if prompt_name == "plan_review":
+                raise NsError("NS-E302", "not JSON")
+            return super().complete_json(prompt_name=prompt_name, **kw)
+
+    ctx.services.llm = Unreadable({})
+    REGISTRY["long_plan"].run(ctx)
+    assert len(ctx.read_json("plan.json")["chapters"]) == 5
+
+
+def test_every_chapter_is_shown_the_people_the_places_and_the_whole_story(
+    tmp_home: Path, monkeypatch: pytest.MonkeyPatch
+):
+    ctx = _master(monkeypatch, tmp_home)
+    ctx.services.llm = ScriptedLlm({})
+    REGISTRY["long_plan"].run(ctx)
+    shutil.rmtree(ctx.job_dir / "drafts")  # the chapters of the same plan would be used again
+    REGISTRY["chapters_draft"].run(ctx)
+    plant = PLAN["bible"]["plants"][0]
+    for c in PLAN["chapters"]:
+        user = _calls(ctx, f"chapter_draft_{c['n']}")[0]["user"]
+        assert PLAN["bible"]["cast"][1]["wants"] in user and PLAN["bible"]["rules"][0] in user
+        assert all(other["turn"] in user for other in PLAN["chapters"])
+        assert "Study the craft" in user  # a good story of the channel (P-12)
+        assert "as its last sentence" not in user  # the planner's note is not the chapter's last line (P-05)
+        assert ("Plant in this chapter" in user) is (c["n"] == plant["planted_in"])
+        assert ("This pays off in this chapter" in user) is (c["n"] == plant["pays_off_in"])
+
+
+def test_a_weak_chapter_goes_on_in_its_best_version_and_the_whole_story_decides(
+    tmp_home: Path, monkeypatch: pytest.MonkeyPatch
+):
+    ctx = _master(monkeypatch, tmp_home)
+    # chapter 1 stays weak (draft and two rewrites), the other four and the whole story are good
+    ctx.services.llm = ScriptedLlm({"revise": [_chapter(1)]}, overrides={"critic": [BAD] * 3 + [GOOD] * 5})
+    REGISTRY["chapters_critic"].run(ctx)
+    report = ctx.read_json("critic.json")
+    assert report["chapters"][0]["avg"] < 8 <= report["whole"]["avg"] == report["critic_avg"]
+    last = _calls(ctx, "critic")[-1]["user"]
+    assert "a whole story of 5 chapters" in last and _chapter(5).split("\n")[0] in last
+
+
+def test_a_middle_chapter_is_not_judged_by_its_hook(tmp_home: Path, monkeypatch: pytest.MonkeyPatch):
+    ctx = _master(monkeypatch, tmp_home)
+    flat_opening = {**GOOD, "scores": {**GOOD["scores"], "hook": 2}}
+    ctx.services.llm = ScriptedLlm({}, overrides={"critic": [GOOD, flat_opening, GOOD, GOOD, GOOD, GOOD]})
+    REGISTRY["chapters_critic"].run(ctx)
+    assert _calls(ctx, "revise") == []
+
+
+def test_a_pool_label_is_sent_with_its_meaning_and_the_owners_own_as_written():
+    assert P.label_meaning("slow_burn").startswith("slow burn (small wrong details pile up")
+    assert P.label_meaning("my_own_way") == "my own way"
+    from ns_common.models import Pools
+
+    pools = Pools()
+    for label in [*pools.hooks, *pools.structures, *pools.pov_tones, *pools.pacings]:
+        assert "(" in P.label_meaning(label), label

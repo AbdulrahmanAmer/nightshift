@@ -1,5 +1,5 @@
 ---
-version: 2
+version: 3
 thinking: true
 schema: critic
 ---
@@ -10,10 +10,15 @@ Structure and hook style are wishes: a story that works without them loses at mo
 Then list at most four fixes, the most important first, as imperative sentences a writer can apply without re-planning. Return JSON only.
 ---USER---
 Channel voice notes: {{ channel.voice_notes }}
-Required structure: {{ combo.structure }}. Hook style: {{ combo.hook }}.
+Required structure: {{ meaning(combo.structure) }}. Hook style: {{ meaning(combo.hook) }}.
 Banned phrases (automatic originality penalty): {{ banned | join("; ") }}
 {% if scope is defined %}
-You are judging {{ scope }}. The cliffhangers score is about how well its last line pulls the listener into what comes next.
+You are judging {{ scope }}.
+{% if whole is defined and whole %}
+Judge it as one story: does it get worse or stranger from chapter to chapter, do people act for a reason, does every chapter change something, is the ending earned. The cliffhangers score is about how well the chapters pull into each other.
+{% else %}
+The cliffhangers score is about how well its last line pulls the listener into what comes next.
+{% endif %}
 {% endif %}
 Text:
 {{ story }}
