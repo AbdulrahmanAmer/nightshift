@@ -359,6 +359,8 @@ The zip serves both a fresh install and `ns update`. The spec's `nightshift-app-
 2. Later releases: the Update shortcut (`ns update <zip>`), which re-syncs venvs and runs `ns verify --quick`.
 3. On any failure, or when asked: the Diagnostics shortcut (`ns doctor --bundle`), then upload the Desktop zip to `diagnostics/`.
 
+**Changing the story model.** One change in `manifest.json`: the `llm`, `llm_balanced` or `llm_best` entry of `profiles.gpu` (repo, file, revision, sha256, bytes) and its `model` facts (`ns_common.models.ModelProfile`: the starting llama-server flags, whether it has an MTP draft, the context and KV type under llama.cpp's fit, memory figures, the PC memory and card it needs, what it is good for; `projector` for a model that reads pictures). Setup, updates, the engine, the Dashboard and the launchers read it from there or from the copy in `runtime.json` (`llama.model`). On an installed PC the update downloads the new file and switches inside its own check (`ns_supervisor.modelswap`); without internet or room the former model stays in use and `ns models get language` finishes the change later. The former file is never deleted: `ns update --rollback` needs it. Not covered: llama.cpp itself. Neither an update nor setup over an existing install replaces `bin\llama` when its pin changes, so a model that needs a newer llama.cpp needs that built first.
+
 **What comes back** (`nightshift-diagnostics-<date>.zip`): `logs\` (JSONL), `install_state.json`, `runtime.json`, `verify-report.json`, `nvidia-smi` output, `pip freeze` per venv, the last 3 job directories without media, and `VERSION`. No API keys, no videos, no models.
 
 **Fix-pass procedure**

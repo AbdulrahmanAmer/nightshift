@@ -136,6 +136,8 @@ STDLIB_ONLY_NS_COMMON = {
     # of settings fields added since 0.1.14, whose plain-dict rule the setup window's answers writer uses.
     "ns_common.rollback_intent",
     "ns_common.new_fields",
+    # T09: which story model a tier means and what it needs (the window reads the manifest as plain JSON)
+    "ns_common.story_model",
     # card stock-truth: the one reading of a Pexels or Pixabay answer (the setup window's key check uses it)
     "ns_common.stock_answer",
     # card version-mismatch-writes: first_start.guard, NsLogger and the window's home sentence of paths ask it

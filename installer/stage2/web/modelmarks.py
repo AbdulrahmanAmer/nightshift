@@ -34,6 +34,7 @@ from collections.abc import Iterable
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from ns_common import story_model
 from ns_common.atomic import read_text_retry, write_text_atomic
 
 RECORD = "model-check.json"
@@ -41,8 +42,6 @@ BAD = "bad hash"          # verify_downloads.BAD: the one verdict that is eviden
 SET_ASIDE = ".bad"        # a damaged model file renamed by a Repair until its replacement verifies
 #: ``downloader.WHISPER_REQUIRED``: whisper's files the step fetches even when the manifest pins no hash
 WHISPER_REQUIRED = ("config.json", "tokenizer.json")
-#: the manifest key of each story model tier (``plan.TIER_KEYS``); the GPU profile only, as ``plan_models``
-TIER_KEYS = {"small": "llm", "balanced": "llm_balanced", "best": "llm_best"}
 
 
 def record_path(home: Path) -> Path:
@@ -143,6 +142,52 @@ def _story_model(home: Path) -> str | None:
     return PurePosixPath(str(story).replace("\\", "/")).name if isinstance(story, str) and story else None
 
 
+def _llama_settings(home: Path) -> dict[str, Any] | None:
+    """``llama`` of the install's ``runtime.json``; None when it cannot be read or is a dev install's."""
+    try:
+        data = json.loads(read_text_retry(Path(home) / "config" / "runtime.json", "utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or data.get("dev_mode"):
+        return None
+    llama = data.get("llama")
+    return llama if isinstance(llama, dict) else None
+
+
+def former_model(
+    home: Path, manifest: Any, *, profile: str, tier: str, custom: dict[str, Any] | None = None
+) -> Path | None:
+    """The story model file ``runtime.json`` still uses although this version's manifest names another one
+    for the install's tier: the swap to this version's model is owed (T09). None when it is not.
+
+    Only a model Nightshift itself chose counts; one the owner named in ``runtime.json`` is never replaced.
+    Nightshift's own is known by the facts recorded with it (``llama.model.file`` is the file in use). An
+    install from before that record is known by setup's ``.ok`` marker with the hash it was downloaded with.
+    Such an install on a file another tier of this manifest
+    names picked that tier by hand when the model of its own tier is there too, and is left alone; without
+    that one, the manifest moved the model to another tier. (Whoever starts the download writes the swap
+    down first, so it stays owed once the new file is there: ``runtime_pending``, ``llama.model``.)
+    ``custom``: the owner's own GGUF, never replaced. ``manifest``: a plain dict or the model."""
+    llama = None if custom else _llama_settings(home)
+    path = Path(str((llama or {}).get("model_path") or "").replace("\\", "/"))
+    if llama is None or not path.name:
+        return None
+    models = manifest["profiles"] if isinstance(manifest, dict) else manifest.profiles
+    wanted = story_model.file_name(story_model.entry(models[profile], profile, tier))
+    if path.name.lower() == wanted.lower():
+        return None
+    record = llama.get("model")
+    if isinstance(record, dict) and str(record.get("file") or "").lower() == path.name.lower():
+        return path
+    if path.name in story_model.tier_files(manifest) and (Path(home) / "models" / "llm" / wanted).is_file():
+        return None
+    try:
+        mark = json.loads(path.with_name(path.name + ".ok").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return path if isinstance(mark, dict) and mark.get("sha256") else None
+
+
 def planned_files(
     home: Path, manifest: dict[str, Any], *, profile: str, tier: str, custom: dict[str, Any] | None = None,
     voicedesign: bool = False, voice: bool = True, dev: bool = False,
@@ -162,10 +207,11 @@ def planned_files(
     if custom:
         out.append((llm_dir / _name(custom), None))
     else:
-        entry = pm["llm"]
-        if profile == "gpu" and tier in ("balanced", "best") and pm.get(TIER_KEYS[tier]):
-            entry = pm[TIER_KEYS[tier]]
+        entry = story_model.entry(pm, profile, tier)
         out.append((llm_dir / _name(entry), entry.get("sha256")))
+        projector = story_model.projector_name(entry)
+        if projector:
+            out.append((llm_dir / projector, entry["projector"].get("sha256")))
     out.append((models / "embed" / _name(pm["embed"]), pm["embed"].get("sha256")))
     if voice:
         out += [(models / "tts" / _name(f), f.get("sha256")) for f in pm.get("tts") or []]

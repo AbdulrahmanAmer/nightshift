@@ -127,7 +127,8 @@ def validate(draft: dict[str, Any], env: Env) -> list[dict[str, Any]]:
     if custom is None and tier != "small" and not info.get("allowed", True):
         reason = info.get("reason") or "Not available on this PC"
         message = (
-            f"{TIER_NAMES[str(tier)]} needs 32 GB of memory. This PC has {env.ram_gb:g} GB"
+            f"{TIER_NAMES[str(tier)]} needs {info.get('needsRamGb', 32)} GB of memory. "
+            f"This PC has {env.ram_gb:g} GB"
             if "memory" in reason.lower() else reason
         )
         errors.append(_err("llmTier", message))

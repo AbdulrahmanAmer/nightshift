@@ -111,16 +111,302 @@
       "title": "HfRepo",
       "type": "object"
     },
+    "LlamaFlags": {
+      "additionalProperties": false,
+      "properties": {
+        "n_gpu_layers": {
+          "default": 99,
+          "title": "N Gpu Layers",
+          "type": "integer"
+        },
+        "n_cpu_moe": {
+          "default": 0,
+          "title": "N Cpu Moe",
+          "type": "integer"
+        },
+        "ctx": {
+          "default": 16384,
+          "title": "Ctx",
+          "type": "integer"
+        },
+        "kv_type": {
+          "default": "f16",
+          "enum": [
+            "f16",
+            "q8_0"
+          ],
+          "title": "Kv Type",
+          "type": "string"
+        },
+        "spec_type": {
+          "anyOf": [
+            {
+              "const": "draft-mtp",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Spec Type"
+        },
+        "spec_draft_n_max": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Spec Draft N Max"
+        },
+        "threads": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Threads"
+        }
+      },
+      "title": "LlamaFlags",
+      "type": "object"
+    },
+    "LlmFile": {
+      "additionalProperties": false,
+      "properties": {
+        "repo": {
+          "title": "Repo",
+          "type": "string"
+        },
+        "file": {
+          "title": "File",
+          "type": "string"
+        },
+        "sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sha256"
+        },
+        "bytes": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Bytes"
+        },
+        "revision": {
+          "default": "main",
+          "title": "Revision",
+          "type": "string"
+        },
+        "model": {
+          "$ref": "#/$defs/ModelProfile",
+          "default": {
+            "file": "",
+            "can": [
+              "text"
+            ],
+            "mtp": null,
+            "flags": null,
+            "fit_ctx": 16384,
+            "fit_kv": "q8_0",
+            "mtp_draft_mb": 1180,
+            "kv_mb_per_1k_ctx": 64,
+            "tok_s": null,
+            "load_s": null,
+            "min_ram_gb": 16,
+            "min_vram_mb": 0,
+            "recommended": false,
+            "about": ""
+          }
+        },
+        "projector": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HfFile"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "repo",
+        "file"
+      ],
+      "title": "LlmFile",
+      "type": "object"
+    },
+    "ModelProfile": {
+      "additionalProperties": false,
+      "properties": {
+        "file": {
+          "default": "",
+          "title": "File",
+          "type": "string"
+        },
+        "can": {
+          "default": [
+            "text"
+          ],
+          "items": {
+            "enum": [
+              "text",
+              "image",
+              "video"
+            ],
+            "type": "string"
+          },
+          "title": "Can",
+          "type": "array"
+        },
+        "mtp": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mtp"
+        },
+        "flags": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LlamaFlags"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "fit_ctx": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": 16384,
+          "title": "Fit Ctx"
+        },
+        "fit_kv": {
+          "anyOf": [
+            {
+              "enum": [
+                "f16",
+                "q8_0"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "q8_0",
+          "title": "Fit Kv"
+        },
+        "mtp_draft_mb": {
+          "default": 1180,
+          "minimum": 0,
+          "title": "Mtp Draft Mb",
+          "type": "integer"
+        },
+        "kv_mb_per_1k_ctx": {
+          "default": 64,
+          "minimum": 0,
+          "title": "Kv Mb Per 1K Ctx",
+          "type": "integer"
+        },
+        "tok_s": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tok S"
+        },
+        "load_s": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Load S"
+        },
+        "min_ram_gb": {
+          "default": 16,
+          "minimum": 1,
+          "title": "Min Ram Gb",
+          "type": "integer"
+        },
+        "min_vram_mb": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Min Vram Mb",
+          "type": "integer"
+        },
+        "recommended": {
+          "default": false,
+          "title": "Recommended",
+          "type": "boolean"
+        },
+        "about": {
+          "default": "",
+          "title": "About",
+          "type": "string"
+        }
+      },
+      "title": "ModelProfile",
+      "type": "object"
+    },
     "ProfileModels": {
       "additionalProperties": false,
       "properties": {
         "llm": {
-          "$ref": "#/$defs/HfFile"
+          "$ref": "#/$defs/LlmFile"
         },
         "llm_balanced": {
           "anyOf": [
             {
-              "$ref": "#/$defs/HfFile"
+              "$ref": "#/$defs/LlmFile"
             },
             {
               "type": "null"
@@ -131,7 +417,7 @@
         "llm_best": {
           "anyOf": [
             {
-              "$ref": "#/$defs/HfFile"
+              "$ref": "#/$defs/LlmFile"
             },
             {
               "type": "null"
@@ -142,7 +428,7 @@
         "story_llm": {
           "anyOf": [
             {
-              "$ref": "#/$defs/HfFile"
+              "$ref": "#/$defs/LlmFile"
             },
             {
               "type": "null"

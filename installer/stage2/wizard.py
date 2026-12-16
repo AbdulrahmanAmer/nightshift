@@ -42,7 +42,7 @@ from installer.stage2.state import StateStore
 from installer.stage2.sysinfo import free_gb, load_preflight, sample_preflight
 from installer.stage2.ui import Ui
 from installer.stage2.web.filesdir import beside as files_beside
-from ns_common import __version__
+from ns_common import __version__, story_model
 from ns_common.commandline import render
 from ns_common.config import load_manifest
 from ns_common.errors import NsError
@@ -145,7 +145,8 @@ class Wizard:
                 return EXIT_HALTED
         ctx.state.complete()
         ctx.log.info("wizard_end", warnings=len(ctx.warnings))
-        write_console_install_report(self.ctx.paths, outcome="done", version=__version__)
+        write_console_install_report(self.ctx.paths, outcome="done", version=__version__,
+                                     llm=story_model.installed_row(self.ctx.paths.home))
         return EXIT_OK
 
     # ---- one step ----
@@ -308,6 +309,7 @@ class Wizard:
             write_console_install_report(
                 ctx.paths, outcome="failed", version=__version__,
                 last_error={"code": failure.code, "message": failure.message, "detail": failure.detail},
+                llm=story_model.installed_row(ctx.paths.home),
             )
             ui.say(f"Send the nightshift-diagnostics zip from your Desktop. Error code: {failure.code}")
             return EXIT_FAILED

@@ -13,6 +13,9 @@ All notable changes to Nightshift are recorded here. The format follows
 - The dashboard's header names what is not real: fake engines, a fake voice, placeholder footage or a test copy.
 
 ### Changed
+- The story model is one entry of `manifest.json`: an update or setup moves an install to the new model, keeps the
+  former file, and can go back. Without internet or room the former model stays in use.
+- `ns models get language` fetches this version's story model for an install that stayed on the former one.
 - `studio run --fake-services=tts` (or any other single service) leaves the other engines real: they are started and
   swapped on the card as in a normal run.
 - `dev/prove.py` works on any PC without naming its tools and its lock.
@@ -28,6 +31,8 @@ All notable changes to Nightshift are recorded here. The format follows
 - A finished Short is kept when its length misses the one planned but is still sensible (half to twice of it).
 - A chapter changed for continuity is brought to its length instead of ending the job.
 - A stopped Short goes on from the drafts it had.
+- A game or browser that holds the graphics card's memory no longer undoes an update.
+- The night's time estimates forget the times of a former story model.
 - A part without a visual plan takes its footage from its own words and the channel's mood, not always "eerie".
 - The smaller diagnostics zip hides the PC's names, folders and anything shaped like a key.
 - A log file that cannot be written no longer stops a job, and an FFmpeg that hangs ends with a clear error.

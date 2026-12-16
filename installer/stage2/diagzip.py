@@ -15,6 +15,7 @@ import os
 import zipfile
 from functools import partial
 from pathlib import Path
+from typing import Any
 
 from ns_common.atomic import (
     copy_atomic,
@@ -56,12 +57,13 @@ def _step_row(st: object) -> dict[str, object]:
 
 def write_console_install_report(
     paths: Paths, *, outcome: str, version: str, last_error: dict[str, object] | None = None,
-    when: dt.datetime | None = None,
+    when: dt.datetime | None = None, llm: dict[str, Any] | None = None,
 ) -> Path | None:
     """``logs\\install-report.json`` for a console or unattended run (the setup window writes its own).
 
     Built from ``config\\install_state.json`` (every step with its status and finish time) so the owner gets
-    the same file whichever way setup ran; ``None`` when there is no state yet or the folder is not writable.
+    the same file whichever way setup ran (``llm``: ``story_model.installed_row``); ``None`` when there is
+    no state yet or the folder is not writable.
     """
     state_file = paths.config / "install_state.json"
     try:
@@ -93,6 +95,7 @@ def write_console_install_report(
         "last_error": last_error,
         # designed or cloned voices that did not speak in the setup test (s08): the voice, why, the way out
         "voice_warnings": _voice_warnings(paths),
+        "llm": llm,
         "answers": answers,
     }
     try:

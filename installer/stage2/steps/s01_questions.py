@@ -43,7 +43,7 @@ from installer.stage2.sysinfo import (
 from installer.stage2.web import shortcuts_view
 from installer.stage2.web.pathcheck import FOLDER_FOREIGN, folder_kind, foreign_warning, layout_problem
 from installer.stage2.winenv import HOME_VAR, run_ps, set_user_env, user_path
-from ns_common import diskneed
+from ns_common import diskneed, story_model
 from ns_common import stock_answer as sa
 from ns_common.errors import NsError
 from ns_common.pathrules import ascii_problem
@@ -455,20 +455,24 @@ class S01Questions(Step):
         custom = None if ctx.dev_mode else raw.get("llm_custom") or None      # a dev install stubs Small only
         custom_need = diskneed.custom_entry(custom)   # the window's rule; a malformed entry is reported below
         # Balanced is the recommended default; a PC under 32 GB of RAM starts on Small (the fallback).
-        default_tier = recommended_tier(ram)
+        default_tier = recommended_tier(ram, ctx.manifest)
         if custom:
             tier = "small"          # llm_custom replaces the tier's model; no RAM rule applies
         else:
             if default_tier == "small" and raw.get("llm_tier") in (None, ""):
-                ctx.ui.say(f"This PC has {ram:.0f} GB of memory, so Small is selected. Balanced needs 32 GB.")
+                needs = story_model.min_ram_gb(ctx.manifest, "balanced")
+                ctx.ui.say(f"This PC has {ram:.0f} GB of memory, so Small is selected. Balanced needs "
+                           f"{needs} GB.")
             asked = self._asked(ctx, "llm_tier", "LLM size: small, balanced or best?", default_tier)
             tier = str(asked or default_tier)
         if ctx.dev_mode:
             tier = "small"          # stubs of the Small model; the RAM rule below does not apply
-        if tier not in ("small", "balanced", "best"):
+        if tier not in story_model.TIERS:
             raise AnswersError(f"llm_tier must be small, balanced or best, not {tier!r}")
-        if tier != "small" and ram < 31:
-            raise AnswersError(f"llm_tier '{tier}' needs 32 GB of RAM; this PC has {ram:.0f} GB")
+        model = story_model.entry(ctx.manifest.profiles["gpu"], "gpu", tier)
+        if tier != "small" and not story_model.enough_ram(model, ram):
+            needs = story_model.min_ram_gb(ctx.manifest, tier)
+            raise AnswersError(f"llm_tier '{tier}' needs {needs} GB of RAM; this PC has {ram:.0f} GB")
         merged["llm_tier"] = tier
 
         home = self._pick_home(ctx, tier, custom_need)

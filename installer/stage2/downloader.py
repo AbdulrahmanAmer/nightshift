@@ -57,10 +57,11 @@ import httpx
 from installer.stage2.devmode import STUB_BYTES
 from installer.stage2.errors import make_error
 from installer.stage2.web.filesdir import KIT_HINT, copy_checked, find, label, take, url_leaf
+from ns_common import story_model
 from ns_common.avblock import is_blocked_error
 from ns_common.errors import NsError
 from ns_common.logging import NsLogger
-from ns_common.models import HfFile, LlmCustom, Manifest
+from ns_common.models import HfFile, LlmCustom, LlmFile, Manifest
 from ns_common.paths import Paths
 from ns_common.sizes import size_text
 
@@ -931,6 +932,15 @@ def _hf_item(f: HfFile, dest_dir: Path, revision: str | None = None) -> Download
     )
 
 
+def language_items(entry: LlmFile, dest_dir: Path) -> list[DownloadItem]:
+    """The story model's file, and its projector when it reads pictures (``story_model.projector_name``)."""
+    items = [_hf_item(entry, dest_dir)]
+    name = story_model.projector_name(entry)
+    if entry.projector is not None and name is not None:
+        items.append(replace(_hf_item(entry.projector, dest_dir), name=name, dest=dest_dir / name))
+    return items
+
+
 def custom_item(custom: LlmCustom, dest_dir: Path) -> DownloadItem:
     """The user-named GGUF: downloaded from the repository's main branch, with no pinned SHA256 (NS-W113)."""
     name = Path(custom.file).name
@@ -1047,14 +1057,9 @@ def plan_models(
     """
     paths = Paths(Path(home))
     pm = manifest.profiles[profile]
-    llm = pm.llm
-    if profile == "gpu":
-        if tier == "balanced" and pm.llm_balanced is not None:
-            llm = pm.llm_balanced
-        elif tier == "best" and pm.llm_best is not None:
-            llm = pm.llm_best
-    llm_item = custom_item(custom, paths.models_llm) if custom else _hf_item(llm, paths.models_llm)
-    items = [llm_item, _hf_item(pm.embed, paths.models_embed)]
+    items = [custom_item(custom, paths.models_llm)] if custom else language_items(
+        story_model.entry(pm, profile, tier), paths.models_llm)
+    items.append(_hf_item(pm.embed, paths.models_embed))
     if include_voice:
         items += [_hf_item(f, paths.models_tts) for f in pm.tts]
         if include_voicedesign:

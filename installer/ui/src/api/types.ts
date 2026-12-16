@@ -87,8 +87,9 @@ export interface TierInfo {
   file: string | null;               // GGUF file name
   llmBytes: number;                  // download size of the model file
   totalBytes: number;                // whole download for this tier
-  vramLeftGb: number | null;         // video memory a 16 GB card has left for context: 16 GB - file - 0.6 GB (negative = larger than the card)
-  recommended: boolean;              // Balanced
+  vramLeftGb: number | null;         // video memory this PC's card has left for context: the card - file - 0.6 GB (negative = larger than the card)
+  recommended: boolean;              // the size setup suggests (manifest.json)
+  about: string;                     // what the model is good for (manifest.json)
   needFreeGb: number;
   needsRamGb: number;
   allowed: boolean;
@@ -102,7 +103,7 @@ export interface InstallPlan {
   unknownCount: number;              // items whose size is learned when the download starts
   needFreeGb: number;
   estimate: { downloadMin: number; installMin: number; label: string };   // label: "About 1 hour"
-  recommendedTier: Tier;             // balanced from 32 GB of memory, else small (the fallback)
+  recommendedTier: Tier;             // the recommended size when this PC has the memory it needs, else small (the fallback)
   tiers: Record<Tier, TierInfo>;
 }
 

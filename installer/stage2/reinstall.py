@@ -47,10 +47,12 @@ from installer.stage2.runtime_cfg import (
     build_runtime,
     ensure_baseline,
     existing_runtime,
+    former_model,
     install_kind,
 )
 from installer.stage2.secrets import KEY_NAMES
 from installer.stage2.web.answers_view import KEPT_NAME
+from ns_common import story_model
 from ns_common.atomic import write_text_atomic
 from ns_common.commandline import typed
 from ns_common.config import load_channel, save_channel
@@ -273,8 +275,7 @@ def apply(ctx: StepContext, kept: dict[str, Any], ans: InstallerAnswers, diff: l
 
 def _manifest_models(ctx: StepContext) -> set[str]:
     """File names of the language models that setup itself puts in runtime.json (any tier, any profile)."""
-    files = [f for pm in ctx.manifest.profiles.values() for f in (pm.llm, pm.llm_balanced, pm.llm_best)]
-    return {Path(f.file).name for f in files if f is not None}
+    return story_model.tier_files(ctx.manifest)
 
 
 def _few(names: tuple[str, ...], most: int = 8) -> str:
@@ -314,7 +315,9 @@ def _runtime(ctx: StepContext, keys: set[str], compared: bool) -> list[str]:
         # With no kept answers to compare (the saved file was deleted to start over) the model is the
         # evidence: one of setup's own files, for another tier than the answers name, is from the earlier
         # install.
-        asked = bool(keys & {"llm_tier", "llm_custom"}) or (not compared and was in _manifest_models(ctx))
+        # And this version may name another model for the same tier (10a-02): nothing in the answers changed.
+        asked = (bool(keys & {"llm_tier", "llm_custom"}) or (not compared and was in _manifest_models(ctx))
+                 or former_model(ctx) is not None)
         if asked and was != now:
             owed["llama"] = True
             ctx.clear_flags("tuned")
