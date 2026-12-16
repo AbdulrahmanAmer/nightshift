@@ -117,14 +117,16 @@ def apply_engine_test(ctx: StepContext, rt: Runtime) -> None:
 
     ``build_runtime`` writes them only when runtime.json does not exist yet, so a re-run or an upgrade over an
     existing runtime.json would keep the old values and the answer would silently do nothing. The footage
-    and tiny-story switches follow their answers both ways; the fake voice engine is set only when asked,
-    because without the answer nothing here knows which real engine the earlier steps chose.
+    and tiny-story switches follow their answers both ways, and so does the fake voice: without the answer a
+    "fake" left by an earlier engine test goes back to the engine ``build_runtime`` would choose.
     """
     rt.fake_footage = ctx.fake_footage
     rt.tiny_story = ctx.tiny_story
     rt.fake_gpu = ctx.fake_gpu      # only on a test install: anywhere else s01 said NS-W121 and it stays off
     if ctx.fake_voice:
         rt.tts.engine = "fake"
+    elif rt.tts.engine == "fake":
+        rt.tts.engine = "reference" if ctx.flag("tts_fallback", False) else "qwentts"
 
 
 def channel_from_answers(ans: InstallerAnswers) -> Channel:
