@@ -56,7 +56,7 @@ SOUTH: dict[str, Any] = {
 
 @pytest.fixture(autouse=True)
 def _roomy_drive(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The swap asks how much room the drive has: the answer of the PC the tests run on must not decide them."""
+    """The swap asks how much room the drive has: the PC the tests run on must not decide that."""
     monkeypatch.setattr(modelswap.shutil, "disk_usage", lambda p: SimpleNamespace(free=10**12))
 
 
