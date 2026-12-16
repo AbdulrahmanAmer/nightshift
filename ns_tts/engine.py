@@ -664,6 +664,7 @@ class QwenttsEngine:
     """
 
     name = "qwentts"
+    runs_programs = True  # one request may run several, with moments between them (the cancel route waits)
 
     def __init__(
         self,

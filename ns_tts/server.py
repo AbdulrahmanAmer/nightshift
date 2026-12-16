@@ -368,11 +368,13 @@ def create_app(engine: Engine, library: VoiceLibrary, *, log: NsLogger | None = 
     def speech_cancel() -> dict[str, bool]:
         """Stop the request that is running (its client timed out, or the owner pressed Cancel): kills its
         program. A design or a clone runs two, one after the other, so a cancel that comes between them waits
-        for the next one; it never reaches into the request after it."""
+        for the next one; it never reaches into the request after it. An engine that speaks in this process
+        has no program to wait for: the caller learns at once that nothing could be stopped."""
         cancel = getattr(engine, "cancel", None)
         stopped = bool(cancel()) if callable(cancel) else False
         mine, end = running[0], time.monotonic() + CANCEL_WAIT_S
-        while callable(cancel) and not stopped and running == [mine, True] and time.monotonic() < end:
+        waits = getattr(engine, "runs_programs", False)
+        while waits and callable(cancel) and not stopped and running == [mine, True] and time.monotonic() < end:
             time.sleep(0.05)
             stopped = running == [mine, True] and bool(cancel())
         if log:
