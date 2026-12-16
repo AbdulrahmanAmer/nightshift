@@ -828,5 +828,5 @@ def test_the_ui_build_job_runs_the_page_tests_the_shards_must_skip():
     job = text.split("\n  ui-build:", 1)[1].split("\n  # ", 1)[0]
     assert 'NS_REQUIRE_UI_TESTS: "1"' in job
     assert "pytest -q tests/test_dashboard_pages_logic.py" in job
-    assert "tests/test_dashboard_channel_switch.py" in job  # (skipped in the shards: they have no node_modules)
+    assert "tests/test_dashboard_channel_switch.py" in job  # (no node_modules in the shards)
     assert job.index("npm ci") < job.index("test_dashboard_pages_logic.py")
