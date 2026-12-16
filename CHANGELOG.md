@@ -13,6 +13,11 @@ All notable changes to Nightshift are recorded here. The format follows
 - The dashboard's header names what is not real: fake engines, a fake voice, placeholder footage or a test copy.
 
 ### Changed
+- The card's needs are measured while an engine works, and two models stay on the card together only when their
+  measured needs fit; an estimate never counts.
+- A clip job writes its titles beside the selection, so the story model is loaded once.
+- The chat answers during a job: with the job's own model while it is loaded, else it says who has the card and how
+  long that usually takes.
 - The story model is one entry of `manifest.json`: an update or setup moves an install to the new model, keeps the
   former file, and can go back. Without internet or room the former model stays in use.
 - `ns models get language` fetches this version's story model for an install that stayed on the former one.
@@ -26,6 +31,8 @@ All notable changes to Nightshift are recorded here. The format follows
   no USB stick and no step of the owner. The backup is saved first, in a folder only that Windows account can read.
 
 ### Fixed
+- A hand-over of the card that fails leaves no lease and no half-started engine, and its time limits come from one place.
+- The final wording is checked before it is voiced, while the story model is still loaded.
 - A short network or engine outage no longer ends a video: the step is tried again and goes on from what it saved.
   Finished footage, chapters and Shorts are kept.
 - A job such an outage did stop is continued by the next night, on at most three nights, then it waits for Retry.
