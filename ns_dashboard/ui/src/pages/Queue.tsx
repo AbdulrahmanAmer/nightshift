@@ -11,7 +11,7 @@ import { api } from "../lib/api";
 import { dayInline, doneWords, MAKES_VIDEO, fmtClock, fmtDay, fmtDur, fmtWhen, kindLabel, nightComes, plural, stageWords, stoppedAt, store } from "../lib/format";
 import type { ChannelSummary, InterruptedJob, Job, LeftForTime, MorningNote, Output, OutputDetail, Run } from "../lib/types";
 import { cx } from "../ui/kit";
-import { jobNow, ownerWords, visibleEvents } from "../lib/jobWords";
+import { jobNow, jobTitle, ownerWords, visibleEvents } from "../lib/jobWords";
 import { queueHash, tabFromQuery } from "../lib/route";
 import { JobError } from "../ui/JobError";
 import { LoadFailure } from "../ui/LoadFailure";
@@ -40,11 +40,7 @@ export function Poster({ o, className, portrait }: { o: Pick<Output, "title" | "
   return <Scene seed={o.title} kind={o.kind === "clip" ? "clip" : "story"} w={p ? 900 : 1600} h={p ? 1600 : 900} className={className} title={`Still for ${o.title}`} />;
 }
 
-export function jobTitle(j: Job, channelName: (s?: string | null) => string) {
-  if (j.kind === "apply_voice") return j.params?.name ? `Making the voice ${j.params.name}` : "Making the setup voice";
-  if (j.kind === "clip") return (j.params?.title ?? j.title) ? `Clips from ${j.params?.title ?? j.title}` : `Clips for ${channelName(j.channel)}`;
-  return (j.params?.title ?? j.title) || `Story video for ${channelName(j.channel)}`;
-}
+export { jobTitle };
 const kindIcon = (k: string): IconName => (k === "long" ? "monitor" : k === "short" ? "phone" : "scissors");
 const partOfDay = () => { const h = new Date().getHours(); return h < 5 ? "Good night" : h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening"; };
 

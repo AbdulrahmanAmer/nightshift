@@ -331,3 +331,34 @@ def test_library_and_queue_follow_the_address():
     queue = (SRC / "pages" / "Queue.tsx").read_text(encoding="utf-8")
     assert "tabFromQuery(route.query.get(\"tab\")" in lib and "libraryHash(" in lib
     assert "useState<Tab>((route.query" not in queue and "queueHash(" in queue
+
+
+# ---------------------------------------------------------------- 09-10 every kind of job has its own title
+
+def test_verify_learn_and_series_part_are_not_story_videos(tmp_path: Path):
+    got = run_ts(tmp_path, 'import { jobTitle } from "@/lib/jobWords";' + JOB + """
+const name = (s?: string | null) => (s === "night-desk" ? "Night Desk" : s || "");
+const t = (o: any) => jobTitle(job(o), name);
+console.log(JSON.stringify({
+  verifyQuick: t({ kind: "verify", channel: null, params: { quick: true } }),
+  verifyFull: t({ kind: "verify", channel: null, params: { quick: false } }),
+  verifyBare: t({ kind: "verify", channel: null, params: {} }),
+  learnFile: t({ kind: "learn", channel: null, params: { csv_path: "C:/x/y.csv", filename: "Content-Shorts.csv" } }),
+  learnBare: t({ kind: "learn", channel: null, params: {} }),
+  partTitled: t({ kind: "series_part", params: { title: "The Lighthouse - Part 02", part_n: 2 } }),
+  partBare: t({ kind: "series_part", params: {} }),
+  run: t({ kind: "run", params: { title: "The Doorbell" } }),
+  runBare: t({ kind: "run", params: {} }),
+  clip: t({ kind: "clip", params: { title: "Stream night" } }),
+  clipBare: t({ kind: "clip", params: {} }),
+  voice: t({ kind: "apply_voice", params: { name: "Warm" } }),
+  voiceBare: t({ kind: "apply_voice", params: {} }),
+}));
+""")
+    assert got["verifyQuick"] == "Quick self-check" and got["verifyFull"] == "Full self-check" and got["verifyBare"] == "Self-check"
+    assert got["learnFile"] == "Reading the results file Content-Shorts.csv" and got["learnBare"] == "Reading the results file"
+    assert got["partTitled"] == "The Lighthouse - Part 02"
+    assert got["partBare"] == "A series part for Night Desk"
+    assert got["run"] == "The Doorbell" and got["runBare"] == "Story video for Night Desk"
+    assert got["clip"] == "Clips from Stream night" and got["clipBare"] == "Clips for Night Desk"
+    assert got["voice"] == "Making the voice Warm" and got["voiceBare"] == "Making the setup voice"

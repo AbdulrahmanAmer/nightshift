@@ -45,3 +45,16 @@ export function jobErrorView(j: { result?: { error?: { code?: string; hint?: str
  *  `legacyHidden` is what this browser hid before the server kept it (localStorage `ns-dismissed-events`): still hidden, never written again. */
 export const visibleEvents = <J extends { job_id: string; status: string; dismissed_at?: string | null }>(jobs: J[], legacyHidden: string[] = []): J[] =>
   jobs.filter((j) => !["queued", "running"].includes(j.status) && !j.dismissed_at && !legacyHidden.includes(j.job_id));
+
+/** The line a job goes by in every list (Job events, Create, the bell, Render jobs): its own title, else words for what the kind of job does. No kind is "a story video" by default. */
+export function jobTitle(j: { kind: string; channel: string | null; params?: { title?: string; [k: string]: any } | null; title?: string }, channelName: (s?: string | null) => string): string {
+  const p = j.params ?? {}; const title = p.title ?? j.title;
+  switch (j.kind) {
+    case "apply_voice": return p.name ? `Making the voice ${p.name}` : "Making the setup voice";
+    case "clip": return title ? `Clips from ${title}` : `Clips for ${channelName(j.channel)}`;
+    case "verify": return p.quick === true ? "Quick self-check" : p.quick === false ? "Full self-check" : "Self-check";
+    case "learn": return p.filename ? `Reading the results file ${p.filename}` : "Reading the results file";
+    case "series_part": return title || `A series part for ${channelName(j.channel)}`;
+    default: return title || `Story video for ${channelName(j.channel)}`;
+  }
+}
