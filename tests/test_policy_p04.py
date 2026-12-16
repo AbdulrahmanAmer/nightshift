@@ -251,7 +251,7 @@ def test_idea_is_not_classified_without_policy_gates(tmp_home: Path):
 @pytest.mark.parametrize("name", ["story_plan", "story_draft", "chapter_draft"])
 def test_draft_prompts_carry_the_policy_rules_and_a_new_version(name: str):
     p = P.load_prompt(name)
-    assert p.version == 2
+    assert p.version >= 2
     assert "{{ policy_rules }}" in (P.PROMPTS_DIR / f"{name}.md").read_text(encoding="utf-8")
 
 

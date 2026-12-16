@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import random
 import re
@@ -154,10 +155,11 @@ def now_iso() -> str:
     return datetime.now(UTC).isoformat()
 
 
-def critic_numbers(critique: dict[str, Any]) -> tuple[float, float]:
-    """Average and minimum of the seven rubric scores of a critic answer."""
+def critic_numbers(critique: dict[str, Any], *, leave_out: tuple[str, ...] = ()) -> tuple[float, float]:
+    """Average and minimum of the seven rubric scores of a critic answer; `leave_out` names scores that do not
+    belong to the text (a middle chapter has no hook to judge)."""
     try:
-        scores = [float(critique["scores"][k]) for k in RUBRIC_KEYS]
+        scores = [float(critique["scores"][k]) for k in RUBRIC_KEYS if k not in leave_out]
     except (KeyError, TypeError, ValueError) as e:
         raise NsError("NS-E302", f"critic answer lacks rubric scores: {e}") from e
     return sum(scores) / len(scores), min(scores)
@@ -615,14 +617,26 @@ def write_draft(ctx: JobContext, plan: dict[str, Any], budget: Budget, ask: floa
     return call_text(ctx, "story_draft", plan=plan, budget=budget).strip()
 
 
-#: The drafts of a Short's plan and the critic's answer to each, in the order they were written (P-20).
+#: The drafts of a Short's plan and the critic's answer to each, in the order they were written (P-20), with
+#: the idea, plan and generation they belong to (`of`).
 DRAFTS_FILE = "working/drafts.json"
 
 
-def _saved_drafts(ctx: JobContext, first: str) -> list[dict[str, Any]]:
+def _drafts_of(ctx: JobContext) -> str:
+    """What the saved drafts were written from: the next idea, or a regeneration, starts with none."""
+    parts = [ctx.file(name).read_bytes() for name in ("idea.json", "plan.json") if ctx.file(name).exists()]
+    return hashlib.sha256(b"\n".join([*parts, str(ctx.generation).encode()])).hexdigest()
+
+
+def _save_drafts(ctx: JobContext, of: str, drafts: list[dict[str, Any]]) -> None:
+    ctx.write_json(DRAFTS_FILE, {"of": of, "drafts": drafts})
+
+
+def _saved_drafts(ctx: JobContext, of: str, first: str) -> list[dict[str, Any]]:
     """The drafts an earlier, stopped run of the stage saved, when they began with the same draft."""
     try:
-        saved = ctx.read_json(DRAFTS_FILE)
+        data = ctx.read_json(DRAFTS_FILE)
+        saved = data["drafts"] if data["of"] == of else []
         if saved[0]["text"] == first and all(isinstance(d["text"], str) and "critique" in d for d in saved):
             return list(saved)
     except (OSError, ValueError, KeyError, IndexError, TypeError):
@@ -648,12 +662,13 @@ def best_draft(
     best: Scored | None = None
     seen: set[str] = set()
     ask, scored = 1.0, 0
-    kept = _saved_drafts(ctx, text)
+    of = _drafts_of(ctx)
+    kept = _saved_drafts(ctx, of, text)
     for n in range(1, MAX_DRAFTS + 1):
         seen.add(text)
         if n > len(kept):
             kept.append({"text": text, "critique": None})
-            ctx.write_json(DRAFTS_FILE, kept)
+            _save_drafts(ctx, of, kept)
         broken = check(text)
         ctx.log.info(
             "draft", n=n, words=word_count(text), asked=round(budget.words * ask),
@@ -664,7 +679,7 @@ def best_draft(
             if critique is None:
                 critique = call_json(ctx, "critic", story=text, banned=load_banned())
                 kept[n - 1]["critique"] = critique
-                ctx.write_json(DRAFTS_FILE, kept)
+                _save_drafts(ctx, of, kept)
             this = Scored(text, critique, *critic_numbers(critique))
             ctx.log.info("critic", avg=this.avg, low=this.low, attempt=scored, job_id=ctx.job_id)
             scored += 1
@@ -691,6 +706,11 @@ def _plan_beats(ctx: JobContext) -> list[str]:
     if not isinstance(beats, list):
         return []
     return [str(b.get("summary") or b.get("name") or "") if isinstance(b, dict) else str(b) for b in beats]
+
+
+#: The best version of a Short that stayed under the bar and its critique, written before NS-E304: the story
+#: is not made into a video, but `studio calibrate` sets the bar from such stories too.
+BELOW_BAR_FILE = "working/below_bar.json"
 
 
 class CriticReviseStage:
@@ -767,6 +787,7 @@ class CriticReviseStage:
                 best = this
             assert best is not None
             if revisions >= 2:
+                ctx.write_json(BELOW_BAR_FILE, {"text": best.text, "critique": best.critique})
                 raise NsError(
                     "NS-E304", f"critic avg {best.avg:.1f} low {best.low:.0f} after {revisions} revisions"
                 )

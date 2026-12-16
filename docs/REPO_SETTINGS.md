@@ -7,7 +7,7 @@ Applied on 2026-11-01 with `gh api` using the owner's token; every command is re
 
 | Setting | Value | Why |
 |---|---|---|
-| Required status checks | `lint`, `types`, `test`, `ui-build`, `powershell-parse`, `scope-check` | The jobs of `.github/workflows/ci.yml` that decide merge safety (`scope-check` runs on pull requests only; `ui-build` rebuilds `ns_dashboard/ui` with node 20 and fails when the committed `ns_dashboard/static` differs). `bundle` reports but does not block. Names must equal the job ids in ci.yml. `test` is the job that gathers the unit-test shards `test-shard (1/12)` to `(12/12)` and `test-collect` (they are not required themselves): it always runs, and fails when any of them failed, was skipped or was cancelled, or when the shards did not together run exactly the unsharded collection (`dev/ci_shards.py verify`). A docs-only pull request (H-11; `dev/ci_changes.py decide` in the job `changes`: only `docs/**`, top-level `*.md` and `contracts/CHANGE_REQUESTS.md` changed) runs no shard: `test` then gathers `test-docs` (the test files that read documents) and passes only when they ran and passed, saying how many; `types` and `ui-build` still report, with one step that says "docs-only change: not applicable" (a skipped required job would count as passed without saying why); `lint`, `powershell-parse` and `scope-check` run as always. |
+| Required status checks | `lint`, `types`, `test`, `ui-build`, `powershell-parse`, `scope-check` | The jobs of `.github/workflows/ci.yml` that decide merge safety (`scope-check` runs on pull requests only; `ui-build` rebuilds `ns_dashboard/ui` with node 20 and fails when the committed `ns_dashboard/static` differs). `bundle` reports but does not block. Names must equal the job ids in ci.yml. `test` is the job that gathers the unit-test shards `test-shard (1/14)` to `(14/14)` and `test-collect` (they are not required themselves): it always runs, and fails when any of them failed, was skipped or was cancelled, or when the shards did not together run exactly the unsharded collection (`dev/ci_shards.py verify`). A docs-only pull request (H-11; `dev/ci_changes.py decide` in the job `changes`: only `docs/**`, top-level `*.md` and `contracts/CHANGE_REQUESTS.md` changed) runs no shard: `test` then gathers `test-docs` (the test files that read documents) and passes only when they ran and passed, saying how many; `types` and `ui-build` still report, with one step that says "docs-only change: not applicable" (a skipped required job would count as passed without saying why); `lint`, `powershell-parse` and `scope-check` run as always. |
 | Require branches to be up to date | off | Builders on disjoint paths would otherwise rebase constantly. |
 | Force pushes | forbidden | History of published branches is never rewritten (ENGINEERING section 5). |
 | Branch deletion | forbidden | |
@@ -19,7 +19,7 @@ Applied on 2026-11-01 with `gh api` using the owner's token; every command is re
 Read the checks by name, not by count: a docs-only pull request and a code pull request show different sets.
 A docs-only pull request is one whose changes are all `docs/**`, top-level `*.md` or `contracts/CHANGE_REQUESTS.md`
 and touch none of the CI machinery (`dev/ci_changes.py`, `dev/ci_shards.py`, `dev/ci_shard_weights.json`,
-`.github/`); every other pull request is a code pull request. The twelve shards are `SHARDS` in `dev/ci_shards.py`.
+`.github/`); every other pull request is a code pull request. The fourteen shards are `SHARDS` in `dev/ci_shards.py`.
 
 | Check name (as GitHub shows it) | Required | Docs-only pull request | Code pull request |
 |---|---|---|---|
@@ -31,7 +31,7 @@ and touch none of the CI machinery (`dev/ci_changes.py`, `dev/ci_shards.py`, `de
 | `scope-check` | yes | pass | pass |
 | `test` | yes | pass: "docs-only change: N document tests ran, the code suite was not run" | pass: every shard and `test-collect` passed and ran the whole collection |
 | `test-docs` | no | pass | skipped |
-| `test-shard (1/12)` ... `test-shard (12/12)` | no | one skipped entry named `test-shard (${{ matrix.shard }}/12)` (a matrix skipped before it expands) | twelve entries, each pass |
+| `test-shard (1/14)` ... `test-shard (14/14)` | no | one skipped entry named `test-shard (${{ matrix.shard }}/14)` (a matrix skipped before it expands) | fourteen entries, each pass |
 | `test-collect` | no | skipped | pass |
 | `bundle` | no | skipped | pass |
 
@@ -91,13 +91,18 @@ gh api -X PUT repos/AbdulrahmanAmer/nightshift/actions/permissions/workflow -f d
 
 | File | Trigger | What |
 |---|---|---|
-| `.github/workflows/ci.yml` | pull request; push to `main` and to tags; nightly schedule | `changes` (the docs-only decision), `lint`, `types`, `test` (gathers `test-shard (1/12)` to `(12/12)` and `test-collect`, or `test-docs` on a docs-only pull request), `ui-build`, `powershell-parse`, `bundle`; `scope-check` on pull requests only. A pull request branch is tested by its `pull_request` run alone (a push to it starts nothing a second time); a branch with no pull request has no CI until one is opened, and a draft pull request runs it. |
-| `.github/workflows/release.yml` | tag `v*` | tests (the same twelve shards and the same proof, no marker filter: a full run; a tag run has no docs-only path), UI build (node 20) and check, `dev/make_bundle.ps1`, GitHub Release (body from `dev/release_notes.md` plus the changelog entries) with `Nightshift-Setup-<ver>.zip`, `Nightshift-Update-<ver>.zip` and a `.sha256` for each (v0.1.0 and v0.1.1 used `Nightshift-<ver>.zip`, `.sha256`, `nightshift-app-<ver>.zip`) |
+| `.github/workflows/ci.yml` | pull request; push to `main` and to tags; nightly schedule | `changes` (the docs-only decision), `lint`, `types`, `test` (gathers `test-shard (1/14)` to `(14/14)` and `test-collect`, or `test-docs` on a docs-only pull request), `ui-build`, `powershell-parse`, `bundle`; `scope-check` on pull requests only. A pull request branch is tested by its `pull_request` run alone (a push to it starts nothing a second time); a branch with no pull request has no CI until one is opened, and a draft pull request runs it. |
+| `.github/workflows/release.yml` | tag `v*` | tests (the same fourteen shards and the same proof, no marker filter: a full run; a tag run has no docs-only path), UI build (node 20) and check, `dev/make_bundle.ps1`, GitHub Release (body from `dev/release_notes.md` plus the changelog entries) with `Nightshift-Setup-<ver>.zip`, `Nightshift-Update-<ver>.zip` and a `.sha256` for each (v0.1.0 and v0.1.1 used `Nightshift-<ver>.zip`, `.sha256`, `nightshift-app-<ver>.zip`) |
 | `.github/workflows/build-qwentts.yml` | `workflow_dispatch`, tag `v*` | builds `Nightshift-VoiceEngine-win-cuda-x64.zip` (v0.1.0: `qwentts-win-cuda-x64.zip`) on `windows-2022` (see "qwentts build") |
 
 Cutting a release (orchestrator; the full loop including the qwentts pin is under "Release loop" below): move the `## [Unreleased]` entries in `CHANGELOG.md` under `## [x.y.z]`, set `VERSION`,
 `pyproject.toml` and `ns_common.__version__` to `x.y.z`, merge to `main`, wait for green CI, then
 `git tag vX.Y.Z && git push origin vX.Y.Z`. `release.yml` fails when the tag, `VERSION` or the changelog heading disagree.
+The release preparation is these hand steps (there is no script for them, and CI only builds, signs and publishes); the
+last one before the tag is `powershell -ExecutionPolicy Bypass -File dev\release_keys.ps1 -Create -IfMissing` on the PC with the
+repository: it makes the release key and its backup when `ns_common/release_keys.py` pins none, and says so and does nothing
+when it does. CI cannot make the key (the signing step has no way to commit the public keys and no right to set a secret);
+commit `ns_common/release_keys.py` if the script changed it, then tag.
 
 ## Release loop: tag, release workflow, `bins.qwentts` pin
 
@@ -105,7 +110,8 @@ Cutting a release (orchestrator; the full loop including the qwentts pin is unde
 Release tags cannot be moved or deleted (tag ruleset above), so each step is done once, in this order.
 
 1. **Before tagging.** `main` CI is green; `VERSION`, `pyproject.toml` and `ns_common.__version__` say `0.1.0`; `CHANGELOG.md` has
-   `## [0.1.0] - <date>` with the entries under it.
+   `## [0.1.0] - <date>` with the entries under it; the release key exists (`dev\release_keys.ps1 -Create -IfMissing`, see "Cutting
+   a release" above) and `ns_common/release_keys.py` with its public keys is committed and merged.
 2. **Tag.** `git tag v0.1.0 && git push origin v0.1.0` on the green `main` commit.
 3. **Two workflows start on the tag, independently.**
    - `release.yml` (about 10 minutes): tests, the tag/`VERSION`/changelog check, `ns_dashboard/ui` build (`npm run build` also builds the installer
@@ -129,9 +135,10 @@ Release tags cannot be moved or deleted (tag ruleset above), so each step is don
 
 `release.yml` signs `Nightshift-Update-<ver>.zip` and `Nightshift-Setup-<ver>.zip` in its step "Sign" and uploads
 `<zip>.sig` beside each. The step reads one repository secret, `NS_RELEASE_SIGNING_KEY` (base64 of the 32-byte
-Ed25519 private key); no other step, job or workflow is given it. The owner creates it once with
-`dev\release_keys.ps1 -Create -BackupFolder <off the PC>` (OPERATOR.md, "The release key"), which also writes the
-two public keys into `ns_common/release_keys.py`. State of the secret: NOT SET until that step is done. Without
+Ed25519 private key); no other step, job or workflow is given it. The release preparation creates it once with
+`dev\release_keys.ps1 -Create -IfMissing` (OPERATOR.md, "The release key"; no step of the owner), which also saves the backup
+key by itself in a folder only this Windows account can read, and writes the two public keys into `ns_common/release_keys.py`.
+Setting the secret needs, per GitHub's documentation, write access to the repository and a `gh` token with the `repo` scope. State of the secret: NOT SET until that step is done. Without
 it a candidate of a commit that pins no key is published unsigned (a warning in the run summary); a final tag,
 and any tag of a commit that pins keys, fails in "Sign". The step installs `cryptography` from
 `dev/sign-requirements.txt` with `--require-hashes` and runs the shipped verifier on what it signed.

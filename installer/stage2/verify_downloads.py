@@ -43,6 +43,8 @@ from installer.stage2.downloader import (
     hashed_at,
     human_bytes,
     is_done,
+    language_items,
+    marker_digest,
     pinned_sha256,
     plan_bins,
     plan_models,
@@ -50,8 +52,9 @@ from installer.stage2.downloader import (
 )
 from installer.stage2.state import load_flags
 from installer.stage2.web import modelmarks
+from ns_common import story_model
 from ns_common.config import load_install_state, load_manifest, load_runtime
-from ns_common.models import Manifest
+from ns_common.models import Answers, LlmFile, Manifest
 from ns_common.paths import Paths, repo_root
 
 OK = "ok"
@@ -146,6 +149,36 @@ def story_item(manifest: Manifest, profile: str, paths: Paths) -> DownloadItem |
     return item if story and Path(story).name == item.dest.name else None
 
 
+def former_model(paths: Paths, manifest: Manifest, profile: str, answers: Answers) -> Path | None:
+    """``modelmarks.former_model`` for an install, from its answers."""
+    custom = {"file": answers.llm_custom.file} if answers.llm_custom is not None else None
+    return modelmarks.former_model(
+        paths.home, manifest, profile=profile, tier=answers.llm_tier, custom=custom)
+
+
+def former_item(path: Path) -> DownloadItem:
+    """The story model an install still uses, checked against what setup wrote down when it verified it (its
+    manifest entry went with the former version)."""
+    return DownloadItem(
+        name=path.name, url="", dest=path, sha256=marker_digest(path), size=_marker_size(path)
+    )
+
+
+def owed_model(paths: Paths, app_path: Path | None = None) -> tuple[Path, LlmFile] | None:
+    """(the story model this install uses, this version's entry for its tier) while the swap is owed, else
+    None, also when the install cannot be read (whoever needs its files says so)."""
+    try:
+        answers = build_answers(load_raw(paths.config / "answers.json"), saved=True)
+        manifest = load_manifest((app_path or repo_root()) / "manifest.json")
+        profile = load_install_state(paths).profile or "gpu"
+        former = former_model(paths, manifest, profile, answers)
+    except (OSError, ValueError, KeyError):
+        return None
+    if former is None:
+        return None
+    return former, story_model.entry(manifest.profiles[profile], profile, answers.llm_tier)
+
+
 def plan_for_install(paths: Paths, app_path: Path | None = None) -> list[DownloadItem]:
     """The files setup downloaded for this install. Raises ``AnswersError`` when setup never got that far."""
     answers_file = paths.config / "answers.json"
@@ -158,14 +191,22 @@ def plan_for_install(paths: Paths, app_path: Path | None = None) -> list[Downloa
     flags = load_flags(paths)
     pair = flags.get("llama_pair")
     story = story_item(manifest, profile, paths) if not state.dev_mode else None
-    return plan_bins(
-        manifest, profile, paths.home, include_code=answers.install_code,
-        llama_pair=pair if isinstance(pair, str) else None,
-    ) + plan_models(
+    models = plan_models(
         manifest, profile, answers.llm_tier, paths.home, custom=answers.llm_custom,
         include_voicedesign=wants_voicedesign(answers), dev=state.dev_mode,
         include_voice=not (answers.fake_voice and not state.dev_mode),
-    ) + ([story] if story is not None else [])
+    )
+    former = former_model(paths, manifest, profile, answers)
+    if former is not None and former.is_file():
+        # this version has another story model and the install is still on the one before it (T09): the files
+        # of THIS install are checked, the one it loads among them; the new one is not missing, it is owed
+        new = {i.name for i in language_items(story_model.entry(
+            manifest.profiles[profile], profile, answers.llm_tier), paths.models_llm)}
+        models = [former_item(former), *(i for i in models if i.name not in new)]
+    return plan_bins(
+        manifest, profile, paths.home, include_code=answers.install_code,
+        llama_pair=pair if isinstance(pair, str) else None,
+    ) + models + ([story] if story is not None else [])
 
 
 def model_items(paths: Paths, app_path: Path | None = None) -> list[DownloadItem]:

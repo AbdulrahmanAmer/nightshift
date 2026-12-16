@@ -28,6 +28,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -38,6 +39,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path, PurePosixPath
+from typing import Any
 
 import psutil
 import yaml
@@ -62,7 +64,8 @@ from ns_common.models import Channel, InstallState, Runtime
 from ns_common.paths import Paths
 from ns_common.uv import find_uv, home_uv, uv_env
 from ns_common.venv_extras import DEV_VENV_EXTRAS, NO_DEPS, VENV_EXTRAS, extras_suffix
-from ns_supervisor import releases, stopping, update_job
+from ns_supervisor import check_names as names
+from ns_supervisor import modelswap, releases, stopping, update_job
 from ns_supervisor.childenv import child_env, window_flags
 
 PRESERVE = (".git", "config", "answers.json")
@@ -187,6 +190,8 @@ class UpdateEnv:
     holder_wait_s: float = HOLDER_WAIT_S
     #: Where a progress line of the waits goes (the worker's log, which its progress window shows).
     say: Callable[[str], None] = field(default=lambda line: None)
+    #: The pause before the check is run again because other programs held the card's memory (`_check_new`).
+    pause: Callable[[float], None] = time.sleep
 
 
 @dataclass
@@ -1476,9 +1481,7 @@ def _update_app(zip_path: Path, app: Path, env: UpdateEnv, *, paths: Paths) -> U
         env.sync(app)
         clear_record(paths, app, log)    # W7: every venv holds the new program
         at = "the check of the new version"
-        since = time.time()
-        if not env.verify(app):
-            raise _verify_error(paths, since)
+        notes += _check_new(paths, app, env, log)
         at = "the re-registration of the nightly task"
         notes += env.reregister(app)
         notes += _voice_notes(paths)
@@ -2241,22 +2244,78 @@ def _run(cmd: list[str], env: dict[str, str] | None = None) -> tuple[int, str]:
     return r.returncode, " | ".join((r.stderr or r.stdout).strip().splitlines()[-3:])
 
 
+def _failed_rows(paths: Paths, since: float) -> list[dict[str, Any]]:
+    """The failed rows of the verify step just run (`logs\\verify-report.json`, written at or after `since`:
+    an older report is not this run's). Empty when there is none to read."""
+    f = paths.logs / "verify-report.json"
+    try:
+        if f.stat().st_mtime < since - 1:
+            return []
+        data = json.loads(read_text_retry(f, "utf-8-sig"))
+    except (OSError, ValueError):
+        return []
+    checks = data.get("checks") if isinstance(data, dict) else None
+    rows = checks if isinstance(checks, list) else []
+    return [c for c in rows if isinstance(c, dict) and c.get("passed") is False]
+
+
+#: How often, and after what pause, the check of a new version is run again when nothing but the graphics
+#: card's memory, held by other programs, failed it.
+MEMORY_TRIES, MEMORY_PAUSE_S = 2, 45.0
+_IDLE_ROWS = (names.VRAM_IDLE, "bench.idle_vram_mb")
+
+
+def only_memory(rows: list[dict[str, Any]]) -> bool:
+    """08a-02: every failed row is about the card's memory and none about the program: a model that other
+    programs left no room for (NS-E208), the rows that only lacked that model, and the memory in use after
+    the unload, which another program's use moves as well."""
+    full = {str(c.get("name")) for c in rows if str(c.get("log") or "").startswith("NS-E208")}
+
+    def is_memory(c: dict[str, Any]) -> bool:
+        if c.get("name") in full or c.get("name") in _IDLE_ROWS:
+            return True
+        lacked = re.search(r" is not available \(see the (\S+) check\)", str(c.get("log") or ""))
+        return lacked is not None and lacked[1] in full
+
+    return bool(rows) and all(is_memory(c) for c in rows)
+
+
+def _check_new(paths: Paths, app: Path, env: UpdateEnv, log: NsLogger) -> list[str]:
+    """The check of the version just put in place: what to tell the owner, or the error that puts the
+    previous version back.
+
+    A card whose memory a game or a browser holds says nothing about the new version (08a-02): the check is
+    run again, and when only that still fails the update stays. Not when this update changed the story model:
+    then the card may be too small for it, and only the former model is known to run here."""
+    first = since = time.time()
+    good = env.verify(app)
+    for _ in range(MEMORY_TRIES):
+        if good or not only_memory(_failed_rows(paths, since)):
+            break
+        log.warn("update_check_memory", verify_failed(paths, since))
+        env.say(f"Other programs use the graphics card's memory. The check runs again in "
+                f"{MEMORY_PAUSE_S:.0f} seconds: close games and browsers with many tabs.")
+        env.pause(MEMORY_PAUSE_S)
+        since = time.time()
+        good = env.verify(app)
+    swap = modelswap.result_since(paths, first)
+    notes = [swap.said] if swap.said else []
+    if good:
+        return notes
+    if swap.state == modelswap.MOVED or not only_memory(_failed_rows(paths, since)):
+        raise _verify_error(paths, since)
+    log.warn("update_kept_memory", verify_failed(paths, since))
+    return [*notes, "warning: the new version is in place, but its check could not finish because other "
+            "programs used the graphics card's memory. Close them and run 'ns verify --quick': "
+            f"{verify_failed(paths, since)}"]
+
+
 def verify_failed(paths: Paths, since: float) -> str:
     """F67: which checks of the verify step just run failed, with their numbers and log line, from the report
     it wrote (`logs\\verify-report.json`, written at or after `since`: an older report is not this run's).
     "" when there is none to read (the step then failed before writing it)."""
-    f = paths.logs / "verify-report.json"
-    try:
-        if f.stat().st_mtime < since - 1:
-            return ""
-        data = json.loads(read_text_retry(f, "utf-8-sig"))
-    except (OSError, ValueError):
-        return ""
-    checks = data.get("checks") if isinstance(data, dict) else None
     out: list[str] = []
-    for c in checks if isinstance(checks, list) else []:
-        if not isinstance(c, dict) or c.get("passed") is not False:
-            continue
+    for c in _failed_rows(paths, since):
         line = str(c.get("name") or "a check")
         measured = [f"{c['value']}"] if c.get("value") is not None else []
         if c.get("limit"):
@@ -2408,11 +2467,9 @@ def _git_update(
         env.sync(app)
         clear_record(paths, app, log)
         at = "the check of the new version"
-        since = time.time()
-        if not env.verify(app):
-            raise _verify_error(paths, since)
+        checked = _check_new(paths, app, env, log)
         at = "the re-registration of the nightly task"
-        notes = env.reregister(app) + _voice_notes(paths)
+        notes = checked + env.reregister(app) + _voice_notes(paths)
     except RecordLeft as e:     # the commit and its environments are good: not undone, nothing started
         raise record_left_error(
             f"The update to {current_version(app)} was applied (was {old_version}). ", e, updated=True

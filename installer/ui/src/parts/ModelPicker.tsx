@@ -1,6 +1,6 @@
 // The story model picker of the Choices screen (docs/design/installer-ui.md section 2.3): one card per tier with the model
-// from manifest.json, its download size, the video memory it leaves for context on a 16 GB card, what it is good for and a
-// "Recommended" badge on Balanced. An optional extra card (Other: a Hugging Face file the owner names) sits in the same group.
+// from manifest.json, its download size, the video memory it leaves for context, what it is good for and a "Recommended"
+// badge (all from the server's plan). An optional extra card (Other: a Hugging Face file the owner names) sits in the same group.
 import type { ReactNode } from "react";
 import { Badge } from "@ref12";
 import { cx } from "@dash/ui/kit";
@@ -43,7 +43,7 @@ function TierCard({ tier, info, checked, disabled, onPick }: { tier: Tier; info:
         <span className="font-medium">{t.picker.download(gbNum(info.llmBytes))}</span>
         {vram && <span className="text-ds-text-2">{vram}</span>}
       </span>
-      <span className="text-ds-xs leading-ds-normal text-ds-text-2">{t.picker.goodFor[tier]}</span>
+      <span className="text-ds-xs leading-ds-normal text-ds-text-2">{info.about}</span>
       {!info.allowed && <Badge tone="danger" size="sm" className="self-start">{info.reason ?? t.picker.notAllowed}</Badge>}
     </label>
   );

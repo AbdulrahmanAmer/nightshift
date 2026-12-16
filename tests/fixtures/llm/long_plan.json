@@ -1,5 +1,34 @@
 {
   "working_title": "The Doorbell Camera",
+  "bible": {
+    "cast": [
+      {
+        "name": "The nurse",
+        "who": "a night nurse who lives alone and tells the story",
+        "wants": "to know who stands on her porch at 3:12"
+      },
+      {
+        "name": "Hale",
+        "who": "her elderly neighbor",
+        "wants": "to keep the street quiet"
+      }
+    ],
+    "places": [
+      "a small house with a dry front porch",
+      "a motel room off the highway"
+    ],
+    "rules": [
+      "The camera pings at 3:12 every night.",
+      "Every recording carries the date of the next day."
+    ],
+    "plants": [
+      {
+        "what": "the hall light that she never leaves on",
+        "planted_in": 2,
+        "pays_off_in": 5
+      }
+    ]
+  },
   "chapters": [
     {
       "n": 1,
@@ -10,7 +39,9 @@
         "She comes home at dawn and finds wet bare footprints on the dry porch."
       ],
       "cliff": "The footprints cross the porch and stop at her front door; none lead away.",
-      "word_budget": 310
+      "word_budget": 310,
+      "when": "the house, at night",
+      "turn": "She can no longer call it a prank."
     },
     {
       "n": 2,
@@ -21,7 +52,9 @@
         "The new recordings show the figure and, through the open doorway, her hall light switched on."
       ],
       "cliff": "A wrong detail: the hall light is on, and she never leaves it on.",
-      "word_budget": 310
+      "word_budget": 310,
+      "when": "the house, at night",
+      "turn": "She knows that someone is inside her house."
     },
     {
       "n": 3,
@@ -32,7 +65,9 @@
         "The next recording shows an answer written on the note in her own handwriting."
       ],
       "cliff": "Reveal: the recordings come from tomorrow and the reply is in her handwriting.",
-      "word_budget": 310
+      "word_budget": 310,
+      "when": "the house, at night",
+      "turn": "She knows that the recordings come from tomorrow."
     },
     {
       "n": 4,
@@ -43,7 +78,9 @@
         "At a motel she opens the 3:12 recording."
       ],
       "cliff": "The figure's left hand wears the same white gauze and clips.",
-      "word_budget": 310
+      "word_budget": 310,
+      "when": "the house, at night",
+      "turn": "She knows that the figure is hurt where she is hurt."
     },
     {
       "n": 5,
@@ -54,7 +91,9 @@
         "A second figure steps out of her open front door and reaches for the bell."
       ],
       "cliff": "She understands the pattern; the story loops back to the nightly ping.",
-      "word_budget": 310
+      "word_budget": 310,
+      "when": "the house, at night",
+      "turn": "She opens the door."
     }
   ]
 }

@@ -9,6 +9,8 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
+from ns_common import story_model
+
 SCHEMA = 1
 REPORT_NAME = "install-report.json"
 DONE_STEP = ("done", "skipped", "warning")
@@ -191,6 +193,7 @@ def build_install_report(
             "includeVoicedesign": view.get("includeVoicedesign"),
         },
         "engines": {
+            "llm": story_model.row(runtime),
             "tts": (runtime.get("tts") or {}).get("engine"),
             "ttsDevice": (runtime.get("tts") or {}).get("device"),
             "whisperDevice": (runtime.get("whisper") or {}).get("device"),

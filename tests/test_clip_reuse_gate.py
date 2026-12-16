@@ -136,6 +136,20 @@ def test_a_clip_twice_in_one_video_fails_e613(tmp_home: Path):
     assert ei.value.code == "NS-E613" and "twice in long" in str(ei.value)
 
 
+def test_two_parts_of_one_clip_are_not_a_repeat_but_the_same_part_is(tmp_home: Path):
+    """T12: one long clip may fill several shots; only footage that is seen again counts as a repeat."""
+    first, second = _shot("a"), _shot("a", start=2.0)  # each takes 2 s of the file
+    ctx = make_ctx(tmp_home)
+    _write_shots(ctx, "clips/shots.json", {"s1": [first, {**second, "ss": 2.6}]})
+    _gate(ctx)
+    assert _result(ctx)["passed"] and "NS-W405" not in _result(ctx)["detail"]
+    overlap = make_ctx(tmp_home)
+    _write_shots(overlap, "clips/shots.json", {"s1": [first, {**second, "ss": 1.0}]})
+    with pytest.raises(NsError) as ei:
+        _gate(overlap)
+    assert ei.value.code == "NS-E613" and "twice in s1" in str(ei.value)
+
+
 def test_a_short_may_use_the_clips_of_its_own_master(tmp_home: Path):
     ctx = make_ctx(tmp_home, fmt="master_first")
     _write_shots(ctx, "clips/shots.json", {"long": [_shot("a"), _shot("b", start=2.0)]})
@@ -261,7 +275,9 @@ def test_pipeline_clips_stage_then_final_gate(tmp_home: Path, monkeypatch: pytes
     ]
     ClipsStage().run(ctx)
     picks = ctx.read_json("clips/shots.json")["s1"]["shots"]
-    assert len(picks) == 5 and not any(s["relaxed"] for s in picks)
+    assert len(picks) == 5
+    # fresh footage is never an NS-W405 pick, also when one clip fills two shots with parts of its own (T12)
+    assert not any(s["relaxed"] for s in picks)
     now = datetime.now(UTC)
     _gate(ctx, now)
     assert _result(ctx)["passed"]

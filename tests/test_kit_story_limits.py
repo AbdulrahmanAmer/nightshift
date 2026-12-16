@@ -72,7 +72,7 @@ def test_openings_and_reused_footage_have_their_own_limits(tmp_path: Path) -> No
     assert _in(tmp_path, "c", words=[300] * 5, clips=at_limit) == []
     over = [f"c{i}" for i in range(6)] + ["c0", "c1", "c2", "c3"]
     assert _in(tmp_path, "d", words=[300] * 5, clips=over) == [
-        "40% of the shots show a clip already shown (at most 30%)"
+        "40% of the shots show footage already shown (at most 30%)"
     ]
 
 
@@ -89,3 +89,17 @@ def test_the_limits_are_written_in_one_place() -> None:
     limits: dict[str, Any] = kit.STORY_LIMITS
     assert set(limits) == {"min_chapters", "words_vs_budget_min", "words_vs_budget_max",
                            "distinct_openings_min", "reused_shots_max"}  # fmt: skip
+
+
+def test_parts_of_one_long_clip_are_not_footage_seen_again(tmp_path: Path) -> None:
+    """The footage rules (T12) fill several shots from one clip, each with a part of its own: only a part that
+    was on screen before counts."""
+    job = _job(tmp_path, words=[300] * 5)
+    cut = [{"source": "p", "clip_id": "c", "ss": 3.0 * i, "start": 3.0 * i, "end": 3.0 * i + 3}
+           for i in range(9)]  # fmt: skip
+    again = {**cut[0], "ss": 1.0, "start": 27.0, "end": 30.0}
+    shots = {"long": {"shots": [*cut, again]}}
+    (job / "clips" / "shots.json").write_text(json.dumps(shots), encoding="utf-8")
+    numbers = kit.story_numbers(job)
+    assert numbers["shots"] == 10 and numbers["reused_shots_share"] == 0.1
+    assert kit.story_problems(numbers) == []

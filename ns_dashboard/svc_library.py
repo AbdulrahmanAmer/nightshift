@@ -25,8 +25,8 @@ from ns_dashboard.svc_channels import ChannelsService
 from ns_studio import removal
 from ns_studio.footage_keys import NO_FOOTAGE_KEY
 
-#: The names `ns models get` takes: the VoiceDesign talker and the story LLM.
-MODEL_NAMES = ("voicedesign", "story_llm")
+#: The names `ns models get` takes: the VoiceDesign talker, the story LLM and this version's language model.
+MODEL_NAMES = ("voicedesign", "story_llm", "language")
 IDEA_STATUSES = ("new", "approved", "used", "rejected")
 IDEA_SOURCES = ("owner", "assistant", "generated")
 STATUS_ALIASES = {"dropped": "rejected"}  # the UI says "Dropped"; the shared schema says "rejected"
@@ -559,8 +559,14 @@ class LibraryService:
         return started
 
     def models_state(self) -> dict[str, dict[str, str]]:
-        """Downloads started in this session: name -> {state, message}."""
-        return {k: dict(v) for k, v in self.s.model_downloads.items()}
+        """Downloads started in this session: name -> {state, message}; and `language` with the state `owed`
+        while this install still uses the former version's language model (the page then offers the new one)."""
+        found = {k: dict(v) for k, v in self.s.model_downloads.items()}
+        if "language" not in found:
+            owed = self.s.adapters.update.model_owed()
+            if owed:
+                found["language"] = {"state": "owed", "message": owed}
+        return found
 
     def update_state(self) -> dict[str, Any]:
         """Progress of the detached updater (`run/update_state.json`): idle, running, done or failed.

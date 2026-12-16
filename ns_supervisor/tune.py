@@ -73,10 +73,10 @@ Runner = Callable[[Runtime], tuple[float, float]]
 """Runs llama-server for a candidate runtime and returns (tok_s, load_s); raises NsError on a failed load."""
 
 
-def is_moe(model_path: str) -> bool:
-    """MoE heuristic from the file name (`...-35B-A3B-...`, `...moe...`)."""
-    low = model_path.lower()
-    return "a3b" in low or "moe" in low
+def mtp_options(rt: Runtime) -> tuple[int, ...]:
+    """The draft sizes to try: none for a model known to have no MTP head (`ModelProfile.mtp` False), which
+    llama-server may refuse to start with the flag; a model nothing is known of is tried, as ever."""
+    return () if rt.llama.profile.mtp is False else MTP_OPTIONS
 
 
 @dataclass(frozen=True)
@@ -118,6 +118,7 @@ CONTEXT_USES: tuple[ContextUse, ...] = (
             "story_plan",
             "story_draft",
             "long_plan",
+            "plan_review",
             "chapter_draft",
             "critic",
             "revise",
@@ -193,7 +194,7 @@ def plan_matrix(rt: Runtime) -> dict[str, list[Any]]:
         # to step down), the processor on `cpu-dev`. Layer and expert counts are not candidates (rule 6).
         "ngl": [0] if rt.profile == "cpu-dev" else [AUTO_LAYERS],
         "ctx_kv": [(c, kv) for c in CTX_OPTIONS if c >= floor for kv in KV_OPTIONS],
-        "mtp_draft_n_max": list(MTP_OPTIONS),
+        "mtp_draft_n_max": list(mtp_options(rt)),
     }
 
 
@@ -214,7 +215,8 @@ def matrix_lines(rt: Runtime) -> list[str]:
         f"model: {rt.llama.model_path or '(not configured)'}  profile: {rt.profile}",
         f"1. first load with {placed} (that load is the cold one and its speed is not counted)",
         "2. ctx x KV: " + ", ".join(f"{c // 1024}K/{kv}" for c, kv in m["ctx_kv"]) + often,
-        f"3. MTP --spec-draft-n-max: {m['mtp_draft_n_max']} (kept only if 3 % faster than plain)",
+        f"3. MTP --spec-draft-n-max: {m['mtp_draft_n_max']} (kept only if 3 % faster than plain)"
+        if m["mtp_draft_n_max"] else "3. no MTP draft: this model has none",
         "layer and expert counts are not tried: llama.cpp decides what sits on the card and what in memory",
         "before every load: wait for the graphics card to settle (up to 20 s)",
         f"probe: 300 tokens generated after a ~400-token prompt, tok/s from /completion timings; "
@@ -468,7 +470,7 @@ def tune(
     best_mtp = max(mtp, key=lambda ft: ft[1], default=None)
     if best_mtp is not None and best_mtp[1] >= current_tok * MTP_GAIN:
         current, current_tok = best_mtp
-    else:
+    elif matrix["mtp_draft_n_max"]:  # (a model without the head: nothing was tried, nothing to warn of)
         out.warnings.append("NS-W302")
         lg.warn("mtp_disabled", "MTP was not faster; keeping plain decoding", code="NS-W302")
 

@@ -326,7 +326,7 @@ def test_a_series_parts_own_ceiling_still_wins_on_a_tiny_install():
     assert not duration_check(100.0, "long", None, series_max_s(15), profile=sp.TINY).passed  # the floor
 
 
-def test_a_tiny_shorts_qc_window_is_the_text_band_and_the_normal_one_is_todays():
+def test_a_tiny_shorts_qc_window_is_the_text_band_and_the_normal_one_half_to_twice():
     from ns_studio.media.qc import duration_check
 
     sp = profiles()
@@ -336,10 +336,12 @@ def test_a_tiny_shorts_qc_window_is_the_text_band_and_the_normal_one_is_todays()
         180.0, "short", 175, profile=sp.TINY
     ).passed  # the 179 s cap is a platform limit
     assert duration_check(120.0, "short", None, profile=sp.TINY).passed  # no bucket: only the cap
-    for d, ok in ((42.6, True), (42.4, False), (57.4, True), (57.6, False)):
-        assert duration_check(d, "short", 50).passed is ok, d  # today, with no profile and with NORMAL
+    for d, ok in ((25.0, True), (24.9, False), (100.0, True), (100.1, False)):
+        assert duration_check(d, "short", 50).passed is ok, d
         assert duration_check(d, "short", 50, profile=sp.NORMAL).passed is ok, d
-    assert duration_check(50.0, "short", 50).limit == "42.5-57.5 s (bucket 50 +-15 %), <= 179 s"
+    assert duration_check(50.0, "short", 50).limit == (
+        "25.0-100.0 s (aim 42.5-57.5 s, bucket 50 +-15 %), <= 179 s"
+    )
 
 
 @pytest.mark.parametrize("bucket", [35, 50, 75])

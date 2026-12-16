@@ -70,7 +70,7 @@ STORY_LIMITS: dict[str, float] = {
     "words_vs_budget_min": 0.6,  # a chapter's words over its plan's word_budget (the product allows 0.7-1.1)
     "words_vs_budget_max": 1.5,
     "distinct_openings_min": 0.8,  # share of chapters that open with words no earlier chapter opened with
-    "reused_shots_max": 0.3,  # share of shots that show a clip the video already showed
+    "reused_shots_max": 0.3,  # share of shots that show footage the video already showed
 }
 OPENING_WORDS = 4  # an "opening" is a chapter's first words
 NIGHT_LIMIT_S = 6 * 3600  # the task's limit (schedule_cfg.TASK_TIME_LIMIT_S): a night is read after it
@@ -3212,10 +3212,26 @@ def _dicts(value: Any) -> list[dict[str, Any]]:
     return [x for x in value if isinstance(x, dict)] if isinstance(value, list) else []
 
 
+def seen_again(shots: list[dict[str, Any]]) -> int:
+    """How many shots show a part of a clip that was on screen before. One long clip may fill several shots,
+    each with a part of its own; a shot that does not say its part counts as the whole clip."""
+    shown: dict[tuple[Any, Any], list[tuple[float, float]]] = {}
+    again = 0
+    for s in shots:
+        try:
+            part = (float(s["ss"]), float(s["ss"]) + float(s["end"]) - float(s["start"]))
+        except (KeyError, TypeError, ValueError):
+            part = (0.0, float("inf"))
+        before = shown.setdefault((s.get("source"), s.get("clip_id")), [])
+        again += any(part[0] < b - 0.05 and a < part[1] - 0.05 for a, b in before)  # (rounded in-points)
+        before.append(part)
+    return again
+
+
 def story_numbers(job_dir: Path) -> dict[str, Any]:
     """What K3 measures of the story (11-04), from the job's own files and nothing else: the words of each
     chapter against its budget in `plan.json`, how many chapters open with different words, and the share of
-    the master's shots that show a clip already shown (`clips/shots.json`)."""
+    the master's shots that show footage already shown (`clips/shots.json`)."""
     story, plan = _read_json(job_dir / "story.json"), _read_json(job_dir / "plan.json")
     shots_file = _read_json(job_dir / "clips" / "shots.json")
     chapters = _dicts(story.get("chapters") if isinstance(story, dict) else None)
@@ -3230,14 +3246,13 @@ def story_numbers(job_dir: Path) -> dict[str, Any]:
     shots: list[dict[str, Any]] = []
     for entry in shots_file.values() if isinstance(shots_file, dict) else []:
         shots += _dicts(entry.get("shots") if isinstance(entry, dict) else None)
-    clips = {(s.get("source"), s.get("clip_id")) for s in shots}
     return {
         "chapters": per_chapter,
         "words": sum(c["words"] for c in per_chapter),
         "distinct_openings": len(set(openings)),
         "distinct_openings_share": round(len(set(openings)) / len(openings), 4) if openings else 0.0,
         "shots": len(shots),
-        "reused_shots_share": round(1 - len(clips) / len(shots), 4) if shots else None,
+        "reused_shots_share": round(seen_again(shots) / len(shots), 4) if shots else None,
     }
 
 
@@ -3259,7 +3274,7 @@ def story_problems(numbers: dict[str, Any]) -> list[str]:
         out.append("no shots were recorded to count reused footage in")
     elif share > lim["reused_shots_max"]:
         most = f"{lim['reused_shots_max']:.0%}"
-        out.append(f"{share:.0%} of the shots show a clip already shown (at most {most})")
+        out.append(f"{share:.0%} of the shots show footage already shown (at most {most})")
     return out
 
 

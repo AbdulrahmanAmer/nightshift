@@ -52,6 +52,10 @@ class ClipCandidate:
     tags: tuple[str, ...]
     title: str
     license: str
+    #: Bytes of the file a download fetches, as the site announced them; 0 when the site does not say.
+    size: int = 0
+    #: The site marks the clip as low quality or made by AI: still usable, ranked after the others.
+    low_quality: bool = False
 
     @property
     def orientation(self) -> Orientation:
@@ -423,6 +427,14 @@ def _usable_pexels_file(f: dict[str, Any]) -> bool:
     return bool(link and is_mp4 and f.get("width") and f.get("height"))
 
 
+def _announced_size(rendition: dict[str, Any]) -> int:
+    """The `size` in bytes a site announces for a rendition (Pixabay does; 0 where it is missing or odd)."""
+    try:
+        return max(0, int(rendition.get("size") or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
 def parse_pexels(data: dict[str, Any], orientation: Orientation) -> list[ClipCandidate]:
     """Candidates from a Pexels `/videos/search` response (best mp4 file per video)."""
     out: list[ClipCandidate] = []
@@ -449,6 +461,7 @@ def parse_pexels(data: dict[str, Any], orientation: Orientation) -> list[ClipCan
                 tags=words,
                 title=" ".join(words),
                 license="Pexels License",
+                size=_announced_size(pick),
             )
         )
     return out
@@ -544,6 +557,8 @@ def parse_pixabay(data: dict[str, Any], orientation: Orientation) -> list[ClipCa
                 tags=tags,
                 title=", ".join(tags),
                 license="Pixabay Content License",
+                size=_announced_size(pick),
+                low_quality=bool(h.get("isLowQuality") or h.get("isAiGenerated")),
             )
         )
     return out

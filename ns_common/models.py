@@ -138,6 +138,29 @@ class LlamaFlags(Strict):
     threads: int | None = None
 
 
+# What a story model is and needs: the one record behind setup, the updater, the engine, the Dashboard and the
+# launchers (T09). Written beside the model's file in manifest.json; setup and the updater copy it into
+# runtime.json (`llama.model`) with the file it describes, so the engine needs no manifest and a hand-set
+# model_path is told from Nightshift's own. Every default is what Nightshift did for a model it knew nothing
+# about, so a custom GGUF and a runtime.json from before this record behave as they always did.
+# (No docstring on purpose: pydantic would copy it into the exported schema as a description.)
+class ModelProfile(Strict):
+    file: str = ""                          # only in runtime.json: the model file this record is about
+    can: list[Literal["text", "image", "video"]] = ["text"]    # what it reads ("image" needs a projector)
+    mtp: bool | None = None                 # an MTP draft head; None: not known, `ns tune` tries it
+    flags: LlamaFlags | None = None         # setup's llama-server settings before the tune (None: the plain)
+    fit_ctx: int | None = 16384             # what the engine runs where llama.cpp places the model
+    fit_kv: Literal["f16", "q8_0"] | None = "q8_0"      # (None: what the tune or `flags` chose)
+    mtp_draft_mb: int = Field(default=1180, ge=0)       # card memory of the draft, until it is measured
+    kv_mb_per_1k_ctx: int = Field(default=64, ge=0)     # KV cache per 1024 tokens, until it is measured
+    tok_s: float | None = Field(default=None, gt=0)     # `ns verify`'s speed target (None: the PC's)
+    load_s: float | None = Field(default=None, gt=0)    # and its load time target
+    min_ram_gb: int = Field(default=16, ge=1)           # memory as it is sold: 16, 32
+    min_vram_mb: int = Field(default=0, ge=0)           # 0: no minimum
+    recommended: bool = False               # the size setup preselects when the PC has the memory
+    about: str = ""                         # the setup window's line on what it is good for
+
+
 class LlamaCfg(Strict):
     host: str = "127.0.0.1"
     port: int = 8080
@@ -147,6 +170,16 @@ class LlamaCfg(Strict):
     flags: LlamaFlags = LlamaFlags()
     story_flags: LlamaFlags | None = None     # two-model mode: flags for the story model (None = use `flags`)
     build: Literal["cuda13", "cuda12"] | None = None   # llama.cpp pair chosen by the installer
+    model: ModelProfile | None = None         # what the model at `model_path` is (None: not recorded)
+    projector_path: str | None = None         # the GGUF that lets it read pictures (`--mmproj`)
+
+    @property
+    def profile(self) -> ModelProfile:
+        """The facts about the model at `model_path`: the recorded ones, or the defaults when nothing was
+        recorded or `model_path` was changed by hand since."""
+        name = self.model_path.replace("\\", "/").rsplit("/", 1)[-1]
+        known = self.model is not None and bool(name) and self.model.file.lower() == name.lower()
+        return self.model if known and self.model is not None else ModelProfile()
 
     @property
     def base_url(self) -> str:
@@ -303,6 +336,12 @@ class HfFile(Strict):
     revision: str = "main"
 
 
+# A story model's GGUF with what it is and needs (see ModelProfile).
+class LlmFile(HfFile):
+    model: ModelProfile = ModelProfile()
+    projector: HfFile | None = None         # llama.cpp's `--mmproj` file of a model that reads pictures
+
+
 class HfRepo(Strict):
     repo: str
     revision: str = "main"
@@ -317,10 +356,10 @@ class BinPin(Strict):
 
 
 class ProfileModels(Strict):
-    llm: HfFile
-    llm_balanced: HfFile | None = None     # opt-in tier (spec 21.3)
-    llm_best: HfFile | None = None         # opt-in tier
-    story_llm: HfFile | None = None
+    llm: LlmFile
+    llm_balanced: LlmFile | None = None    # opt-in tier (spec 21.3)
+    llm_best: LlmFile | None = None        # opt-in tier
+    story_llm: LlmFile | None = None
     embed: HfFile
     tts: list[HfFile]                      # always-installed qwentts.cpp GGUFs (talkers + tokenizer)
     tts_optional: list[HfFile] = []        # downloaded on demand (VoiceDesign)
@@ -508,6 +547,28 @@ class PlanChapter(Strict):
     beats: list[str] = Field(min_length=1)
     cliff: str
     word_budget: int = Field(ge=1)
+    when: str = ""                        # where and when the chapter takes place
+    turn: str = ""                        # what is different at its end
+
+
+# What every chapter of a long story must agree on (P-02): planned once, shown to each chapter's writer.
+class StoryPerson(Strict):
+    name: str
+    who: str
+    wants: str
+
+
+class StoryPlant(Strict):
+    what: str
+    planted_in: int = Field(ge=1)
+    pays_off_in: int = Field(ge=1)
+
+
+class StoryBible(Strict):
+    cast: list[StoryPerson] = Field(min_length=1, max_length=6)
+    places: list[str] = Field(min_length=1, max_length=6)
+    rules: list[str] = Field(default=[], max_length=6)     # facts that never change: times, objects, limits
+    plants: list[StoryPlant] = Field(default=[], max_length=6)
 
 
 class Plan(Strict):
@@ -516,6 +577,7 @@ class Plan(Strict):
     target_minutes: int = Field(ge=1)
     target_words: int = Field(ge=1)
     chapters: list[PlanChapter] = Field(min_length=5, max_length=7)
+    bible: StoryBible | None = None       # none in a plan from before 0.1.16 and in an imported script
 
 
 # A sentence of a chapter with its 0-based index (the unit Shorts selection and beats address).

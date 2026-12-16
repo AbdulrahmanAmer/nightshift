@@ -20,7 +20,7 @@ Twist (do not give it away early): {{ brief.twist }}
 Ending: {{ brief.ending }}
 {% endif %}
 Channel voice: {{ channel.voice_notes }}
-Point of view and tone: {{ combo.pov_tone }}
+Point of view and tone: {{ meaning(combo.pov_tone) }}
 
 {% endif %}
 Fixes to apply:

@@ -6,7 +6,7 @@ schema: null
 You edit one scene of a story that is read aloud. You see the whole text; the scene is marked. Write only the new text of that scene, so that it follows from the text before it and leads into the text after it. Keep its event, the point of view, the tense and every name. Short spoken sentences, concrete nouns. Plain text only: no heading, no marker, no commentary.
 ---USER---
 Channel voice: {{ channel.voice_notes }}
-Point of view and tone: {{ combo.pov_tone }}
+Point of view and tone: {{ meaning(combo.pov_tone) }}
 {% if beats %}
 Plan:
 {% for b in beats %}

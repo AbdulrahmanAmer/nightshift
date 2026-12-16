@@ -115,7 +115,7 @@ export function Choices() {
     if (shape) e.homePath = shape;
     else if (disk && !diskBusy && !disk.ok) e.homePath = t.errors.homePath(needFreeGb, Math.round(disk.freeGb ?? 0));
     if (other.selected) { if (!d.llmCustom) e.llmCustom = lookup.status === "bad" ? lookup.message : t.picker.other.needCheck; }
-    else if (!tierInfo.allowed) e.llmTier = t.errors.llmTier(t.picker.names[d.llmTier], ram);
+    else if (!tierInfo.allowed) e.llmTier = t.errors.llmTier(t.picker.names[d.llmTier], tierInfo.reason);
     if (d.modelsSource.kind !== "internet" && (!d.modelsSource.path?.trim() || (folder && !folder.exists))) e["modelsSource.path"] = t.errors.folder;
     if (!parseRunTime(d.runTime)) e.runTime = t.errors.runTime;
     // both stock-footage keys are optional (Settings takes them later); a pasted key is still checked live
@@ -275,9 +275,9 @@ export function Choices() {
         <Card as="section" padding="lg" aria-label={t.picker.title}>
           <CardHeader title={t.picker.title} level={2} />
           <ModelPicker tiers={state.plan.tiers} value={other.selected ? "other" : d.llmTier} disabled={locked} onChange={pickTier}
-            other={<OtherModelCard selected={other.selected} disabled={locked} repo={other.repo} file={other.file} lookup={lookup} error={shown("llmCustom")} onSelect={pickOther}
+            other={<OtherModelCard vramMb={state.machine.vramMb} selected={other.selected} disabled={locked} repo={other.repo} file={other.file} lookup={lookup} error={shown("llmCustom")} onSelect={pickOther}
               onRepo={(v) => editOther({ repo: v })} onFile={(v) => editOther({ file: v })} onCheck={() => void checkModel()} />}>
-            {state.plan.recommendedTier === "small" && ram < 31 && <p className="text-ds-sm text-ds-text-2">{t.picker.lowRam(ram)}</p>}
+            {state.plan.recommendedTier === "small" && ram < state.plan.tiers.balanced.needsRamGb - 1 && <p className="text-ds-sm text-ds-text-2">{t.picker.lowRam(ram, state.plan.tiers.balanced.needsRamGb)}</p>}
             <p className="text-ds-xs text-ds-muted ds-num">{other.selected ? (d.llmCustom && !checked ? t.picker.needChecking : t.picker.needCustom(needFreeGb)) : (tierLine ? t.picker.need(gbNum(tierInfo.totalBytes), needFreeGb) : t.picker.needCustom(needFreeGb))}</p>
           </ModelPicker>
         </Card>

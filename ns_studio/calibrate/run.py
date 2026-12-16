@@ -9,11 +9,9 @@ import json
 import math
 import re
 import shutil
-from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
 
 from ns_common.atomic import read_bytes_retry, write_text_atomic
 from ns_common.db import Db
@@ -153,6 +151,7 @@ def default_generator(ctx: JobContext) -> str:
     the first draft (04-07).
     """
     from ns_studio.stages import REGISTRY, run_stage
+    from ns_studio.text.stages_shorts import BELOW_BAR_FILE
 
     for name in ("ideas", "plan", "draft", "critic_revise"):
         stage = REGISTRY.get(name)
@@ -161,61 +160,17 @@ def default_generator(ctx: JobContext) -> str:
         if name != "critic_revise":
             run_stage(ctx, stage, force=True)
             continue
-        with _watching_the_critic() as scored:
-            try:
-                run_stage(ctx, stage, force=True)
-            except NsError as e:
-                # The critic loop ends NS-E304 when the best version is still under the bar. That story is
-                # what the bar is set from: it is kept with its own critique. Any other failure, and an
-                # NS-E304 from an earlier stage (it never gets here), stays a failure.
-                if e.code != "NS-E304" or not scored:
-                    raise
-                return _keep_best(ctx, scored)
+        try:
+            run_stage(ctx, stage, force=True)
+        except NsError as e:
+            # NS-E304 from this stage: the best version is still under the bar. The bar is set from such
+            # stories too, so it is kept with its own critique. Any other failure stays one.
+            if e.code != "NS-E304" or not ctx.file(BELOW_BAR_FILE).exists():
+                raise
+            best = ctx.read_json(BELOW_BAR_FILE)
+            ctx.write_json("critic.json", best["critique"])
+            return str(best["text"])
     return str(ctx.read_json("story.json")["text"])
-
-
-@contextmanager
-def _watching_the_critic() -> Iterator[list[tuple[str, dict]]]:
-    """Every (text, critique) the critic loop scores while the block runs, in order.
-
-    The loop's own `call_json` is wrapped for the block, so the pairs are what it saw and nothing is parsed
-    out of prompts or messages. One calibration runs at a time.
-    """
-    from ns_studio.text import stages_shorts
-
-    seen: list[tuple[str, dict]] = []
-    real = stages_shorts.call_json
-
-    def spy(ctx: JobContext, name: str, **vars: Any) -> dict:
-        out = real(ctx, name, **vars)
-        if name == "critic" and isinstance(vars.get("story"), str):
-            seen.append((vars["story"], out))
-        return out
-
-    stages_shorts.call_json = spy
-    try:
-        yield seen
-    finally:
-        stages_shorts.call_json = real
-
-
-def _keep_best(ctx: JobContext, scored: list[tuple[str, dict]]) -> str:
-    """Write the best-scored version and its critique where `critic_revise` would, and return the text."""
-    from ns_studio.text.stages_shorts import Scored, critic_numbers
-
-    best: Scored | None = None
-    for text, critique in scored:
-        this = Scored(text, critique, *critic_numbers(critique))
-        if this.better_than(best):
-            best = this
-    assert best is not None
-    ctx.write_json("critic.json", best.critique)
-    ctx.write_json(
-        "story.json",
-        {"text": best.text, "word_count": word_count(best.text), "revisions": len(scored) - 1,
-         "critic_avg": best.avg},
-    )  # fmt: skip
-    return best.text
 
 
 def default_critic(ctx: JobContext, text: str) -> dict:
