@@ -949,43 +949,47 @@ run and checks no `.sig`: verify that zip with its `.sha256` from the release pa
 
 ### The release key
 
-This is done ONCE, by the owner of the repository, before the first final release that signs. Nobody else does
-it and no program does it for you: the private key never passes through an assistant, a chat or a log.
+You do nothing for this. The release preparation makes the key by itself, once, before the first tag that
+signs: `dev\release_keys.ps1 -Create -IfMissing` (see "Cutting a release" in `docs/REPO_SETTINGS.md`). It needs
+the PC with the repository and a `gh` login on it (`gh auth login`); the private key never passes through an
+assistant, a chat or a log. By hand, in Windows PowerShell in the repository folder:
 
-On the laptop with the repository, signed in to GitHub (`gh auth login`), with a USB stick plugged in, in
-Windows PowerShell in the repository folder:
-
-    powershell -ExecutionPolicy Bypass -File dev\release_keys.ps1 -Create -BackupFolder <a folder on the USB stick, for example E:\nightshift-keys>
-
-Your one step, in short: make the folder on the stick first, run this command once, then commit
-`ns_common\release_keys.py`. The folder must be one only you can read, because the script gives the backup file no
-access rule of its own: it gets the folder's. Name a folder ON the drive (`E:\nightshift-keys`), not the drive root
-(`E:\`): the root is unproven (the script was read, never run on one). The folder must exist, must not be inside
-the repository, and must hold no backup file yet (the script never overwrites one).
-
-The repository is the one `gh repo view` names for the folder you run it in (its GitHub remote); if gh cannot say, the script stops before it
-makes anything.
+    powershell -ExecutionPolicy Bypass -File dev\release_keys.ps1 -Create
 
 It makes two key pairs. The **primary** private key goes straight into the repository's GitHub secret
 `NS_RELEASE_SIGNING_KEY` (it is never written to this PC and never shown); the release run signs with it. The
-**backup** private key is written to `<BackupFolder>\nightshift-release-backup-key.txt` and nowhere else. The two
-PUBLIC keys are written into `ns_common\release_keys.py`; commit that file before the next tag (a release run
-with the secret set fails in its step "Sign" for a commit that does not carry them). The script prints the two key ids and
-"Keep the backup file safe and off this PC; it is the only way to sign a release if the GitHub secret is lost."
-Run a second time it refuses: the keys already exist. If it stops halfway it says what is in place; running it
-again is always safe while `ns_common\release_keys.py` pins no key (it makes new keys and replaces the secret).
+**backup** private key is saved by the script itself in `%LOCALAPPDATA%\Nightshift release key\`, in the
+file `nightshift-release-backup-key.txt`: a folder outside the repository that only your Windows account can read
+(the script replaces its access list by one rule, your account, and checks it before it makes a key). It is
+written and read back BEFORE the secret is set. `-BackupFolder <folder>` names another folder (it keeps that
+folder's own access rule; it must exist and must not be inside the repository). The script never overwrites or
+deletes a key file. The two PUBLIC keys are written into `ns_common\release_keys.py`; commit that file before the
+next tag (a release run with the secret set fails in its step "Sign" for a commit that does not carry them).
+The repository is the one `gh repo view` names for the folder you run it in (its GitHub remote); if gh cannot
+say, the script stops before it makes anything.
+
+The backup lives on this PC only: it protects against losing the GitHub secret, not against losing this PC. If
+you want a copy elsewhere, copy that one file yourself; nothing needs it.
+
+If it stops halfway it says what is in place, and running it again is safe while `ns_common\release_keys.py`
+pins no key: it goes on from the saved backup (no other backup key is made) and makes a new primary key.
+If GitHub refuses the secret ("gh could not set the secret"), the backup stays and nothing is pinned. Per
+GitHub's documentation a repository secret needs write access to the repository (push access is enough; an
+organization owner can restrict this) and a `gh` login with the `repo` scope: `gh auth status`, then
+`gh auth refresh -s repo` if the scope is missing. Run the script again after that. Run a second time with
+the keys pinned it refuses (with `-IfMissing` it says there is nothing to do).
 
 What changes afterwards: every release cut from a commit that carries those public keys must be signed (the
 release run fails without the secret, also for a candidate), and every Nightshift of such a release refuses an
-update without a valid `.sig`. Until the step is done, a candidate is published unsigned with a warning in the
+update without a valid `.sig`. Until the keys exist, a candidate is published unsigned with a warning in the
 run's summary, and a final tag fails with "The release key is not set up".
 
 ### Lost key
 
 - **The GitHub secret is lost or was replaced by mistake** (the backup file exists): sign the release by hand
-  with the backup key, on the PC with the repository and the USB stick:
+  with the backup key, on the PC with the repository:
   `pip install --require-hashes -r dev\sign-requirements.txt`, then
-  `python dev\sign_release.py --key-file <stick>\nightshift-release-backup-key.txt dist\Nightshift-Update-<version>.zip dist\Nightshift-Setup-<version>.zip`,
+  `python dev\sign_release.py --key-file "%LOCALAPPDATA%\Nightshift release key\nightshift-release-backup-key.txt" dist\Nightshift-Update-<version>.zip dist\Nightshift-Setup-<version>.zip`,
   check with `python dev\sign_release.py --check <the two zips>` and upload the two `.sig` files to the release.
   For the release after it, make a new primary key: add its public key to `ns_common\release_keys.py` beside
   the backup key (a version trusts the keys ITS OWN list names, so the new key counts from the version that
