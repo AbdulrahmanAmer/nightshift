@@ -8,6 +8,7 @@ import { useApp, useLoad } from "../lib/app";
 import { api, ApiError } from "../lib/api";
 import { fmtDay, fmtDur, plural, store } from "../lib/format";
 import type { Footage, Format, Idea, Job, PendingVoice, SeriesStory, Story, Voice, VoiceApplied, VoiceMade } from "../lib/types";
+import { fetchLabel, footageRequest, FOOTAGE_MAX, type Orientation } from "../lib/footage";
 import { countWords, SERVER_CAPS } from "../lib/limits";
 import { libraryHash, tabFromQuery } from "../lib/route";
 import { cx } from "../ui/kit";
@@ -482,6 +483,7 @@ function FootageTab() {
   const { confirm, toast } = useApp();
   const [q, setQ] = useState(""); const clips = useLoad<Footage[]>(() => api.get(`/library/footage?q=${encodeURIComponent(q)}`), [q], [], q);
   const [fetching, setFetching] = useState(false);
+  const [count, setCount] = useState(2); const [orientation, setOrientation] = useState<Orientation>("landscape");
   const remove = async (c: Footage) => {
     if (!(await confirm({ title: "Remove this clip?", body: `A video that already used it is not changed; the clip is fetched again if a story needs it. ${MOVED}`, ok: "Remove", danger: true }))) return;
     try { await api.del(`/library/footage/${encodeURIComponent(c.source)}/${encodeURIComponent(c.clip_id)}`); toast("Clip removed", "ok"); clips.reload(); } catch (e: any) { toast(e.message, "bad"); }
@@ -489,7 +491,7 @@ function FootageTab() {
   const fetchNew = async () => {
     setFetching(true);
     try {
-      const r = await api.post("/library/footage/fetch", { q: q.trim(), count: 2, orientation: "landscape" });
+      const r = await api.post("/library/footage/fetch", footageRequest(q, count, orientation));
       const n = r?.clips?.length ?? 0;
       toast(n ? `${plural(n, "clip")} for "${q.trim()}" in the footage cache${r?.note ? `. ${r.note}` : ""}` : r?.note || "Nothing found", n ? "ok" : "warn");
       clips.reload();
@@ -499,7 +501,9 @@ function FootageTab() {
   return (
     <DashGrid label="Footage">
       <div className={cx("flex flex-wrap items-center justify-between gap-3", SPAN["6/4"])}>
-        <div className="flex flex-wrap items-center gap-2"><Search value={q} onChange={setQ} placeholder="Search footage by keyword" /><Button size="sm" variant="soft" leadingIcon="download" disabled={!q.trim() || fetching} onClick={fetchNew}>{fetching ? "Fetching" : "Fetch 2 clips"}</Button></div>
+        <div className="flex flex-wrap items-center gap-2"><Search value={q} onChange={setQ} placeholder="Search footage by keyword" /><Button size="sm" variant="soft" leadingIcon="download" disabled={!q.trim() || fetching} onClick={fetchNew}>{fetching ? "Fetching" : fetchLabel(count)}</Button>
+          <Select aria-label="How many clips to fetch" className="!h-8 !w-auto !text-ds-xs" value={String(count)} onChange={(e) => setCount(Number(e.target.value))}>{Array.from({ length: FOOTAGE_MAX }, (_, i) => <option key={i} value={i + 1}>{i + 1} {i === 0 ? "clip" : "clips"}</option>)}</Select>
+          <SegmentedControl label="Which way up" size="sm" value={orientation} onChange={(v) => setOrientation(v as Orientation)} options={[{ value: "landscape", label: "Landscape" }, { value: "portrait", label: "Portrait" }]} /></div>
         {!clips.error && <span className="text-ds-2xs text-ds-muted ds-num">{countWords(clips.data.length, SERVER_CAPS.footage, "clips cached")}</span>}
       </div>
       {clips.error && <LoadFailure what="the footage" load={clips} kept={clips.data.length > 0} className={SPAN["6/4"]} />}

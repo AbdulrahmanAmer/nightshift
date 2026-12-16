@@ -12,7 +12,7 @@ import { JobError } from "../ui/JobError";
 import { LoadFailure } from "../ui/LoadFailure";
 import { dayInline, doneWords, fmtClock, fmtDur, fmtWhen, POOL_LABELS, stageWords, stoppedAt, stagesOf, store } from "../lib/format";
 import type { ChannelSummary, Idea, Job, Output, Template } from "../lib/types";
-import { clearDraft, dayOffsetOf, emptyDraft, hasEntries, isoDayOf, loadDraft, saveDraft, type CreateDraft, type DraftStorage } from "../lib/createDraft";
+import { CLIP_LIMITS, clearDraft, dayOffsetOf, emptyDraft, hasEntries, isoDayOf, loadDraft, saveDraft, type CreateDraft, type DraftStorage } from "../lib/createDraft";
 import { cx } from "../ui/kit";
 import { LayoutDiagram } from "../visuals/charts";
 import {
@@ -166,10 +166,10 @@ export default function Create() {
       );
       if (step === 3) return (
         <div className="flex flex-col gap-6">
-          <Field label="How many clips, at most"><DayChips label="How many clips, at most" days={Array.from({ length: 10 }, (_, i) => ({ value: i + 1, label: String(i + 1), ariaLabel: `${i + 1} clips` }))} selected={[maxClips]} onToggle={setMaxClips} /></Field>
+          <Field label="How many clips, at most" hint={`Up to ${CLIP_LIMITS.maxClips[1]} clips from one video`}><DayChips label="How many clips, at most" days={Array.from({ length: CLIP_LIMITS.maxClips[1] }, (_, i) => ({ value: i + 1, label: String(i + 1), ariaLabel: `${i + 1} clips` }))} selected={[maxClips]} onToggle={setMaxClips} /></Field>
           <div className="flex flex-wrap gap-x-8 gap-y-4">
-            <Stepper label="Shortest" value={minS} onChange={(v) => setMinS(Math.min(v, maxS - 5))} min={10} max={120} suffix=" s" />
-            <Stepper label="Longest" value={maxS} onChange={(v) => setMaxS(Math.max(v, minS + 5))} min={15} max={179} suffix=" s" />
+            <Stepper label="Shortest" value={minS} onChange={(v) => setMinS(Math.min(v, maxS - 5))} min={CLIP_LIMITS.minS[0]} max={CLIP_LIMITS.minS[1]} suffix=" s" />
+            <Stepper label="Longest" value={maxS} onChange={(v) => setMaxS(Math.max(v, minS + 5))} min={CLIP_LIMITS.maxS[0]} max={CLIP_LIMITS.maxS[1]} suffix=" s" />
           </div>
           <Field label="Caption look"><div className="flex flex-wrap gap-2"><ChoiceChip on={caption === ""} onChange={() => setCaption("")}>Automatic</ChoiceChip>{Object.entries(POOL_LABELS.caption_styles.opts).map(([k, l]) => <ChoiceChip key={k} on={caption === k} onChange={() => setCaption(k)}>{l}</ChoiceChip>)}</div></Field>
         </div>

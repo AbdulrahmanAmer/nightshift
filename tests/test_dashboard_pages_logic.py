@@ -164,7 +164,7 @@ const c = mem(); c.setItem("ns-create-draft-story", JSON.stringify({ step: -3, f
 console.log(JSON.stringify({ a: loadDraft(a, "story", now), b: loadDraft(b, "clips", now), c: loadDraft(c, "story", now) }));
 """)
     assert got["a"]["text"] == "" and got["a"]["step"] == 0
-    assert got["b"]["maxClips"] == 10 and got["b"]["minS"] == 10 and got["b"]["maxS"] == 179
+    assert got["b"]["maxClips"] == 10 and got["b"]["minS"] == 5 and got["b"]["maxS"] == 179
     assert got["b"]["step"] == 5 and got["b"]["channel"] == ""
     assert got["c"]["format"] == "master_first" and got["c"]["title"] == "" and got["c"]["step"] == 0
 
@@ -450,3 +450,30 @@ console.log(JSON.stringify({
     assert got["many"][0] == 44 and got["many"][1] == 872 and got["many"][2] == 44 + 828 / 2
     assert got["hoverOne"] == [0, 0]
     assert got["hoverMany"] == [0, 13, 7]
+
+
+# ---------------------------------------------------------------- 09-14 (page half) footage count and orientation are the owner's; clip limits are the server's
+
+def test_the_footage_request_carries_the_owners_count_and_orientation(tmp_path: Path):
+    got = run_ts(tmp_path, 'import { footageRequest, fetchLabel, FOOTAGE_MAX } from "@/lib/footage";' + """
+console.log(JSON.stringify({
+  dflt: footageRequest("  rain on glass ", undefined, undefined),
+  three: footageRequest("harbour", 3, "portrait"),
+  tooMany: footageRequest("x", 40, "landscape"), tooFew: footageRequest("x", 0, "landscape"), junk: footageRequest("x", NaN, "sideways" as any),
+  labels: [fetchLabel(1), fetchLabel(2), fetchLabel(5)], max: FOOTAGE_MAX,
+}));
+""")
+    assert got["dflt"] == {"q": "rain on glass", "count": 2, "orientation": "landscape"}, "the old fixed request stays the default"
+    assert got["three"] == {"q": "harbour", "count": 3, "orientation": "portrait"}
+    assert got["tooMany"]["count"] == 5 and got["tooFew"]["count"] == 1
+    assert got["junk"] == {"q": "x", "count": 2, "orientation": "landscape"}
+    assert got["labels"] == ["Fetch 1 clip", "Fetch 2 clips", "Fetch 5 clips"] and got["max"] == 5
+
+
+def test_the_clip_option_limits_are_the_servers(tmp_path: Path):
+    """The Create steppers may go as far as POST /jobs/clip accepts (svc_jobs.py: max_clips 1-10, min_s 5-178, max_s 6-179), not narrower."""
+    got = run_ts(tmp_path, 'import { CLIP_LIMITS } from "@/lib/createDraft";console.log(JSON.stringify(CLIP_LIMITS));')
+    server = (UI.parent / "svc_jobs.py").read_text(encoding="utf-8")
+    assert f'"max_clips", 6, {got["maxClips"][0]}, {got["maxClips"][1]}' in server
+    assert f'"min_s", 20, {got["minS"][0]}, {got["minS"][1]}' in server
+    assert f'"max_s", 60, {got["maxS"][0]}, {got["maxS"][1]}' in server

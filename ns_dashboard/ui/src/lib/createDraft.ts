@@ -20,8 +20,8 @@ export interface CreateDraft {
 }
 export interface DraftStorage { getItem(k: string): string | null; setItem(k: string, v: string): void; removeItem(k: string): void }
 
-/** The limits the clip options keep (the Create steppers and the server's own). */
-export const CLIP_LIMITS = { maxClips: [1, 10], minS: [10, 120], maxS: [15, 179] } as const;
+/** The limits of the clip options: what POST /jobs/clip accepts (ns_dashboard/svc_jobs.py), so the page never clamps tighter than the server. */
+export const CLIP_LIMITS = { maxClips: [1, 10], minS: [5, 178], maxS: [6, 179] } as const;
 const KEY = (k: DraftKind) => `ns-create-draft-${k}`;
 
 export const emptyDraft = (_kind: DraftKind): CreateDraft => ({
