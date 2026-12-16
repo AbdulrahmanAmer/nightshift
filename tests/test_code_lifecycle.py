@@ -180,6 +180,8 @@ def test_a_crash_under_the_code_lease_is_logged_with_the_pcs_memory_and_reloaded
             await sup.acquire("llama", "opencode", "code", pid=4242)
             await sup.tick()                                    # the monitor sees it ready
             clock["t"] += 806.0                                 # G-51: 13 min 26 s idle
+            sup.services["llama"].proc.log_path.write_text(     # type: ignore[union-attr]
+                json.dumps({"event": "stderr", "msg": "its last word"}) + "\n", encoding="utf-8")
             dead = crash_llama(sup)
             await sup.tick()
             await settle(sup)
@@ -188,6 +190,7 @@ def test_a_crash_under_the_code_lease_is_logged_with_the_pcs_memory_and_reloaded
             assert data["pid"] == dead and data["since_ready_s"] == 806.0 and data["owner"] == "opencode"
             assert data["ram_avail_mb"] == 4100 and data["commit_mb"] == 40000
             assert data["commit_limit_mb"] == 41400
+            assert data["log_tail"] == ["its last word"], "what the model wrote last is not kept (06-12)"
             assert "exited with code" in ctx["msg"] and "4100 MiB of memory free" in ctx["msg"]
             assert records(sup, "service_crash")
             # loaded again for Code, which still holds the card: OpenCode's next request finds it

@@ -324,8 +324,8 @@ def test_final_recheck_passes_and_merges_the_notes(tmp_home: Path):
     assert notes["real_setting"] is None  # an unclear answer beats an earlier "no"
 
 
-def test_final_stage_leases_the_llm():
-    assert PolicyFinalStage.tenant == "llama" and FINAL_STAGE == "policy_final"
+def test_final_stage_holds_no_card():  # it borrows the story model only for a text that changed (05-16)
+    assert PolicyFinalStage.tenant is None and FINAL_STAGE == "policy_final"
 
 
 # ---------------------------------------------------------------- F-H106 intensity

@@ -4,13 +4,14 @@
    GET /learn/summary, POST /learn/import. */
 import { useApp, useLoad } from "../lib/app";
 import { api } from "../lib/api";
+import { withChannel } from "../lib/channelChoice";
 import { fmtCompact, fmtNum, fmtWhen, kindLabel, POOL_LABELS } from "../lib/format";
 import type { Learn, LearnRow } from "../lib/types";
 import { cx } from "../ui/kit";
 import { LoadFailure } from "../ui/LoadFailure";
 import { ViewsChart } from "../visuals/charts";
 import {
-  Badge, Card, CardHeader, DashGrid, DropTile, EmptyState, Figure, Icon, MeterGroup, ProgressRing, SPAN, StatCard, TaskList,
+  Badge, Button, Card, CardHeader, DashGrid, DropTile, EmptyState, Figure, Icon, MeterGroup, ProgressRing, SPAN, StatCard, TaskList,
   type Task,
 } from "../components/ref12";
 
@@ -19,8 +20,9 @@ const poolLabel = (pool: string) => POOL_LABELS[pool]?.label || (pool === "lengt
 const TARGET = 55;
 
 export default function Results() {
-  const { toast } = useApp();
-  const sum = useLoad<Learn | null>(() => api.get("/learn/summary"), [], null);
+  const { toast, channel, setChannel, channelName } = useApp();
+  // The chosen channel's numbers (the server filters); a switch drops the old ones so a failed load never shows another channel's results.
+  const sum = useLoad<Learn | null>(() => api.get(withChannel("/learn/summary", channel)), [channel], null, channel);
   const s = sum.data;
   const send = async (f: File) => {
     const fd = new FormData(); fd.append("file", f, f.name);
@@ -49,6 +51,9 @@ export default function Results() {
   return (
     <div className="enter flex flex-col gap-5">
       <LoadFailure what="your results" load={sum} kept />
+      {channel && !rows.length && !days.length && (
+        <EmptyState icon="chart" title={`No results for ${channelName(channel)} yet`} action={<Button variant="soft" onClick={() => setChannel("")}>Show all channels</Button>}>None of its videos has analytics yet. Other channels may have some</EmptyState>
+      )}
       <p className="text-ds-md text-ds-text-2">{s.imported_at ? <>From the YouTube Studio export imported <span className="ds-num">{fmtWhen(s.imported_at)}</span></> : "No analytics export imported yet"}{s.matched != null ? `. ${s.matched} videos matched, ${s.unmatched ?? 0} not matched` : ""}</p>
       <DashGrid label="Results">
         <Figure className={cx("self-stretch", SPAN["2/4"])} label="Views, last 14 days" value={total ? fmtNum(total) : "–"} detail={growth != null ? `${growth >= 0 ? "+" : ""}${growth}% last 7 days vs the 7 before` : undefined} />

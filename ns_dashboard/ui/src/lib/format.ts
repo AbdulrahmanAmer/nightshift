@@ -45,7 +45,7 @@ export const stoppedAt = (k?: string | null) => (k ? `Stopped at ${stageWords(k)
 export const SHORTS_STAGES = ["ideas", "plan", "draft", "critic_revise", "split", "hooks", "seo", "visual_plan", "voice", "captions", "clips", "render", "qc", "outbox"];
 export const MASTER_STAGES = ["ideas", "long_plan", "chapters_draft", "chapters_critic", "continuity", "seo_long", "shorts_select", "visual_plan_long", "seo_shorts", "voice", "duration_check", "captions", "shorts_timing", "clips", "render_master", "thumbnails", "shorts_derive", "qc", "outbox"];
 export const SERIES_STAGES = ["script_import", "visual_plan_long", "seo_long", "seo_shorts", "voice", "duration_check", "captions", "shorts_timing", "clips", "render_master", "thumbnails", "shorts_derive", "qc", "outbox"];
-export const CLIP_STAGES = ["clip_import", "clip_audio", "clip_analyze", "clip_transcribe", "clip_select", "clip_layout", "clip_captions", "clip_render", "clip_seo", "clip_qc", "clip_outbox"];
+export const CLIP_STAGES = ["clip_import", "clip_audio", "clip_analyze", "clip_transcribe", "clip_select", "clip_seo", "clip_layout", "clip_captions", "clip_render", "clip_qc", "clip_outbox"];
 /** The stage list of a job: clips, a series part, a one-Short story or a full video (the default). */
 export const stagesOf = (j: { kind: string; params?: { format?: string; [k: string]: any } }) => (j.kind === "clip" ? CLIP_STAGES : j.kind === "series_part" ? SERIES_STAGES : j.params?.format === "shorts_only" ? SHORTS_STAGES : MASTER_STAGES);
 

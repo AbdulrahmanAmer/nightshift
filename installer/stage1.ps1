@@ -461,17 +461,43 @@ function Get-DriveInfo {
     return $list.ToArray()
 }
 
-function Test-HostReachable {
-    param([string]$Url)
-    try {
-        $null = Invoke-WebRequest -Uri $Url -Method Head -UseBasicParsing -TimeoutSec 10
-        return $true
+function Get-UnreachableHosts {
+    # The sites among -Urls that give no answer within -TimeoutSec seconds, as host names. All are asked at the
+    # same time and one deadline covers them, so a PC with no network is told in -TimeoutSec seconds, not in
+    # 10 seconds for each of ten sites (10b-11). Any HTTP answer, a 404 too, means the site is reachable.
+    param([string[]]$Urls, [int]$TimeoutSec = 5)
+    $asked = @()
+    foreach ($u in $Urls) {
+        $req = $null
+        $task = $null
+        try {
+            $req = [System.Net.HttpWebRequest]::Create($u)
+            $req.Method = 'HEAD'
+            $req.Timeout = $TimeoutSec * 1000
+            $task = $req.GetResponseAsync()
+        }
+        catch { Write-Verbose "could not ask ${u}: $($_.Exception.Message)" }
+        $asked += [pscustomobject]@{ url = $u; req = $req; task = $task }
     }
-    catch {
-        $resp = $null
-        if ($null -ne $_.Exception.PSObject.Properties['Response']) { $resp = $_.Exception.Response }
-        return ($null -ne $resp)   # any HTTP answer means the site is reachable
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    $unreachable = @()
+    foreach ($a in $asked) {
+        $reachable = $false
+        if ($null -ne $a.task) {
+            $left = [int][Math]::Max(0, ($deadline - (Get-Date)).TotalMilliseconds)
+            try {
+                if ($a.task.Wait($left)) { $reachable = $true; $a.task.Result.Close() }
+                else { $a.req.Abort() }
+            }
+            catch [System.AggregateException] {
+                $inner = $_.Exception.InnerException
+                if ($inner -is [System.Net.WebException] -and $null -ne $inner.Response) { $reachable = $true }
+            }
+            catch { Write-Verbose "no answer from $($a.url): $($_.Exception.Message)" }
+        }
+        if (-not $reachable) { $unreachable += ([uri]$a.url).Host }
     }
+    return $unreachable
 }
 
 function Get-ProbeHosts {
@@ -575,8 +601,8 @@ function Get-RealProbe {
 
     $ram = [math]::Round(([double](Get-CimInstance -ClassName Win32_ComputerSystem).TotalPhysicalMemory) / 1GB, 1)
     $unreachable = New-Object System.Collections.Generic.List[string]
-    foreach ($u in (Get-ProbeHosts -Hosts $script:NetworkHosts -VcRuntimePresent (Test-VcRuntime))) {
-        if (-not (Test-HostReachable -Url $u)) { $unreachable.Add(([uri]$u).Host) }
+    foreach ($h in @(Get-UnreachableHosts -Urls @(Get-ProbeHosts -Hosts $script:NetworkHosts -VcRuntimePresent (Test-VcRuntime)))) {
+        $unreachable.Add($h)
     }
     return [pscustomobject]@{
         os_arch      = $arch

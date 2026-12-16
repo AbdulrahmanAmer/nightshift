@@ -221,7 +221,7 @@ def _llama(
         cmd += ["--n-cpu-moe", str(fl.n_cpu_moe)]
     if fl.spec_type and mtp:
         cmd += ["--spec-type", fl.spec_type, "--spec-draft-n-max", str(fl.spec_draft_n_max or 3)]
-    # One slot, always: the GPU lock serialises every request anyway, and a build that gives each of N slots
+    # One slot, always: a chat beside a job waits for the job's call, and a build that gives each of N slots
     # ctx/N tokens would fail the Assistant's 9-12k token prompts and whole-story prompts (NS-E301).
     cmd += ["-np", "1"]
     if fl.threads:
@@ -247,6 +247,16 @@ def _llama(
 def fitted(d: ServiceDef) -> bool:
     """llama.cpp's own fit places this load (`--fit on`)."""
     return d.name == "llama" and "--fit" in d.cmd
+
+
+#: The tenants that take the card only while they work, not when they are ready: the voice service starts its
+#: engine for each batch, speech recognition loads inside the studio after the card was given to it. What they
+#: need is measured while they work (`vram.Meter`).
+WORKERS: frozenset[str] = frozenset({"tts", "whisper"})
+
+
+def worker(d: ServiceDef) -> bool:
+    return d.name in WORKERS
 
 
 def mtp_on(d: ServiceDef) -> bool:
@@ -345,6 +355,14 @@ def _dashboard(paths: Paths) -> ServiceDef:
         persistent=True,
         env=_env(paths),
     )
+
+
+def whisper_def(rt: Runtime) -> ServiceDef:
+    """Speech recognition as the memory check sees it: it has no process of its own (it runs in the studio's),
+    so this names only what its need depends on and is never started."""
+    cfg = rt.whisper
+    return ServiceDef(name="whisper", cmd=["whisper", "-m", cfg.model, "--compute-type", cfg.compute_type],
+                      host="", port=0, gpu=True)  # fmt: skip
 
 
 def build_service(rt: Runtime, paths: Paths, name: str, alias: str | None = None) -> ServiceDef:

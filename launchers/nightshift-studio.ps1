@@ -14,7 +14,8 @@ if (-not (Test-Path -LiteralPath $studio)) {
 Write-Host ''
 $line = Read-Host 'Command to run, for example: run --format shorts_only --count 1 (Enter to close)'
 if ($line -and $line.Trim().Length -gt 0) {
-    $cmdArgs = $line.Trim() -split '\s+'
+    # (Windows' own rules: a "quoted title" or a path with spaces stays one argument)
+    $cmdArgs = @(Split-NsCommandLine $line)
     & $studio @cmdArgs
     Read-Host 'Finished. Press Enter to close' | Out-Null
 }

@@ -7,7 +7,7 @@ under WDDM), so its check, its wait and its words run unchanged above it. The pr
 `game.exe` into `run\\fake_gpu.json`, holding all but 256 MiB of what is free, and then:
 1. a start that is not the nightly (owner `dashboard:proof-vram`, as a Dashboard job's start or Nightshift
    Code) is refused at once with NS-E208 naming `game.exe`, and nothing is loaded;
-   (each model was loaded once with the card free before, so its need is MEASURED: an estimate never
+   (the story model was loaded once with the card free before: its need is MEASURED, and an estimate never
    refuses a load);
 2. the nightly's load (`vram_wait: true`, as `studio run --daily` asks) waits, `/status` says
    `gpu_wait` with the Queue's sentence; the proof frees the memory in the file and the load goes ahead;
@@ -95,13 +95,14 @@ def run(ctx):
         isinstance(total, int) and isinstance(used, int), "the card's memory is read", total=total, used=used
     )
     game = int(total or 0) - int(used or 0) - 256  # all but 256 MiB of what is free: no model fits beside it
-    # Only a MEASURED need refuses a load (an estimate never does): each model is loaded once with the card
-    # free, which measures it, as a first night would.
+    # Only a MEASURED need refuses a load (an estimate never does): the story model is loaded once with the
+    # card free, which measures it, as a first night would. The voice service holds the card only while it
+    # works, so its load measures nothing.
     for service, alias in (("llama", "code"), ("tts", None)):
         code, got = engine(ctx, "POST", "/acquire", {"service": service, "owner": "proof-measure",
                                                      "model_alias": alias, "wait": False})  # fmt: skip
         engine(ctx, "POST", "/release", {"service": service, "owner": "proof-measure"})
-        ctx.check(code == 200, f"{service} loads once with the card free (its need is measured)", got=got)
+        ctx.check(code == 200, f"{service} loads once with the card free", got=got)
     write_card(ctx.home, game)
     ctx.step("game.exe holds the card's memory", game_mb=game, total_mb=total)
 
@@ -181,5 +182,6 @@ def run(ctx):
     kept = Path(ctx.home) / "run" / "vram-need.json"
     need = ctx.read_json(kept) if kept.exists() else None
     measured = [e.get("service") for e in (need or {}).get("entries", []) if e.get("mb")]
-    ctx.check({"llama", "tts"} <= set(measured), "both measured needs are kept in run/vram-need.json",
-              need=need)  # fmt: skip
+    ctx.check("llama" in measured and "tts" not in measured,
+              "the story model's measured need is kept in run/vram-need.json, and none is made up from an "
+              "idle voice service", need=need)  # fmt: skip

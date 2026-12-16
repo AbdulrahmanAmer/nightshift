@@ -206,6 +206,18 @@ function Get-NsVenvExe {
     return (Join-Path (Get-NsHome) ('venvs\' + $Venv + '\Scripts\' + $Name))
 }
 
+function Get-NsTimingWords {
+    # 08a-09: how long this PowerShell had run when the line was written. A shortcut start that took minutes
+    # (F55: no engine within 120 s, the second start worked) left no line before the launcher's first step, so
+    # nothing said whether the time went before the launcher (PowerShell and its scan, the start script in the
+    # home) or in a step of it. Never throws.
+    try {
+        $age = ((Get-Date) - [System.Diagnostics.Process]::GetCurrentProcess().StartTime).TotalSeconds
+        return '(this PowerShell began ' + ([math]::Max([double]0, [double]$age)).ToString('0.0', [System.Globalization.CultureInfo]::InvariantCulture) + ' s before this line)'
+    }
+    catch { return '(how long this PowerShell has run is unknown)' }
+}
+
 function Write-NsLaunchLog {
     # G-52: one line per launch step, at the end of the day's <home>\logs\launch-<yyyymmdd>.log (plain text, UTF-8
     # without a BOM): local time, this process's id, the level, the launcher script, the step and what it found.
@@ -378,6 +390,7 @@ function Assert-NsVenvsFinished {
     $noHost = $env:NS_DASHBOARD_NO_HOST
     Remove-Item Env:NS_DASHBOARD_NO_HOST -ErrorAction SilentlyContinue
     $ErrorActionPreference = 'Continue'
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()      # 08a-09: a slow check shows in the log
     try {
         $said = @(& $Python -I -S -c $gate (Get-NsAppPath) (Get-NsHome) 2>&1 | ForEach-Object { [string]$_ })
         $gateCode = $LASTEXITCODE
@@ -386,7 +399,7 @@ function Assert-NsVenvsFinished {
         $ErrorActionPreference = $eap
         if ($null -ne $noHost) { $env:NS_DASHBOARD_NO_HOST = $noHost }
     }
-    Write-NsLaunchLog 'gate' ('start check of the Python environments: exit ' + $gateCode + ' ' + (($said -join ' ').Trim()))
+    Write-NsLaunchLog 'gate' ('start check of the Python environments: exit ' + $gateCode + ', took ' + $watch.Elapsed.TotalSeconds.ToString('0.0', [System.Globalization.CultureInfo]::InvariantCulture) + ' s ' + (($said -join ' ').Trim()))
     if ($gateCode -eq 4) { Exit-NsWithPause (($said -join ' ').Trim()) 1 }
 }
 
@@ -417,7 +430,7 @@ function Start-NsSupervisor {
         # the wait ended (an engine that exits at once leaves no window: its console closes with it)
         $script:NsEngineProcess = Start-Process -FilePath $py -ArgumentList $argList -WindowStyle $style -WorkingDirectory (Get-NsHome) -PassThru
         $null = $script:NsEngineProcess.Handle      # without it Windows PowerShell 5.1 cannot read ExitCode later
-        Write-NsLaunchLog 'engine' ('process started: pid ' + $script:NsEngineProcess.Id)
+        Write-NsLaunchLog 'engine' ('process started: pid ' + $script:NsEngineProcess.Id + ' ' + (Get-NsTimingWords))
     }
     finally {
         if ($null -ne $noHost) { $env:NS_DASHBOARD_NO_HOST = $noHost }
@@ -457,7 +470,7 @@ function Wait-NsSupervisor {
     $deadline = $began.AddSeconds($TimeoutSec)
     while ((Get-Date) -lt $deadline) {
         if (Test-NsSupervisor) {
-            Write-NsLaunchLog 'engine' ('answers after ' + [int]((Get-Date) - $began).TotalSeconds + ' s')
+            Write-NsLaunchLog 'engine' ('answers after ' + ((Get-Date) - $began).TotalSeconds.ToString('0.0', [System.Globalization.CultureInfo]::InvariantCulture) + ' s ' + (Get-NsTimingWords))
             return $true
         }
         Start-Sleep -Milliseconds 500
@@ -492,11 +505,14 @@ function Start-NsDashboardService {
     # Ask a running engine to start the dashboard service. An engine left by `ns verify` or the nightly
     # task runs headless and never starts it on its own, so this is needed even when Test-NsSupervisor is true.
     param([int]$TimeoutSec = 120)
+    $began = Get-Date
     try {
         Invoke-NsPost -Path '/warmup' -Body @{ service = 'dashboard' } -TimeoutSec $TimeoutSec | Out-Null
+        Write-NsLaunchLog 'dashboard' ('the engine answered the dashboard start after ' + ((Get-Date) - $began).TotalSeconds.ToString('0.0', [System.Globalization.CultureInfo]::InvariantCulture) + ' s')
         return $true
     }
     catch {
+        Write-NsLaunchLog 'dashboard' ('the engine did not start the dashboard service after ' + ((Get-Date) - $began).TotalSeconds.ToString('0.0', [System.Globalization.CultureInfo]::InvariantCulture) + ' s: ' + $_.Exception.Message) 'ERROR'
         Write-Host ('The engine could not start the dashboard service: ' + $_.Exception.Message)
         return $false
     }
@@ -504,11 +520,12 @@ function Start-NsDashboardService {
 
 function Wait-NsPort {
     param([string]$Url, [int]$TimeoutSec = 60)
-    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    $began = Get-Date
+    $deadline = $began.AddSeconds($TimeoutSec)
     while ((Get-Date) -lt $deadline) {
         try {
             Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec 2 | Out-Null
-            Write-NsLaunchLog 'page' ($Url + ' answers')
+            Write-NsLaunchLog 'page' ($Url + ' answers after ' + ((Get-Date) - $began).TotalSeconds.ToString('0.0', [System.Globalization.CultureInfo]::InvariantCulture) + ' s ' + (Get-NsTimingWords))
             return $true
         }
         catch {
@@ -804,4 +821,176 @@ function Sync-NsOpenCodePort {
             Write-Host ('So "' + $tool + '": false is still in that file, and with it Nightshift Code can read files and run commands but cannot change a file. Close whatever keeps the file open and start Nightshift Code again, or remove that line yourself.')
         }
     }
+}
+
+# --- Nightshift Code: who has the card, the wait for it, and the watch over the model -------------------------
+
+function Get-NsCardHolderWords {
+    # Who holds the graphics card now, in the owner's words, from the engine's /status; '' when nobody does or
+    # the engine does not say (an older engine has no gpu_owner).
+    param($Status)
+    if ($null -eq $Status) { return '' }
+    $p = $Status.PSObject.Properties['gpu_owner']
+    if ($null -eq $p -or -not $p.Value) { return '' }
+    $who = [string]$p.Value
+    if ($who -like 'studio:*') { return ('a Nightshift video job (' + $who + ')') }
+    if ($who -like 'dashboard:assistant*') { return 'the assistant in the dashboard' }
+    if ($who -eq 'opencode') { return 'another Nightshift Code window' }
+    return $who
+}
+
+function Invoke-NsPostWaiting {
+    # Invoke-NsPost for a request that may be answered hours later (the card is queued): the same body and the
+    # same engine, but this process does not sit silent while it waits. Every -TickSec seconds without an
+    # answer, -OnTick runs (it says who has the card); at -TimeoutSec the request is abandoned. An answer other
+    # than 2xx throws with the engine's own words. Ctrl+C ends the wait at the next tick.
+    param([string]$Path, [hashtable]$Body, [int]$TimeoutSec = 30, [int]$TickSec = 10, [scriptblock]$OnTick = $null)
+    $req = [System.Net.HttpWebRequest]::Create((Get-NsSupervisorUrl) + $Path)
+    $req.Method = 'POST'
+    $req.ContentType = 'application/json'
+    $req.Proxy = $null
+    $bytes = (New-Object System.Text.UTF8Encoding $false).GetBytes(($Body | ConvertTo-Json))
+    $req.ContentLength = $bytes.Length
+    $out = $req.GetRequestStream()
+    try { $out.Write($bytes, 0, $bytes.Length) } finally { $out.Dispose() }
+    # (a Task, not BeginGetResponse: that call's wait handle is signalled as soon as the request is sent, long
+    # before the engine answers, so a wait on it returns at once)
+    $task = $req.GetResponseAsync()
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    try {
+        while ($true) {
+            $done = $false
+            try { $done = $task.Wait([Math]::Max(1, $TickSec) * 1000) }
+            catch [System.AggregateException] { $done = $true }      # it ended with an error: read below
+            if ($done) { break }
+            if ((Get-Date) -ge $deadline) { throw ('The engine did not answer within ' + $TimeoutSec + ' seconds.') }
+            if ($null -ne $OnTick) { & $OnTick }
+        }
+    }
+    catch {
+        $req.Abort()
+        throw
+    }
+    if ($task.IsFaulted) {
+        $inner = $task.Exception.InnerException
+        if ($inner -is [System.Net.WebException] -and $null -ne $inner.Response) {
+            $text = ''
+            $reader = New-Object System.IO.StreamReader($inner.Response.GetResponseStream())
+            try { $text = $reader.ReadToEnd() } finally { $reader.Dispose() }
+            throw ('The engine refused the request: ' + $text)
+        }
+        throw $inner
+    }
+    $resp = $task.Result
+    try {
+        $reader = New-Object System.IO.StreamReader($resp.GetResponseStream())
+        try { $answer = $reader.ReadToEnd() } finally { $reader.Dispose() }
+    }
+    finally { $resp.Close() }
+    if ($answer) { return ($answer | ConvertFrom-Json) }
+    return $null
+}
+
+function Get-NsCodeLeaseVerdict {
+    # What the engine's /status says of Nightshift Code's hold on the model, for one look:
+    #   'ok'       the owner holds the card and llama is loading, ready or stopping (a reload after a crash is
+    #              'starting': the engine loads it again for the Code lease)
+    #   'stopped'  the owner holds the card and llama is not running (momentary after a crash)
+    #   'down'     llama gave up (state error: it crashed too often)
+    #   'lost'     somebody else, or nobody, holds the card now (released from the Queue page, Stop All)
+    #   'unknown'  the engine did not say (no answer, an older engine): never a reason to act
+    param($Status, [string]$Owner)
+    if ($null -eq $Status) { return 'unknown' }
+    $holder = $Status.PSObject.Properties['gpu_owner']
+    if ($null -eq $holder) { return 'unknown' }
+    if ([string]$holder.Value -ne $Owner) { return 'lost' }
+    $services = $Status.PSObject.Properties['services']
+    if ($null -eq $services -or $null -eq $services.Value) { return 'unknown' }
+    $llama = $services.Value.PSObject.Properties['llama']
+    if ($null -eq $llama -or $null -eq $llama.Value) { return 'unknown' }
+    $state = $llama.Value.PSObject.Properties['state']
+    if ($null -eq $state) { return 'unknown' }
+    switch ([string]$state.Value) {
+        'ready' { return 'ok' }
+        'starting' { return 'ok' }
+        'stopping' { return 'ok' }
+        'stopped' { return 'stopped' }
+        'error' { return 'down' }
+        default { return 'unknown' }
+    }
+}
+
+function Wait-NsCodeSession {
+    # Wait for OpenCode (-Process, started by this launcher) to end, looking at the engine every -PollSec
+    # seconds. $null when OpenCode ended by itself. Otherwise what stopped under it, as an object with `text`:
+    # the engine stopped answering (3 looks in a row), or the model stopped or the card was taken from Code
+    # (3 looks in a row; 2 when llama gave up). One bad look is never enough: a reload after a crash takes
+    # a minute and shows as 'starting'.
+    param($Process, [string]$Owner, [int]$PollSec = 10)
+    $silent = 0
+    $bad = 0
+    while (-not $Process.WaitForExit($PollSec * 1000)) {
+        if (-not (Test-NsSupervisor)) {
+            $silent++
+            if ($silent -ge 3) {
+                return [pscustomobject]@{ why = 'engine'; text = 'Nightshift stopped (Stop All, an update or a crash), so the coding model is gone.' }
+            }
+            continue
+        }
+        $silent = 0
+        $verdict = Get-NsCodeLeaseVerdict -Status (Get-NsStatus) -Owner $Owner
+        if ($verdict -eq 'ok' -or $verdict -eq 'unknown') { $bad = 0; continue }
+        $bad++
+        $limit = 3
+        if ($verdict -eq 'down') { $limit = 2 }
+        if ($bad -ge $limit) {
+            if ($verdict -eq 'lost') {
+                return [pscustomobject]@{ why = 'lost'; text = 'The graphics card is no longer held by Nightshift Code (it was released from the Queue page, or Stop All ended it), so the coding model was unloaded.' }
+            }
+            return [pscustomobject]@{ why = 'model'; text = 'The coding model stopped, and Nightshift could not load it again.' }
+        }
+    }
+    return $null
+}
+
+function Stop-NsProcessTree {
+    # End -Process (one this script started: its handle keeps the process number from being reused) and what it
+    # started. Never anything else.
+    param($Process)
+    if ($null -eq $Process -or $Process.HasExited) { return }
+    try { & taskkill.exe /PID $Process.Id /T /F 2>&1 | Out-Null } catch { Write-Verbose 'taskkill failed' }
+    if (-not $Process.HasExited) { try { $Process.Kill() } catch { Write-Verbose 'process already gone' } }
+    [void]$Process.WaitForExit(10000)
+}
+
+function Split-NsCommandLine {
+    # A typed command line as separate arguments, by Windows' own rules (CommandLineToArgvW): "a quoted title"
+    # stays one argument, a path with spaces in quotes stays whole. Splitting on spaces broke both.
+    param([string]$Line)
+    if ([string]::IsNullOrWhiteSpace($Line)) { return @() }
+    if ($null -eq ('NsCommon.Shell32' -as [type])) {
+        Add-Type -Namespace NsCommon -Name Shell32 -MemberDefinition '[System.Runtime.InteropServices.DllImport("shell32.dll", SetLastError = true)] public static extern System.IntPtr CommandLineToArgvW([System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPWStr)] string cmd, out int argc); [System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern System.IntPtr LocalFree(System.IntPtr h);'
+    }
+    $count = 0
+    # (the first word of a command line is the program and has its own quoting rules: a dummy one goes first)
+    $list = [NsCommon.Shell32]::CommandLineToArgvW('x ' + $Line.Trim(), [ref]$count)
+    if ($list -eq [IntPtr]::Zero) { throw 'The command could not be split into words.' }
+    try {
+        $words = New-Object System.Collections.Generic.List[string]
+        for ($i = 1; $i -lt $count; $i++) {
+            $ptr = [System.Runtime.InteropServices.Marshal]::ReadIntPtr($list, $i * [IntPtr]::Size)
+            $words.Add([System.Runtime.InteropServices.Marshal]::PtrToStringUni($ptr))
+        }
+        return $words.ToArray()      # (callers wrap the call in @(): one word is not a string, none is not $null)
+    }
+    finally { [void][NsCommon.Shell32]::LocalFree($list) }
+}
+
+function Get-NsHostMissLimit {
+    # How many looks in a row at the window's server may fail before the window closes itself. The dashboard
+    # is one service of the engine; while the engine itself still answers, a dashboard that is silent is slow
+    # (a warm-up, a big request), not stopped: the window waits about two minutes instead of fifteen seconds.
+    param([bool]$EngineAnswers, [int]$Base = 3, [int]$Busy = 24)
+    if ($EngineAnswers) { return $Busy }
+    return $Base
 }

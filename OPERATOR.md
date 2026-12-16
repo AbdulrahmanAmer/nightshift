@@ -748,8 +748,8 @@ PowerShell stops with "Unexpected token":
 
 To resume, the same with `resume <channel-id>` in place of the `pause` part (`& "<install folder>\venvs\studio\Scripts\studio.exe" resume <channel-id>`
 in PowerShell). The same goes for every other command below (`status`, `channel`); they are written as `studio` from
-here on. The **Nightshift Studio** shortcut takes the same commands but splits what you type at every space, so it cannot
-take a notice with several words: use a terminal for step 1.
+here on. The **Nightshift Studio** shortcut takes the same commands; put a notice of several words in double quotes,
+as in step 1.
 
 1. **Pause the channel and keep the notice.** `studio pause <channel-id> --reason "<notice text>"` (`studio channel
    list` shows the ids). The reason is required. It is stored as an incident and `studio status` shows it. The

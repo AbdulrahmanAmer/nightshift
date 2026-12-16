@@ -253,18 +253,19 @@ def faults_of(code: int, events: list[dict[str, Any]], videos: list[str], change
     return out
 
 
-def prove(home: Path) -> int:
+def prove(home: Path, story: Path | None = None) -> int:
     """One short video with the real story model, voice and speech recognition, judged by what the engine
     handed out and by the install staying as it was. The story is a fixed one: this proves the engines, and
-    a written story the critic refuses would end the run before the voice ever loads. The answer is also in
+    a written story the critic refuses would end the run before the voice ever loads. A bench that has made
+    it once refuses it as a repeat: `story` is another text for the next proof. The answer is also in
     `logs\\bench-proof.json`."""
     began = datetime.now(UTC).isoformat()
     t0 = time.time()
     script = home / "tmp" / "bench-proof.txt"
     script.parent.mkdir(parents=True, exist_ok=True)
-    script.write_text(PROOF_STORY, encoding="utf-8")
+    script.write_text(story.read_text(encoding="utf-8") if story else PROOF_STORY, encoding="utf-8")
     code = run_module(home, ["ns_studio.cli", "run", "--format", "shorts_only", "--script", str(script),
-                             "--title", "The Last Bus"])
+                             "--title", story.stem if story else "The Last Bus"])
     events = []
     for f in sorted((home / "logs").glob("studio-*.jsonl")):
         for line in f.read_text(encoding="utf-8").splitlines():
@@ -329,6 +330,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("action", choices=("make", "up", "run", "prove", "down", "check", "remove"))
     ap.add_argument("--home", type=Path, default=Path("C:/Nightshift-bench"))
     ap.add_argument("--source", type=Path, help="make: the install whose models are used")
+    ap.add_argument("--story", type=Path, help="prove: a text file to tell instead of the fixed story")
     ap.add_argument("--real-footage", action="store_true", help="make: search and download stock footage")
     ap.add_argument("args", nargs="*", help="run: the module and its arguments, after --")
     a = ap.parse_args(argv)
@@ -345,7 +347,7 @@ def main(argv: list[str] | None = None) -> int:
                 raise BenchError("run needs a module after --, for example: -- ns_studio.cli status")
             return run_module(home, a.args)
         elif a.action == "prove":
-            return prove(home)
+            return prove(home, a.story)
         elif a.action == "down":
             return down(home)
         elif a.action == "check":

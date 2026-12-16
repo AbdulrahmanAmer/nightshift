@@ -140,3 +140,21 @@ def test_a_bench_proof_fails_for_each_thing_that_was_not_real(code, events, vide
 
 def test_a_bench_proof_passes_when_every_engine_took_its_turn():
     assert bench.faults_of(0, GOOD, ["a.mp4"], []) == []
+
+
+def test_the_proof_tells_the_given_story(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A bench that has told the fixed story refuses it as a repeat: the next proof needs another text."""
+    story = tmp_path / "The Night Baker.txt"
+    story.write_text("The oven was already hot.", encoding="utf-8")
+    home, told = tmp_path / "bench", []
+    (home / "logs").mkdir(parents=True)
+
+    def ran(_home: Path, argv: list[str]) -> int:
+        told.append((Path(argv[argv.index("--script") + 1]).read_text(encoding="utf-8"), argv[-1]))
+        return 1
+
+    monkeypatch.setattr(bench, "run_module", ran)
+    monkeypatch.setattr(bench, "check", lambda _home: [])
+    monkeypatch.setattr(bench, "marker", lambda _home: {})
+    bench.main(["prove", "--home", str(home), "--story", str(story)])
+    assert told == [("The oven was already hot.", "The Night Baker")]

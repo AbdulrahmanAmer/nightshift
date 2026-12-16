@@ -26,7 +26,7 @@ from typing import Any
 import httpx
 import psutil
 
-from ns_common import devmode
+from ns_common import card_times, devmode
 from ns_common.atomic import write_text_atomic
 from ns_common.errors import NsError, describe
 from ns_common.logging import NsLogger
@@ -52,7 +52,9 @@ from ns_supervisor.services import (
     fitted,
     ladder_of,
     mtp_on,
+    whisper_def,
     with_fit_target,
+    worker,
 )
 from ns_supervisor.services import fake_gpu as fake_gpu_on
 
@@ -65,8 +67,8 @@ class SupervisorConfig:
 
     idle_unload_s: float = 600.0
     health_interval_s: float = 0.5
-    health_timeout_s: float = 120.0
-    term_grace_s: float = 10.0
+    health_timeout_s: float = card_times.LOAD_S
+    term_grace_s: float = card_times.STOP_S
     crash_window_s: float = 600.0
     crash_max: int = 3
     monitor_interval_s: float = 1.0
@@ -74,10 +76,11 @@ class SupervisorConfig:
     post_run_grace_s: float = 60.0  # after the nightly run reports it is done, before the engine leaves
     update_poll_s: float = 3600.0  # how often the weekly update check is asked whether it is due
     schedule_lookahead_s: float = 3600.0
-    lease_expiry_s: float = 600.0  # a `studio:` or Assistant GPU lease silent for this long is reclaimed
+    lease_expiry_s: float = card_times.LEASE_S  # a `studio:` or Assistant lease silent this long is reclaimed
     suspend_gap_s: float = 60.0  # a monitor pass this late means the PC slept: leases start over
-    release_alive_s: float = 90.0  # the dashboard's Release is refused while the holder beat this recently
+    release_alive_s: float = card_times.ALIVE_S  # the dashboard's Release is refused after a beat this recent
     vram_poll_s: float = vram.VRAM_POLL_S  # a nightly load waiting for the card's memory looks again then
+    vram_work_poll_s: float = vram.WORK_POLL_S  # reads the card while the voice or speech recognition works
     vram_settle_poll_s: float = vram.SETTLE_POLL_S  # re-reads while our own stopped tenant gives memory back
 
 
@@ -221,6 +224,23 @@ def _last_write(path: object) -> str | None:
         return None
 
 
+def _last_lines(path: object, n: int = 3) -> list[str]:
+    """What a service wrote last (its JSONL log's last `n` messages): its own last word before a crash."""
+    if not isinstance(path, Path):
+        return []
+    try:
+        with path.open("rb") as fh:
+            fh.seek(max(0, path.stat().st_size - 8192))
+            raw = fh.read().decode("utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    out: list[str] = []
+    for line in raw:
+        with contextlib.suppress(ValueError, AttributeError):  # (the first one may be cut)
+            out.append(str(json.loads(line).get("msg") or "")[:200])
+    return [m for m in out if m][-n:]
+
+
 def _private_mb(pid: int) -> int | None:
     """A process's private bytes (Windows: the commit it holds) in MiB; None when not read."""
     try:
@@ -229,6 +249,16 @@ def _private_mb(pid: int) -> int | None:
         return None
     private = getattr(info, "private", None)
     return int(private // (1024 * 1024)) if isinstance(private, int) else None
+
+
+@dataclass
+class _Work:
+    """The voice or speech recognition at work: who holds the card for it, and what the card reads."""
+
+    owner: str
+    definition: ServiceDef
+    meter: vram.Meter
+    ended: asyncio.Event = field(default_factory=asyncio.Event)
 
 
 class _Spilled(Exception):  # noqa: N818 (a signal between two methods, never raised out of the engine)
@@ -289,9 +319,16 @@ class Supervisor:
         elif self.fake_gpu_ignored:
             self.log.warn("fake_gpu_ignored", describe("NS-W121").message, code="NS-W121")
         self.lock = GpuLock()
+        # One hand-over at a time (08a-07): two of one owner, or the tail of one that lost the card beside the
+        # next owner's, would stop and start the same processes in turns.
+        self._handover = asyncio.Lock()
         self.services: dict[str, ServiceRuntime] = {
             n: ServiceRuntime(n, self.resolver(n, None)) for n in SERVICES
         }
+        #: Speech recognition has no process here (it runs in the studio); this holds its wait for memory.
+        self.whisper = ServiceRuntime("whisper", whisper_def(runtime))
+        self._work: _Work | None = None
+        self._work_task: asyncio.Task[None] | None = None
         self.exit_requested = asyncio.Event()
         self.shutting_down = False
         self.started_at = clock()
@@ -310,6 +347,7 @@ class Supervisor:
         # The holder's own process (F-H47): pid -> creation time of the running process, None when none runs.
         self.process_probe: Callable[[int], float | None] = process_probe or process_started
         self._holder: _Holder | None = None
+        self._held_since = clock()  # when the GPU was granted to its present owner (`/status` `gpu_held_s`)
         # WP3: the load a Code lease left behind (service -> (pid of that load, why the lease ended)),
         # unloaded by the next monitor pass unless another owner takes it; the monitor's first sight of each
         # load as ready (service -> (pid, clock)); the follow-ups of a crash it saw (memory, Code's reload).
@@ -492,13 +530,17 @@ class Supervisor:
             if since_ready is not None:
                 words += f" {since_ready:.0f} s after it was ready"
             words += f"; its log was last written {last or 'never'}"
+            lines = await asyncio.to_thread(_last_lines, getattr(p, "log_path", None))
+            if code == 1 and sys.platform == "win32":  # 06-12: all that the code itself can say
+                words += ("; code 1 is the program's own error exit or Windows' code for a program ended "
+                          "from outside (Task Manager, taskkill): see its last lines (log_tail)")  # fmt: skip
             if room.avail_mb is not None:
                 words += (f"; the PC had {room.avail_mb} MiB of memory free and {room.commit_mb} of "
                           f"{room.limit_mb} MiB committed")  # fmt: skip
             if lease:
                 words += f"; it was held by Nightshift Code ({CODE_OWNER})"
             self.log.warn("crash_context", words, service=rt.name, pid=p.pid, exit_code=code,
-                          since_ready_s=since_ready, up_s=up_s, log_last_write=last,
+                          since_ready_s=since_ready, up_s=up_s, log_last_write=last, log_tail=lines,
                           owner=CODE_OWNER if lease else self.lock.state.owner, **room.as_dict())  # fmt: skip
         except Exception as e:  # the follow-up must never hurt the monitor
             self.log.warn("crash_context_failed", str(e), service=rt.name)
@@ -600,8 +642,9 @@ class Supervisor:
         retried = False
         while True:
             before, chosen, step = await self._vram_room(rt, options, owner)
-            if retried:  # the stop and the settle took seconds: the retry spawns only while this acquire
-                await self._guard(owner, rt.name, "start after a spill")  # still holds the card (NS-E202)
+            # the reading (and after a spill the stop) took seconds: spawned only while this acquire still
+            # holds the card (NS-E202)
+            await self._guard(owner, rt.name, "start after a spill" if retried else "spawn")
             try:
                 await self._start_one(rt, chosen, owner, before, step)
                 return
@@ -709,6 +752,8 @@ class Supervisor:
             p = rt.proc
             if p is not None and p.alive() and rt.state == "ready":
                 if rt.definition.variant == d.variant:
+                    if worker(d):  # its process is idle: the memory is taken when the work starts, from now
+                        await self._vram_room(rt, [d], owner)
                     return
                 await self._stop_locked(rt)
             elif p is not None:
@@ -728,18 +773,26 @@ class Supervisor:
             await self._start_locked(rt, d, owner)
 
     async def _swap_to(self, service: str, d: ServiceDef, owner: str | None = None) -> None:
-        """Stop every other GPU tenant, then bring `service` up (whisper has no process).
+        """Stop every other GPU tenant, unless all of them fit beside it (`_room_beside`), then bring
+        `service` up (whisper has no process).
 
         `owner` (an acquire): `_guard` runs before each stop and before `service` is brought up (and again in
         `_ensure` and at every health poll of the load). None: a warmup, which has no owner to check.
         """
-        for other, ort in self.services.items():
-            if other != service and ort.proc is not None and ort.definition.gpu:
-                await self._guard(owner, service, f"stop {other}")
-                await self._stop(ort)
-        await self._guard(owner, service, "bring up")
-        if service != "whisper":
-            await self._ensure(self.services[service], d, owner)
+        async with self._handover:
+            await self._guard(owner, service, "hand-over")
+            together = await self._room_beside(service, d)
+            for other, ort in self.services.items():
+                if not together and other != service and ort.proc is not None and ort.definition.gpu:
+                    await self._guard(owner, service, f"stop {other}")
+                    await self._stop(ort)
+            await self._guard(owner, service, "bring up")
+            if service == "whisper":  # it loads in the studio once this answers: checked like any load
+                await self._vram_room(self.whisper, [d], owner)
+            else:
+                await self._ensure(self.services[service], d, owner)
+        if owner is not None:
+            await self._measure_work(d, owner)
 
     # ------------------------------------------------------------------ the card's memory (vram-busy)
     def _vram_on(self) -> bool:
@@ -752,6 +805,39 @@ class Supervisor:
         if holder is not None:
             ours.add(holder.pid)
         return ours
+
+    async def _room_beside(self, service: str, d: ServiceDef) -> bool:
+        """06-09: may the other GPU tenants stay loaded while `service` has the card? Only by numbers read
+        now: what is free must hold the MEASURED need of `service` (nothing when it is loaded and takes no
+        more at work) and of every voice service that stays (its idle process holds none of it yet), plus the
+        margin.
+        One need that is only an estimate or a lower bound, no reading, or a tenant that is not ready: no."""
+        running = [r for r in self.services.values() if r.proc is not None and r.definition.gpu]
+        others = [r for r in running if r.name != service]
+        if not others or not self._vram_on() or any(r.state != "ready" for r in others):
+            return False
+        mem = await asyncio.to_thread(vram.read_memory, self.smi)
+        if mem is None:
+            return False
+        rt = self.services.get(service)
+        loaded = rt is not None and rt.proc is not None and rt.proc.alive() and rt.state == "ready" \
+            and rt.definition.variant == d.variant  # fmt: skip
+        to_come = [r.definition for r in others if worker(r.definition)]
+        if worker(d) or not loaded:
+            to_come.append(d)
+        mark = simulated_mark(self.smi)
+        wanted = vram.MARGIN_MB + (vram.FIT_TARGET_MB if fitted(d) and not loaded else 0)
+        for one in to_come:
+            n = await asyncio.to_thread(vram.need, self.paths, one, None, mark)
+            if not n.measured or n.lower:
+                return False
+            wanted += n.mb
+        free = mem[1] - mem[0]
+        names = [vram.model_words(r.definition) for r in others]
+        if free >= wanted:
+            self.log.info("vram_together", f"{' and '.join(names)} stay loaded beside {vram.model_words(d)}",
+                          service=service, free_mb=free, wanted_mb=wanted)  # fmt: skip
+        return free >= wanted
 
     async def _vram_choose(
         self, options: list[ServiceDef], release: vram.Release | None = None
@@ -794,8 +880,16 @@ class Supervisor:
         mem = await asyncio.to_thread(vram.read_memory, self.smi)
         if mem is None:
             return
-        if rt.load_mb is not None and rt.load_mb > 0:  # what this very load took on the card (a fitted load's
-            gone: int | None = rt.load_mb  # need counts the whole model, more than the card held)
+        if worker(rt.definition):  # its idle process, and what its work still holds (a batch cut off)
+            w = self._work
+            mine = w is not None and w.definition.name == rt.name
+            quiet = max(w.meter.before, w.meter.after or 0) if w is not None and mine else mem[0]
+            held = mem[0]
+            if w is not None and mine and w.ended.is_set():  # never more than it was seen to hold: what came
+                held = min(held, w.meter.peak)  # after its work (a game) does not come back when it stops
+            gone: int | None = (rt.load_mb or 0) + max(0, held - quiet)
+        elif rt.load_mb is not None and rt.load_mb > 0:  # what this very load took on the card (a fitted
+            gone = rt.load_mb  # load's need counts the whole model, more than the card held)
         else:
             n = await asyncio.to_thread(vram.need, self.paths, rt.definition, None, simulated_mark(self.smi))
             gone = n.mb if n.measured and not n.lower and not fitted(rt.definition) else None
@@ -1028,7 +1122,7 @@ class Supervisor:
         try:
             if fit is not None:
                 kept = vram.record_fit(self.paths, d, delta, fit, commit, mark, self.now(), free_after)
-            else:
+            elif not worker(d):  # (an idle voice service holds a few MiB: its need is read at work)
                 vram.record(self.paths, d, delta, mark, self.now())
         except OSError as e:  # the next load measures again; the estimate or older numbers stand meanwhile
             self.log.warn("vram_need_not_written", str(e))
@@ -1056,6 +1150,65 @@ class Supervisor:
             self.log.warn("vram_tight", tight, service=rt.name, **numbers)
         return None
 
+    async def _measure_work(self, d: ServiceDef, owner: str) -> None:
+        """06-01: from now until the card changes hands, read what the voice or speech recognition holds while
+        it works (`vram.Meter`). The first reading is taken here, before the caller is told it has the
+        card, so nothing of its work is loaded yet."""
+        w = self._work
+        if w is not None and not w.ended.is_set() and (w.owner, w.definition.name) == (owner, d.name):
+            return  # it asked again while it holds the card: the same work
+        self._end_work()
+        if not worker(d) or not self._vram_on():
+            return
+        mem = await asyncio.to_thread(vram.read_memory, self.smi)
+        if mem is None:
+            return
+        context = vram.HOLDER_CONTEXT_MB if d.name == "whisper" else 0
+        self._work = _Work(owner, d, vram.Meter(mem[0], context))
+        self._work_task = asyncio.create_task(self._read_work(self._work))
+
+    def _end_work(self) -> None:
+        """The card changes hands (or the owner is gone): the last reading is taken and the need is kept."""
+        if self._work is not None:
+            self._work.ended.set()
+
+    async def _read_work(self, w: _Work) -> None:
+        """The readings of one `_Work`; never raises."""
+        d, low, total, beside = w.definition, None, 0, False
+        try:
+            while not w.ended.is_set():
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(w.ended.wait(), self.cfg.vram_work_poll_s)
+                if (self.lock.state.owner, self.lock.state.service) != (w.owner, d.name):
+                    w.ended.set()
+                mem = await asyncio.to_thread(vram.read_memory, self.smi)
+                if mem is None:
+                    continue
+                w.meter.read(mem[0])
+                total = mem[1]
+                low = total - mem[0] if low is None else min(low, total - mem[0])
+                beside = beside or any(r.proc is not None and r.definition.gpu and n != d.name
+                                       for n, r in self.services.items())  # fmt: skip
+            mb = w.meter.need()
+            mark = simulated_mark(self.smi)
+            numbers = {"need_mb": mb, "before_mb": w.meter.before, "peak_mb": w.meter.peak,
+                       "after_mb": w.meter.after, "free_min_mb": low, "total_mb": total,
+                       "beside_another": beside}  # fmt: skip
+            words = f"{vram.model_words(d)} held {vram.gb(mb)} of the card while it worked" if mb else (
+                f"what {vram.model_words(d)} held while it worked could not be read")  # fmt: skip
+            self.log.info("vram_work", labelled(mark, words) or words, service=d.name, owner=w.owner,
+                          **numbers)  # fmt: skip
+            if low is not None and low < vram.SPILL_FREE_MB:
+                self.log.warn("vram_tight", f"only {low} MiB of the graphics card were free while "
+                                            f"{vram.model_words(d)} worked",
+                              service=d.name, **numbers)  # fmt: skip
+            if mb is not None:
+                await asyncio.to_thread(vram.record_work, self.paths, d, mb, mark, self.now())
+        except OSError as e:
+            self.log.warn("vram_need_not_written", str(e))
+        except Exception as e:  # a measurement must never hurt the engine
+            self.log.warn("vram_work_failed", str(e), service=d.name)
+
     async def _guard(self, owner: str | None, service: str, step: str) -> None:
         """The GPU handover invariant: an acquire acts on the GPU only while it is the lock's recorded owner,
         and, when it named its process, only while that process still runs (F-H47).
@@ -1069,6 +1222,9 @@ class Supervisor:
             return
         if self.lock.state.owner != owner:
             raise NsError("NS-E202", f"{owner} no longer holds the GPU ({step}, {service})")
+        if self.lock.state.service != service:  # a later request of the same owner took its place (08a-07)
+            later = self.lock.state.service
+            raise NsError("NS-E202", f"{owner} asked for {later} meanwhile ({step}, {service})")
         h = self._current_holder()
         if h is not None and not self._holder_alive(h):
             self._holder = None
@@ -1099,6 +1255,7 @@ class Supervisor:
         fresh grant also cancels the unload a Code lease left due (WP3): the model is the new owner's now.
         """
         if fresh:
+            self._held_since = self.clock()
             self._unload_due.clear()
             self._code_reloads = 0  # a new lease (Code opened again): its own reloads (B1, review 3)
         if pid is None:
@@ -1123,7 +1280,7 @@ class Supervisor:
         owner: str,
         model_alias: str | None = None,
         wait: bool = True,
-        timeout_s: float = 7200,
+        timeout_s: float = card_times.WAIT_CAP_S,
         pid: int | None = None,
         vram_wait: bool = False,
     ) -> dict[str, Any]:
@@ -1148,13 +1305,17 @@ class Supervisor:
             await self.lock.acquire(owner, "whisper", timeout_s if wait else 0)
             self._leave_if_shutting_down(owner)
             self._record_holder(owner, pid, fresh)
+            self._wake_vram()  # an earlier request of this owner that waits for memory ends now
+            self._vram_plan[owner] = (vram_wait, t0 + timeout_s)
             try:
                 await self._guard(owner, "whisper", "granted")
-                await self._swap_to("whisper", self.services["llama"].definition, owner)
+                await self._swap_to("whisper", self.whisper.definition, owner)
                 await self._guard(owner, "whisper", "ready")
             except BaseException:
-                self.lock.release(owner)
+                self.lock.release(owner, "whisper")
                 raise
+            finally:
+                self._vram_plan.pop(owner, None)
             self.publish("service", {"service": "whisper", "event": "acquired", "owner": owner})
             return self._endpoint("whisper", None, None)
         if service not in self.services:
@@ -1175,13 +1336,14 @@ class Supervisor:
         self._leave_if_shutting_down(owner)
         self._record_holder(owner, pid, fresh)
         rt.idle_since = None
+        self._wake_vram()  # an earlier request of this owner that waits for memory ends now
         self._vram_plan[owner] = (vram_wait, t0 + timeout_s)  # the wait for memory ends inside `timeout_s`
         try:
             await self._guard(owner, service, "granted")  # a console closed while it waited in the queue
             await self._swap_to(service, d, owner)
             await self._guard(owner, service, "ready")  # the ready step awaits too (VRAM sample)
         except BaseException:
-            self.lock.release(owner)  # changes nothing when the lock is no longer `owner`'s
+            self.lock.release(owner, service)  # changes nothing when the lock is no longer this request's
             raise
         finally:
             self._vram_plan.pop(owner, None)
@@ -1196,6 +1358,7 @@ class Supervisor:
         self._touch()
         st = self.lock.state
         if st.owner == owner and st.service == service:
+            self._end_work()
             self.lock.release(owner)
             rt = self.services.get(service)
             if rt is not None:
@@ -1225,6 +1388,7 @@ class Supervisor:
         st = self.lock.state
         if st.owner == owner:
             service = st.service
+            self._end_work()
             self.lock.release(owner)
             rt = self.services.get(service or "")
             if rt is not None:
@@ -1388,7 +1552,8 @@ class Supervisor:
             if r.state == "starting":
                 r.abort = True
         if self._vram_wait is not None:  # a load waiting for memory: it ends now, nothing is started
-            self.services[self._vram_wait["service"]].abort = True
+            waits = str(self._vram_wait["service"])
+            (self.whisper if waits == "whisper" else self.services[waits]).abort = True
             self._wake_vram()
         for r in targets:
             await self._stop(r)
@@ -1398,6 +1563,7 @@ class Supervisor:
             if r.state == "error":
                 r.state = "stopped"
         holder = self.lock.state.owner
+        self._end_work()
         if holder is not None:
             self.lock.release(holder)
         self.publish("service", {"event": "stop_all"})
@@ -1502,6 +1668,7 @@ class Supervisor:
             **extra,
             "gpu_owner": st.owner,
             "gpu_service": st.service,
+            "gpu_held_s": round(now - self._held_since) if st.owner is not None else None,
             "holder_pid": holder.pid if holder is not None else None,  # the holder's own process (F-H47)
             "waiting": [{"owner": o, "service": s} for o, s in self.lock.waiters()],
             "shutting_down": self.shutting_down,
