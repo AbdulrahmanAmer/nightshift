@@ -33,6 +33,12 @@ All notable changes to Nightshift are recorded here. The format follows
 - Nightshift Code says who has the graphics card, and gives it back when OpenCode or its model ends.
 - Old copies left by updates are removed, and two updates can no longer get in each other's way.
 - The window no longer closes itself on a busy dashboard, and the Studio shortcut keeps spaces inside quotes.
+- Setup marks a step done only when it was checked: a warning keeps the step open, any failing check stops the smoke
+  test, the nightly task is "unchecked" when Windows gave no answer, and the last page lists only files that arrived.
+- Stopping setup, or a time limit, ends `ns tune` and `ns verify` with everything they started.
+- Setup's sample video is called what it is, an encoder check; the demo never stands in for a real server; a key that
+  could not be checked does not block Install.
+- Uninstall deletes the same folders from the window and from the console, and always keeps the written stories.
 - A list the dashboard could not load says so, with Try again, instead of looking empty; the last good list stays.
 - Create keeps what was typed and chosen through a reload or a page change, until the job starts or it is cleared.
 - A cancelled job says it is stopping, and a job waiting for the graphics card says so and who holds it.

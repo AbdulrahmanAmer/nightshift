@@ -809,7 +809,7 @@ def test_the_test_render_note_appears_when_the_samples_step_warns(tmp_path, monk
     s = Setup(tmp_path, monkeypatch)
     s.ctl._on_event(step_event("v01_samples", "warning", "NS-W403"))
     note = s.snap()["verify"]["renderNote"]
-    assert "setup test video could not be made" in note.lower() and "Setup is complete" in note
+    assert "encoder check video could not be made" in note.lower() and "Setup is complete" in note
 
 
 # ------------------------------------------------------------------------------------------ other actions
@@ -1035,3 +1035,87 @@ def test_launch_captured_gives_up_waiting_but_not_on_the_launcher():
         ["x"], popen=lambda argv, **kw: FakeLauncher("", None), sleep=lambda s: None, up=lambda: False,
         wait_s=0.0)
     assert code is None
+
+
+# ---- 10a-16: "the dashboard answers" is the dashboard, not any program on its port
+def _serve(handler_body):
+    import http.server
+    import threading
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):                                   # noqa: N802
+            status, ctype, body = handler_body(self.path)
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def test_dashboard_answers_only_for_the_dashboards_own_health_answer():
+    from installer.stage2.web.controller import dashboard_answers
+
+    cases = {
+        "another program that answers 404": ((404, "text/plain", b"nope"), False),
+        "another program that answers 200 to every path": ((200, "text/html", b"<html>hello</html>"), False),
+        "a server that answers ok:false": ((200, "application/json", b'{"ok": false}'), False),
+        "the dashboard": ((200, "application/json", b'{"ok": true}'), True),
+    }
+    for name, (reply, expected) in cases.items():
+        server = _serve(lambda path, reply=reply: reply)
+        try:
+            url = f"http://127.0.0.1:{server.server_address[1]}"
+            assert dashboard_answers(url) is expected, name
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
+# ---- 10a-10: the Done screen lists what is there, not what was planned
+def _installed(s) -> dict[str, str]:
+    return {i["label"]: i["detail"] for i in s.ctl._build_result()["installed"]}
+
+
+def test_the_done_screen_lists_only_the_files_that_arrived(tmp_path, monkeypatch):
+    s = Setup(tmp_path, monkeypatch)
+    s.accept()
+    items = s.snap()["downloads"]["items"]
+    models = [r for r in items if r["group"] == "models"]
+    assert models and all(r["status"] != "done" for r in models)         # nothing was installed yet
+    said = _installed(s)
+    assert said["Story model (Small)"] == "not installed"
+    assert said["Voices: presets and your own"] == "not installed"
+    assert said["Captions, memory, faces"] == "not installed"
+
+    def arrive(state):
+        for r in state["downloads"]["items"]:
+            if r["group"] == "models" and r["label"].startswith(("Story model", "Voice")):
+                r["status"], r["bytesDone"] = "done", r["bytesTotal"] or 1024 ** 3
+            elif r["group"] == "models" and r["label"] == "Story memory":
+                r["status"] = "skipped"                                   # missing, setup went on without it
+
+    s.ctl.store.update(arrive)
+    said = _installed(s)
+    assert said["Story model (Small)"].endswith(" GB") and said["Story model (Small)"] != "not installed"
+    assert said["Voices: presets and your own"].endswith(" GB")
+    assert said["Captions, memory, faces"] == "not installed"            # the row that did not arrive
+
+
+def test_the_done_screen_says_nightshift_code_is_installed_only_when_its_step_finished(tmp_path, monkeypatch):
+    s = Setup(tmp_path, monkeypatch)
+    s.accept(installCode=True)
+    assert _installed(s)["Nightshift Code"] == "no"                       # asked for, but step s05 never ran
+
+    def ran(state):
+        for st in state["steps"]:
+            if st["id"] == "s05_opencode_prewarm":
+                st["status"] = "done"
+
+    s.ctl.store.update(ran)
+    assert _installed(s)["Nightshift Code"] == "yes"

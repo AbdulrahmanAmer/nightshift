@@ -159,3 +159,34 @@ def test_only_missing_and_bad_hash_count_as_failures(status: str):
     assert vd.Row("x", "p", status).failing
     for fine in (vd.OK, vd.NO_PIN, vd.UNPACKED, vd.OPTIONAL):
         assert not vd.Row("x", "p", fine).failing
+
+
+# ---- 10a-07: what the check covers, and what it says when it did not check
+def test_a_file_that_could_not_be_checked_by_hash_is_not_called_ok(tmp_path: Path):
+    it = item(tmp_path, sha256=None, size=len(DATA))
+    put(it)
+    row = vd.check_item(it)
+    assert row.status == vd.NO_PIN and not row.failing
+    assert not row.status.startswith("ok"), "a file that was not hashed is not 'ok'"
+    assert "size" in row.status
+
+
+def test_the_plan_checks_the_pytorch_fallback_files_setup_downloaded(tmp_path: Path):
+    from installer.stage2.state import save_flags
+
+    paths = write_install(tmp_path / "home")
+    save_flags(paths, {"tts_fallback": True})
+    hf = paths.models_tts_hf / "Qwen3-TTS-12Hz-0.6B-CustomVoice"
+    hf.mkdir(parents=True)
+    weights = hf / "model.safetensors"
+    weights.write_bytes(DATA)
+    dl.write_marker(weights, SHA)
+    (hf / "model.safetensors.part").write_bytes(b"x")          # a download in progress is not a model file
+    planned = {Path(i.dest).name: i for i in vd.plan_for_install(paths)}
+    assert "model.safetensors" in planned and "model.safetensors.part" not in planned
+    assert vd.check_item(planned["model.safetensors"]).status == vd.OK
+    weights.write_bytes(DATA[:-1] + b"X")                      # damaged after it was verified
+    again = {Path(i.dest).name: i for i in vd.plan_for_install(paths)}
+    assert vd.check_item(again["model.safetensors"]).status == vd.BAD
+    with_flag_off = write_install(tmp_path / "other")
+    assert not any("safetensors" in Path(i.dest).name for i in vd.plan_for_install(with_flag_off))
