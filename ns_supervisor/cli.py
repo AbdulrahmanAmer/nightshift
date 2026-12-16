@@ -97,7 +97,7 @@ def cmd_stop() -> None:
         # the stage it reached: Retry on its card in the Queue, or the next night's run)
         echo(f"Running now: {running_work.describe(works)}.")
         echo("Stopping it too. The work done so far is kept; it continues from where it stopped "
-             "(Retry on its card in the Queue, or the next night's run).")
+             "(Retry on its card in the Queue, or the next night's run while Automatic runs are on).")
         ended = running_work.end(paths, works, family=stopping.family())
         for line in ended.lines:
             echo(line)
