@@ -308,7 +308,7 @@ pastes the key, saves, closes the Dashboard; then 5.1. `could not be checked now
 | 3 | K2 | `ns verify` (loads every model) and the proof scripts; only while nobody else uses Nightshift | 10 to 40 min (40 + 60) |
 | 4 | KS | each stored stock key: one real search and one download, the clip removed again | a minute |
 | 5 | K3 | one story video with the real models on its own channel "GPU kit (test video)" | about 3 h (3 x estimate + 1 h) |
-| 6 | KC | one clip cut by Create > Clips from 3 minutes of that video | (90 min) |
+| 6 | KC | one clip cut by Create > Clips from 3 minutes of that video; then, when `$K\recording` holds a recording of a person (20 min to 2 h, the owner's to use; put it there before 5.3), as many clips as it is good for. Its line gives clips kept of the target, time per clip, reasons for drops, hand-overs of the card and the story video's footage numbers; `VOLUME NOT RUN` without a recording | (90 min; the recording 3 h) |
 | 7 | KV | a designed voice and one cloned from the video's narration, each says one sentence; both removed | (30 min) |
 | 8 | KN | Nightshift Code in its own window, one prompt, window closed, card freed | (15 min load, 5 min prompt, then the idle unload) |
 | 9 | KA | one question to the Assistant | (10 min) |
