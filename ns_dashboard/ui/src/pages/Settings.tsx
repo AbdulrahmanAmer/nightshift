@@ -7,6 +7,7 @@ import { api, ApiError } from "../lib/api";
 import type { Job, LogLine, ModelsState, Settings as S, UpdateState } from "../lib/types";
 import { dayInline, interactiveOnly, RUNS_OFF, parseReleaseNotes, plural } from "../lib/format";
 import { cx } from "../ui/kit";
+import { LoadFailure } from "../ui/LoadFailure";
 import { Lockup } from "../ui/Lockup";
 import { Badge, Button, Icon, Card, CardHeader, DashGrid, IconButton, Input, LinkButton, ProgressBar, SegmentedControl, Select, SettingRow, SPAN, StatusDot, Switch, type SegmentOption } from "../components/ref12";
 
@@ -162,6 +163,7 @@ export default function Settings() {
   return (
     <div className="enter flex flex-col gap-5">
       <p className="text-ds-md text-ds-text-2">The defaults from setup work. Change things here only if you want to</p>
+      <LoadFailure what="your settings" load={st} kept={!!s} />
       <DashGrid label="Settings">
         <div className={cx("flex flex-col gap-5", SPAN["3/4"])}>
           <Card as="section" aria-labelledby="s-sched">
@@ -302,8 +304,9 @@ export default function Settings() {
                 <IconButton icon="refresh" label="Refresh log" size="sm" onClick={logs.reload} />
               </div>
             </div>
+            <LoadFailure what="the log" load={logs} kept={logs.data.length > 0} className="mt-3" />
             <div className="mt-3 max-h-[240px] overflow-auto rounded-ds-lg bg-ds-media p-3 font-mono text-ds-2xs leading-5 text-white/80 scroll-thin" tabIndex={0} aria-label="Recent log lines">
-              {logs.data.length ? logs.data.map((l, i) => <div key={i} className="whitespace-pre"><span className="text-white/45">{l.ts}</span> <span className={l.level === "ERROR" ? "text-[#f07d92]" : l.level === "WARN" ? "text-[#f6b545]" : "text-white/45"}>{l.level.padEnd(5)}</span> {l.component} {l.event} {l.msg}</div>) : <span className="text-white/45">No log lines</span>}
+              {logs.data.length ? logs.data.map((l, i) => <div key={i} className="whitespace-pre"><span className="text-white/45">{l.ts}</span> <span className={l.level === "ERROR" ? "text-[#f07d92]" : l.level === "WARN" ? "text-[#f6b545]" : "text-white/45"}>{l.level.padEnd(5)}</span> {l.component} {l.event} {l.msg}</div>) : <span className="text-white/45">{logs.error ? "The log could not be loaded" : "No log lines"}</span>}
             </div>
           </Card>
 
