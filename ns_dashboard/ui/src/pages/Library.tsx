@@ -9,7 +9,7 @@ import { api, ApiError } from "../lib/api";
 import { fmtDay, fmtDur, plural, store } from "../lib/format";
 import type { Footage, Format, Idea, Job, PendingVoice, SeriesStory, Story, Voice, VoiceApplied, VoiceMade } from "../lib/types";
 import { fetchLabel, footageRequest, FOOTAGE_MAX, type Orientation } from "../lib/footage";
-import { countWords, SERVER_CAPS } from "../lib/limits";
+import { countWords, emptyList, type Listed, SERVER_CAPS } from "../lib/limits";
 import { libraryHash, tabFromQuery } from "../lib/route";
 import { filterByChannel, withChannel } from "../lib/channelChoice";
 import { cx } from "../ui/kit";
@@ -131,7 +131,7 @@ function Search({ value, onChange, placeholder }: { value: string; onChange: (s:
 
 function Stories() {
   const { channelName, ask, confirm, toast, channel, setChannel } = useApp(); const [q, setQ] = useState("");
-  const stories = useLoad<Story[]>(() => api.get(withChannel(`/library/stories?q=${encodeURIComponent(q)}`, channel)), [q, channel], [], `${q}|${channel}`);
+  const stories = useLoad<Listed<Story>>(() => api.list<Story>(withChannel(`/library/stories?q=${encodeURIComponent(q)}`, channel)), [q, channel], emptyList<Story>(), `${q}|${channel}`);
   const st: Record<string, [string, Tone]> = { none: ["No video yet", "neutral"], pending: ["Waiting for review", "accent"], posted: ["Posted", "success"], approved: ["Approved", "success"], rejected: ["Rejected", "danger"] };
   const remove = async (s: Story) => {
     if (!(await confirm({ title: "Remove this story?", body: `${s.title}. Its videos and files go with it. ${MOVED}`, ok: "Remove", danger: true }))) return;
@@ -139,7 +139,7 @@ function Stories() {
   };
   return (
     <DashGrid label="Stories">
-      <div className={cx("flex flex-wrap items-center justify-between gap-3", SPAN["6/4"])}><Search value={q} onChange={setQ} placeholder="Search stories" />{!stories.error && <span className="text-ds-2xs text-ds-muted ds-num">{countWords(stories.data.length, SERVER_CAPS.stories, "stories")}</span>}</div>
+      <div className={cx("flex flex-wrap items-center justify-between gap-3", SPAN["6/4"])}><Search value={q} onChange={setQ} placeholder="Search stories" />{!stories.error && <span className="text-ds-2xs text-ds-muted ds-num">{countWords(stories.data.length, SERVER_CAPS.stories, "stories", stories.data.total)}</span>}</div>
       {stories.error && <LoadFailure what="the stories" load={stories} kept={stories.data.length > 0} className={SPAN["6/4"]} />}
       {stories.data.length ? stories.data.map((s) => {
         const [label, tone] = st[s.status] || [s.status, "neutral" as Tone];
@@ -485,7 +485,7 @@ function FormatEditor({ f, onClose, onSaved }: { f: Format; onClose: () => void;
 
 function FootageTab() {
   const { confirm, toast } = useApp();
-  const [q, setQ] = useState(""); const clips = useLoad<Footage[]>(() => api.get(`/library/footage?q=${encodeURIComponent(q)}`), [q], [], q);
+  const [q, setQ] = useState(""); const clips = useLoad<Listed<Footage>>(() => api.list<Footage>(`/library/footage?q=${encodeURIComponent(q)}`), [q], emptyList<Footage>(), q);
   const [fetching, setFetching] = useState(false);
   const [count, setCount] = useState(2); const [orientation, setOrientation] = useState<Orientation>("landscape");
   const remove = async (c: Footage) => {
@@ -508,7 +508,7 @@ function FootageTab() {
         <div className="flex flex-wrap items-center gap-2"><Search value={q} onChange={setQ} placeholder="Search footage by keyword" /><Button size="sm" variant="soft" leadingIcon="download" disabled={!q.trim() || fetching} onClick={fetchNew}>{fetching ? "Fetching" : fetchLabel(count)}</Button>
           <Select aria-label="How many clips to fetch" className="!h-8 !w-auto !text-ds-xs" value={String(count)} onChange={(e) => setCount(Number(e.target.value))}>{Array.from({ length: FOOTAGE_MAX }, (_, i) => <option key={i} value={i + 1}>{i + 1} {i === 0 ? "clip" : "clips"}</option>)}</Select>
           <SegmentedControl label="Which way up" size="sm" value={orientation} onChange={(v) => setOrientation(v as Orientation)} options={[{ value: "landscape", label: "Landscape" }, { value: "portrait", label: "Portrait" }]} /></div>
-        {!clips.error && <span className="text-ds-2xs text-ds-muted ds-num">{countWords(clips.data.length, SERVER_CAPS.footage, "clips cached")}</span>}
+        {!clips.error && <span className="text-ds-2xs text-ds-muted ds-num">{countWords(clips.data.length, SERVER_CAPS.footage, "clips cached", clips.data.total)}</span>}
       </div>
       {clips.error && <LoadFailure what="the footage" load={clips} kept={clips.data.length > 0} className={SPAN["6/4"]} />}
       {clips.data.length ? clips.data.map((c) => (

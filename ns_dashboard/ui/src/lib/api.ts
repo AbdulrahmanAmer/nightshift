@@ -1,6 +1,7 @@
 /* API client. Talks to the FastAPI app under /api. When the very first /api/status call does not answer, it switches
    to the demo layer for the rest of the session so the UI is viewable without a backend. */
 import type { ChatEvent, VoiceMade } from "./types";
+import { withTotal, type Listed } from "./limits";
 import { demoChat, demoHandle } from "./demo";
 import { ApiError } from "./errors";
 export { ApiError };
@@ -36,6 +37,13 @@ export const api = {
     return (res.headers.get("content-type") || "").includes("json") ? res.json() : (res.text() as any);
   },
   get<T = any>(p: string) { return this.request<T>("GET", p); },
+  /** A list the server may have cut (GET /jobs, /outputs, /library/stories, /library/footage): the items, and in `.total` how many there are in all (the X-Total-Count header; null when the server does not send it). */
+  async list<T = any>(path: string): Promise<Listed<T>> {
+    if (this.demo) return withTotal<T>(await demoHandle("GET", path), null);
+    const res = await fetch(BASE + path);
+    if (!res.ok) throw await apiError(res);
+    return withTotal<T>(await res.json(), res.headers.get("X-Total-Count"));
+  },
   post<T = any>(p: string, b?: unknown) { return this.request<T>("POST", p, b ?? {}); },
   put<T = any>(p: string, b: unknown) { return this.request<T>("PUT", p, b); },
   del<T = any>(p: string) { return this.request<T>("DELETE", p); },
