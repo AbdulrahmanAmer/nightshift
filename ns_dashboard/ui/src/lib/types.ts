@@ -17,7 +17,9 @@ export interface OutputDetail extends Output { description?: string; tags?: stri
 export interface Job { job_id: string; kind: string; channel: string | null; status: string; schedule_at: string | null; progress: number; stage: string | null; step: number | null; steps: number | null; detail?: string | null; message: string; created_at: string; started_at: string | null; finished_at: string | null; params: { title?: string; [k: string]: any }; result: { output_ids?: string[]; layout?: { template: string; per_clip: Record<string, string>; notes: Record<string, string>; no_facecam: boolean } | null; error?: { code?: string; hint?: string | null; stage?: string | null }; [k: string]: any } | null; cancel_requested: boolean; dismissed_at?: string | null; title?: string }
 export interface Template { id: string; label: string; description: string; when?: string; regions?: any[]; caption_y_pct?: number; title_card?: boolean }
 export interface Voice { name: string; mode: string; source?: string; description?: string }
-/** POST /voices/design and /voices/clone answer (contracts/schemas/voice_make_response). */
+/** POST /voices/design and /voices/clone answer, and /voices/preview when the sample has to be spoken first: the `voice` job to follow. */
+export interface VoiceJob { job_id: string }
+/** The result of a finished design or clone job (contracts/schemas/voice_make_response). */
 export interface VoiceMade { voice_id: string; preview_wav_path: string }
 export interface Pools { hooks: string[]; structures: string[]; caption_styles: string[]; visual_treatments: string[] }
 /** The channel as the editor holds it: a profile (ChannelProfile) in the fields it edits. */

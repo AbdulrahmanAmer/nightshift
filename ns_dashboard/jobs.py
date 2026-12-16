@@ -26,9 +26,9 @@ from ns_dashboard.events import EventHub
 from ns_dashboard.state import LockedDb
 from ns_studio.errors import hint_of
 
-KINDS = ("run", "clip", "learn", "verify", "series_part", "apply_voice")
+KINDS = ("run", "clip", "learn", "verify", "series_part", "apply_voice", "voice")
 STATUSES = ("queued", "running", "done", "failed", "cancelled")
-GPU_KINDS = frozenset({"run", "clip", "verify", "series_part", "apply_voice"})
+GPU_KINDS = frozenset({"run", "clip", "verify", "series_part", "apply_voice", "voice"})
 JOB_OWNER = "dashboard:job"  # the owner id of the worker's heartbeat to the engine (never holds the GPU)
 PULSE_S = 60.0  # how often a running job tells the engine it is alive
 PAUSED_CODE = "NS-E330"  # the studio stopped a job because its channel was paused (contracts/errors.json)
@@ -360,9 +360,11 @@ class JobStore:
         """Oldest queued job that is due (FIFO by insertion order), skipping kinds in `exclude`.
 
         A job with a future `schedule_at` stays queued and is passed over until its time has come. With
-        `hold`, a job it gives a reason for (its channel is paused) is passed over too.
+        `hold`, a job it gives a reason for (its channel is paused) is passed over too. A `voice` job (a
+        sample, a new voice: short, with somebody waiting for the sound) goes before videos that wait; it
+        never interrupts the one that runs.
         """
-        for r in self._queued(exclude):
+        for r in sorted(self._queued(exclude), key=lambda r: r.kind != "voice"):
             if hold is not None and hold(r) is not None:
                 continue
             if self.is_due(r):

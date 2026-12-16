@@ -7,12 +7,14 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useApp, useLoad } from "../lib/app";
 import { api, ApiError } from "../lib/api";
 import { fmtDay, fmtDur, plural, store } from "../lib/format";
-import type { Footage, Format, Idea, Job, PendingVoice, SeriesStory, Story, Voice, VoiceApplied, VoiceMade } from "../lib/types";
+import type { Footage, Format, Idea, Job, PendingVoice, SeriesStory, Story, Voice, VoiceApplied, VoiceJob } from "../lib/types";
 import { fetchLabel, footageRequest, FOOTAGE_MAX, type Orientation } from "../lib/footage";
 import { countWords, SERVER_CAPS } from "../lib/limits";
 import { libraryHash, tabFromQuery } from "../lib/route";
 import { cx } from "../ui/kit";
 import { LoadFailure } from "../ui/LoadFailure";
+import { VoiceJobNote } from "../ui/VoiceJobNote";
+import { useVoiceJob, VoiceFailed, VoiceStopped } from "../lib/voiceJob";
 import { Scene } from "../visuals/Scene";
 import { LayoutDiagram } from "../visuals/charts";
 import {
@@ -170,21 +172,23 @@ function VoiceCard({ v, active, onPlay, line = SAMPLE_LINE, onRemove }: { v: Voi
   const { toast } = useApp();
   const audio = useRef<HTMLAudioElement | null>(null);
   const [progress, setProgress] = useState(0);
-  const [loading, setLoading] = useState(false);
+  const sample = useVoiceJob();
+  const wanted = useRef(active);
   const bars = useRef(sampleWaveform(64, v.name)).current;
-  useEffect(() => { if (!active && audio.current) { audio.current.pause(); setProgress(0); } }, [active]);
+  // Stopped, or another voice was pressed: nobody waits for this sample any more, so its job is cancelled too.
+  useEffect(() => { wanted.current = active; if (!active) { audio.current?.pause(); setProgress(0); sample.cancel(); } }, [active]);
   useEffect(() => () => audio.current?.pause(), []);
   const toggle = async () => {
     if (active) { audio.current?.pause(); onPlay(null); return; }
     try {
-      setLoading(true); onPlay(v.name);
-      const url = await api.voicePreview(v.name, line);
+      onPlay(v.name);
+      const url = await sample.hear(v.name, line);
+      if (!wanted.current) return;
       const a = new Audio(url); audio.current = a;
       a.ontimeupdate = () => setProgress(a.duration ? a.currentTime / a.duration : 0);
       a.onended = () => { setProgress(0); onPlay(null); };
       await a.play();
-    } catch (e: any) { onPlay(null); toast(e.message, "warn"); }
-    setLoading(false);
+    } catch (e: any) { if (wanted.current) onPlay(null); if (!(e instanceof VoiceStopped)) toast(e.message, "warn"); }
   };
   return (
     <Card as="article" padding="md" className="flex flex-col gap-4">
@@ -193,7 +197,8 @@ function VoiceCard({ v, active, onPlay, line = SAMPLE_LINE, onRemove }: { v: Voi
         <Badge tone={v.mode === "preset" ? "neutral" : "accent"}>{modeLabel(v.mode)}</Badge>
       </header>
       <Waveform bars={bars} progress={active ? progress : 0} />
-      <TransportControls label={`Sample of ${v.name}`} playing={active && !loading} onToggle={toggle} playLabel={`Play a sample of ${v.name}`} pauseLabel={`Stop ${v.name}`} />
+      <TransportControls label={`Sample of ${v.name}`} playing={active && !sample.waiting} onToggle={toggle} playLabel={`Play a sample of ${v.name}`} pauseLabel={`Stop ${v.name}`} />
+      <VoiceJobNote of={sample} label={`Sample of ${v.name}`} />
       {onRemove && v.mode !== "preset" && <div><Button size="sm" variant="ghost" leadingIcon="trash" onClick={() => onRemove(v)}>Remove</Button></div>}
     </Card>
   );
@@ -318,12 +323,22 @@ function Voices() {
   const switchMode = (v: boolean) => { setClone(v); setFail(null); };
 
   /** One path for both makers: call, then refresh the list and show the new voice with its test line ready to play. */
-  const make = async (kind: "design" | "clone", run: () => Promise<VoiceMade>, voice: Voice, testLine: string, done: () => void) => {
+  const maker = useVoiceJob();
+  // A voice that was being made before a reload is still being made: pick it up.
+  useEffect(() => {
+    api.get<Job[]>("/jobs?kind=voice&limit=10").then((l) => {
+      const j = l.find((x) => !DONE_STATES.includes(x.status) && x.params.do !== "preview"); if (!j) return;
+      const kind = j.params.do === "clone" ? "clone" : "design";
+      setClone(kind === "clone"); if (kind === "clone") setStep(4);
+      make(kind, async () => ({ job_id: j.job_id }), { name: j.params.name, mode: kind, description: j.params.description }, j.params.test_line, () => {});
+    }).catch(() => {});
+  }, []);
+  const make = async (kind: "design" | "clone", run: () => Promise<VoiceJob>, voice: Voice, testLine: string, done: () => void) => {
     setBusy(kind); setFail(null); setMade(null);
     try {
-      await run(); toast(`Voice ${voice.name} saved`, "ok");
+      await maker.follow((await run()).job_id); toast(`Voice ${voice.name} saved`, "ok");
       setMade({ voice, line: testLine }); voices.reload(); done();
-    } catch (e) { setFail(failOf(e)); }
+    } catch (e) { if (e instanceof VoiceStopped) toast("Stopped. The voice was not made", "warn"); else setFail(e instanceof VoiceFailed ? failOfJob(e.job) : failOf(e)); }
     setBusy(null); setUpload(null);
   };
   const design = () => make("design", () => api.voiceDesign(designName.trim(), desc.trim(), line.trim()), { name: designName.trim(), mode: "design", description: desc.trim() }, line.trim(), () => { setDesc(""); setDesignName(""); });
@@ -354,8 +369,8 @@ function Voices() {
             <div className="flex flex-wrap items-center gap-2">
               <Button leadingIcon="wand" disabled={!desc.trim() || !nameOk(designName) || !line.trim() || busy != null} onClick={design}>{busy === "design" ? "Designing" : "Design it"}</Button>
               <Button variant="soft" leadingIcon="chat" disabled={!desc.trim() || busy != null} onClick={() => { ask({ page: "library", tab: "voices" }, `Design a new narrator voice: ${desc.trim()}`); setDesc(""); }}>Ask the Assistant</Button>
-              {busy === "design" && <span role="status" className="text-ds-xs text-ds-muted">This takes up to a minute while the model loads</span>}
             </div>
+            {busy === "design" && <VoiceJobNote of={maker} label="Voice progress" />}
           </div>
         ) : (
           <div className="flex flex-col gap-4">
@@ -372,8 +387,9 @@ function Voices() {
                 {fail && <FailNote f={fail}>{fail.code === "NS-E312" && <Button size="sm" variant="soft" leadingIcon="mic" onClick={() => { setSample(null); setStep(1); setFail(null); }}>Choose another recording</Button>}</FailNote>}
                 <div className="flex flex-wrap items-center gap-3">
                   <Button leadingIcon="check" disabled={!consent || !sample || !nameOk(name) || !line.trim() || busy != null} onClick={save}>{busy === "clone" ? (upload != null && upload < 100 ? "Uploading" : "Cloning") : "Save voice"}</Button>
-                  {busy === "clone" && upload != null && upload < 100 ? <ProgressBar value={upload} label="Upload" className="w-40" /> : busy === "clone" ? <span role="status" className="text-ds-xs text-ds-muted">Checking the recording and cloning, up to a minute</span> : !consent ? <span className="text-ds-xs text-ds-muted">Tick the box to save</span> : null}
+                  {busy === "clone" && upload != null && upload < 100 ? <ProgressBar value={upload} label="Upload" className="w-40" /> : busy === "clone" ? (maker.waiting ? null : <span role="status" className="text-ds-xs text-ds-muted">Checking the recording</span>) : !consent ? <span className="text-ds-xs text-ds-muted">Tick the box to save</span> : null}
                 </div>
+                {busy === "clone" && <VoiceJobNote of={maker} label="Voice progress" />}
               </div>
             )}
             {step < 4 && <Button variant="soft" trailingIcon="chevronRight" className="self-end" disabled={!canNext} onClick={() => setStep(step + 1)}>Next</Button>}

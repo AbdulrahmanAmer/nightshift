@@ -396,7 +396,11 @@ def test_templates_voices_logs_runs(env):
     assert isinstance(templates, list) and {"id", "label", "description"} <= set(templates[0])
     voices = client.get("/api/voices").json()
     assert isinstance(voices, list) and voices[0]["name"] == "Ryan"
-    wav = client.post("/api/voices/preview", json={"voice": "Ryan", "text": "Hello from Nightshift."})
+    sample = {"voice": "Ryan", "text": "Hello from Nightshift."}
+    asked = client.post("/api/voices/preview", json=sample)
+    assert asked.status_code == 202 and state.worker.run_next()
+    assert client.get(f"/api/jobs/{asked.json()['job_id']}").json()["status"] == "done"
+    wav = client.post("/api/voices/preview", json=sample)
     assert wav.status_code == 200 and wav.headers["content-type"] == "audio/wav"
     assert wav.content[:4] == b"RIFF"
     assert client.post("/api/voices/preview", json={}).status_code == 400

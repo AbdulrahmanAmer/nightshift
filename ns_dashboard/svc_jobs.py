@@ -25,6 +25,7 @@ from ns_dashboard.errors import AdapterUnavailable, ApiError, room_refusal
 from ns_dashboard.jobs import Handler, JobControl, JobRecord, owed_after_stop, scheduled_text
 from ns_dashboard.state import AppState
 from ns_dashboard.svc_channels import ChannelsService
+from ns_dashboard.svc_voices import run_voice_job
 from ns_dashboard.templates import clipper_can_run, load_templates
 from ns_dashboard.uploads import ALLOWED_EXT, CHUNK, UploadInfo, UploadManager, find_source
 from ns_studio import diskroom
@@ -127,6 +128,12 @@ def build_handlers(adapters: Adapters, paths: Paths | None = None) -> dict[str, 
         name = adapters.voice_maker.apply_pending(ctl)
         return {"created": name, "name": ctl.params.get("name")}
 
+    def voice_handler(ctl: JobControl) -> dict[str, Any]:
+        """A sample, a designed or a cloned voice (Library > Voices, Channels > Hear a sample)."""
+        if paths is None:
+            raise RuntimeError("a voice job needs the home's paths")
+        return run_voice_job(adapters, paths, ctl)
+
     return {
         "run": run_handler,
         "clip": clip_handler,
@@ -134,6 +141,7 @@ def build_handlers(adapters: Adapters, paths: Paths | None = None) -> dict[str, 
         "verify": verify_handler,
         "series_part": series_part_handler,
         "apply_voice": apply_voice_handler,
+        "voice": voice_handler,
     }
 
 

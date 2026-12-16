@@ -27,7 +27,7 @@ from ns_dashboard.svc_jobs import JobsService, build_handlers
 from ns_dashboard.svc_library import LibraryService
 from ns_dashboard.svc_outputs import OutputsService
 from ns_dashboard.svc_settings import SettingsService
-from ns_dashboard.svc_voices import VoicesService
+from ns_dashboard.svc_voices import VoicesService, tidy_voice_job
 
 
 class Dashboard:
@@ -130,8 +130,8 @@ def build_state(
         recover_studio=recover_studio_work,
         pulse=None if fake_services else (lambda: link.heartbeat(JOB_OWNER)),
         on_recover={"series_part": release_part_of},
-        on_end={"series_part": release_part_of},
-        on_done={"series_part": finish_part_of},
+        on_end={"series_part": release_part_of, "voice": lambda rec: tidy_voice_job(store, rec)},
+        on_done={"series_part": finish_part_of, "voice": lambda rec: tidy_voice_job(store, rec)},
         sweep=sweep_at_start,
         hold=make_channel_hold(paths, db),
     )

@@ -2,9 +2,11 @@
    cover still, a pause switch, two StatCards (videos this week against the plan, then the share of videos that passed QC against the
    channel's target, or watched to the end against the 55% target while no video has been checked yet), the formats it may use as Badges, and its voice and caption settings as a settings list.
    The editor keeps every field and the same calls (GET /channels, POST/PUT, pause/resume, validate). */
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useApp, useLoad } from "../lib/app";
 import { LoadFailure } from "../ui/LoadFailure";
+import { VoiceJobNote } from "../ui/VoiceJobNote";
+import { narratorOf, useVoiceJob, VoiceStopped } from "../lib/voiceJob";
 import { api } from "../lib/api";
 import { POOL_LABELS } from "../lib/format";
 import type { ChannelCard, ChannelDetail, ChannelStats, ChannelProfile, Format, Pools, Voice } from "../lib/types";
@@ -120,9 +122,16 @@ function Editor({ initial, onDone }: { initial: ChannelProfile | null; onDone: (
     if (pools.visual_treatments.length < 2) w.push("Pick at least 2 footage looks");
     return w;
   }, [pools]);
+  const narrator = narratorOf(c.voice);
+  const sample = useVoiceJob(); const audio = useRef<HTMLAudioElement | null>(null);
+  useEffect(() => () => audio.current?.pause(), []);
   const hear = async () => {
-    try { const url = await api.voicePreview(c.voice.speaker ?? "Ryan", "The doorbell camera pings at three twelve every night. I stopped checking the clips a week ago."); new Audio(url).play(); }
-    catch (e: any) { toast(e.message, "warn"); }
+    if (!narrator) { toast("Pick a narrator first", "warn"); return; }
+    audio.current?.pause();
+    try {
+      const url = await sample.hear(narrator, "The doorbell camera pings at three twelve every night. I stopped checking the clips a week ago.", Number(c.voice.speed || 1));
+      audio.current = new Audio(url); await audio.current.play();
+    } catch (e: any) { if (!(e instanceof VoiceStopped)) toast(e.message, "warn"); }
   };
   const save = async () => {
     if (!c.display_name.trim() || !c.slug.trim() || !c.niche?.trim()) { toast("Fill in the name, short id and what the channel is about", "warn"); return; }
@@ -166,7 +175,8 @@ function Editor({ initial, onDone }: { initial: ChannelProfile | null; onDone: (
           </Card>
 
           <Card as="section" id="sec-voice" aria-labelledby="h-voice" className="scroll-mt-4">
-            <CardHeader id="h-voice" title="Voice" actions={<Button size="sm" variant="soft" leadingIcon="play" onClick={hear}>Hear a sample</Button>} />
+            <CardHeader id="h-voice" title="Voice" actions={<Button size="sm" variant="soft" leadingIcon="play" disabled={sample.waiting} onClick={hear}>Hear a sample</Button>} />
+            {sample.waiting && <div className="mb-3"><VoiceJobNote of={sample} label={`Sample of ${narrator}`} /></div>}
             <LoadFailure what="the voices" load={voices} kept={voices.data.length > 0} className="mb-3" />
             <AppGrid bare choice label="Narrator" apps={voices.data.map((v) => ({ id: v.name, icon: "voice", label: v.name, caption: v.description || (v.mode === "preset" ? "Built-in" : "Custom"), selected: (c.voice.mode === "preset" ? c.voice.speaker : c.voice.name) === v.name, onClick: () => set({ voice: v.mode === "preset" ? { ...c.voice, mode: "preset", speaker: v.name, name: null } : { ...c.voice, mode: v.mode === "design" ? "design" : "clone", name: v.name } }) }))} />
             <Field label="Speed" className="mt-5"><SegmentedControl label="Speed" value={String(c.voice?.speed ?? 1)} onChange={(v) => set({ voice: { ...c.voice, speed: Number(v) } })} options={[{ value: "0.9", label: "A little slower" }, { value: "1", label: "Normal" }, { value: "1.1", label: "A little faster" }]} /></Field>

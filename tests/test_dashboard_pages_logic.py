@@ -481,3 +481,27 @@ def test_the_clip_option_limits_are_the_servers(tmp_path: Path):
     assert f'"max_clips", 6, {got["maxClips"][0]}, {got["maxClips"][1]}' in server
     assert f'"min_s", 20, {got["minS"][0]}, {got["minS"][1]}' in server
     assert f'"max_s", 60, {got["maxS"][0]}, {got["maxS"][1]}' in server
+
+
+# ---------------------------------------------------------------- 09-06, 09-07 the narrator that is heard, and what it waits for
+
+def test_hear_a_sample_asks_for_the_chosen_narrator_and_says_what_it_waits_for(tmp_path: Path):
+    got = run_ts(tmp_path, """
+import { narratorOf, voiceJobWords } from "@/lib/voiceJob";
+const j = (o: any) => voiceJobWords({ status: "running", stage: null, message: "", schedule_at: null, cancel_requested: false, ...o });
+console.log(JSON.stringify({
+  own: narratorOf({ mode: "design", speaker: "Ryan", name: "Hollow" }),
+  preset: narratorOf({ mode: "preset", speaker: "Aiden", name: "Hollow" }),
+  none: narratorOf({ mode: "clone", speaker: "Ryan", name: null }),
+  behind: j({ status: "queued", message: "Waiting for the video that is being made" }),
+  next: j({ status: "queued", message: "Queued" }),
+  card: j({ message: "Waiting for GPU (held by studio:after-dark-1)" }),
+  making: j({ message: "Making the voice Deep" }),
+  stop: j({ message: "Cancelling after the current stage...", cancel_requested: true }),
+}));
+""")
+    assert got["own"] == "Hollow", "an own voice was heard as the built-in one chosen before it"
+    assert got["preset"] == "Aiden" and got["none"] is None
+    assert got["behind"] == "Waiting for the video that is being made" and got["next"] == "Waiting to start"
+    assert got["card"] == "Waiting for the graphics card (held by a video job)"
+    assert got["making"] == "Making the voice Deep" and got["stop"] == "Stopping"

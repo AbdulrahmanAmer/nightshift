@@ -325,7 +325,7 @@ class FakeTtsAdapter:
         """The presets and the stored voices, the same whether the service is `live` or not (G-39)."""
         return scan_voice_library(self.paths), self.live
 
-    def preview(self, voice: str, text: str, speed: float) -> bytes:
+    def preview(self, voice: str, text: str, speed: float, ctl: JobControl | None = None) -> bytes:
         """WAV bytes from `FakeTts`."""
         self.previews.append((voice, text, speed))
         with tempfile.TemporaryDirectory() as td:
@@ -356,7 +356,9 @@ class FakeVoiceMaker:
         write_wav(out, engine.synth(test_line, lib.get(name)), engine.sr)
         return MadeVoice(voice_id=name, preview_wav_path=str(out))
 
-    def design(self, name: str, description: str, test_line: str) -> MadeVoice:
+    def design(
+        self, name: str, description: str, test_line: str, ctl: JobControl | None = None
+    ) -> MadeVoice:
         """Fake VoiceDesign: deterministic embedding from the description."""
         from ns_tts.engine import FakeEngine
 
@@ -367,7 +369,9 @@ class FakeVoiceMaker:
         self._library().add_design(name, description, engine=engine)
         return self._preview(name, test_line, engine)
 
-    def clone(self, name: str, sample_wav: Path, test_line: str) -> MadeVoice:
+    def clone(
+        self, name: str, sample_wav: Path, test_line: str, ctl: JobControl | None = None
+    ) -> MadeVoice:
         """Fake Base clone: deterministic embedding from the sample bytes."""
         from ns_tts.engine import FakeEngine
 

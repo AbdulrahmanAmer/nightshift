@@ -13,8 +13,8 @@ import json
 import os
 import re
 import shutil
-import time
-from collections.abc import Callable, Collection, Iterator, Mapping
+import tempfile
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -24,7 +24,7 @@ import httpx
 import yaml
 
 import ns_common.testguard as testguard
-from ns_common.acquire import Acquirer, Service
+from ns_common.acquire import Acquirer
 from ns_common.atomic import read_text_retry
 from ns_common.config import load_channel, load_runtime
 from ns_common.errors import NsError
@@ -33,6 +33,7 @@ from ns_common.logging import NsLogger
 from ns_common.models import VOICE_NAME_PATTERN
 from ns_common.paths import Paths
 from ns_common.secrets_names import KEYRING_SERVICE
+from ns_common.voice_files import CHECK_PREFIX
 from ns_dashboard import studio_bridge
 from ns_dashboard.errors import AdapterUnavailable, ApiError
 from ns_dashboard.jobs import JobControl
@@ -41,6 +42,7 @@ from ns_dashboard.studio_runner import StudioRunner
 from ns_dashboard.supervisor_link import SupervisorLink, make_acquirer, supervisor_url
 from ns_dashboard.updater import RealBackupAdapter, RealUpdateAdapter
 from ns_dashboard.uploads import adopt_upload, tmp_dir
+from ns_dashboard.voice_calls import VoiceCall
 
 
 def preset_voices() -> list[dict[str, Any]]:
@@ -122,7 +124,7 @@ class TtsPreviewAdapter(Protocol):
 
     def voices(self) -> tuple[list[dict[str, Any]], bool]: ...
 
-    def preview(self, voice: str, text: str, speed: float) -> bytes: ...
+    def preview(self, voice: str, text: str, speed: float, ctl: JobControl | None = None) -> bytes: ...
 
 
 @dataclass(frozen=True)
@@ -137,12 +139,17 @@ class VoiceMakerAdapter(Protocol):
     """Designs or clones a narration voice and renders a preview of `test_line` (CR-C3-UI-7).
 
     `sample_wav` is a checked WAV (3-30 s, see `ns_tts.sample`). Both calls block until the voice and its
-    `preview.wav` exist under `models/tts/voices/<name>/`.
+    `preview.wav` exist under `models/tts/voices/<name>/`; `ctl` is the `voice` job, which shows the progress
+    and can cancel.
     """
 
-    def design(self, name: str, description: str, test_line: str) -> MadeVoice: ...
+    def design(
+        self, name: str, description: str, test_line: str, ctl: JobControl | None = None
+    ) -> MadeVoice: ...
 
-    def clone(self, name: str, sample_wav: Path, test_line: str) -> MadeVoice: ...
+    def clone(
+        self, name: str, sample_wav: Path, test_line: str, ctl: JobControl | None = None
+    ) -> MadeVoice: ...
 
     def pending(self) -> dict[str, Any] | None:
         """The voice setup asked for (`config/pending_voice.json`) while it does not exist yet, else None."""
@@ -807,6 +814,8 @@ def scan_voice_library(paths: Paths) -> list[dict[str, Any]]:
     root = paths.models_tts_voices
     if root.exists():
         for meta in sorted(root.glob("*/voice.json")):
+            if meta.parent.name.startswith(CHECK_PREFIX):  # `ns verify --voices` removes it again
+                continue
             try:
                 raw = json.loads(meta.read_text(encoding="utf-8"))
             except (OSError, ValueError):
@@ -844,20 +853,33 @@ class RealTtsAdapter:
             pass
         return scan_voice_library(self.paths), live
 
-    def preview(self, voice: str, text: str, speed: float) -> bytes:
-        """Acquire the TTS service, speak `text`, release, return WAV bytes."""
-        from ns_common.tts_client import TtsClient
+    def preview(self, voice: str, text: str, speed: float, ctl: JobControl | None = None) -> bytes:
+        """Acquire the TTS service, speak `text`, release, return WAV bytes; `ctl` (the job) can cancel it."""
+        call = VoiceCall(make_acquirer(self.link.base_url), ctl, owner="dashboard:preview")
 
-        acquirer = make_acquirer(self.link.base_url)
-        owner = f"dashboard:preview-{int(time.time())}"
-        endpoint = acquirer.acquire("tts", owner, timeout_s=300)
-        try:
-            out = self.paths.cache_search.parent / "dashboard" / "voice-preview.wav"
-            out.parent.mkdir(parents=True, exist_ok=True)
-            TtsClient(endpoint.base_url, timeout_s=300).speak(text, voice, speed, out)
-            return out.read_bytes()
-        finally:
-            acquirer.release("tts", owner)
+        def work() -> bytes:
+            with tempfile.TemporaryDirectory(prefix="ns-preview-") as td, call.service() as url:
+                call.step(0.5, f"{voice} is speaking the sample")
+                speak_line(self.paths, url, text, voice, speed, Path(td) / "sample.wav")
+                return (Path(td) / "sample.wav").read_bytes()
+
+        return call.run(work)
+
+
+def speak_line(
+    paths: Paths, url: str, text: str, voice: str, speed: float, out: Path, http: httpx.Client | None = None
+) -> None:
+    """One spoken line. It may take what the narration of a job may take for it: the speed this PC was
+    measured at, plus the load of the model (`ns_common.tts_timeout`); then the service is told to stop."""
+    from ns_common.tts_client import TtsClient
+    from ns_common.tts_timeout import batch_timeout_s, load_rtf
+
+    client = TtsClient(url, timeout_s=batch_timeout_s([text], load_rtf(paths)), client=http)
+    try:
+        client.speak(text, voice, speed, out)
+    finally:
+        if http is None:
+            client.client.close()
 
 
 class RealVoiceMaker:
@@ -887,24 +909,16 @@ class RealVoiceMaker:
     def _acq(self) -> Acquirer:
         return self._acquirer or make_acquirer(self.link.base_url)
 
-    def _client(self) -> httpx.Client:
-        if self._http is None:
-            self._http = httpx.Client(timeout=1800)
-        return self._http
-
-    @contextlib.contextmanager
-    def _tenant(self, service: Service, timeout_s: int = 600) -> Iterator[str]:
-        acq = self._acq()
-        owner = f"dashboard:voice-{int(time.time() * 1000)}"
-        endpoint = acq.acquire(service, owner, timeout_s=timeout_s)
-        try:
-            yield endpoint.base_url
-        finally:
-            acq.release(service, owner)
-
     def _post(self, base_url: str, route: str, body: dict[str, Any]) -> None:
+        from ns_common.tts_client import TtsClient
+        from ns_common.tts_timeout import VOICE_MAKE_TIMEOUT_S
+
+        url = f"{base_url.rstrip('/')}{route}"
         try:
-            r = self._client().post(f"{base_url.rstrip('/')}{route}", json=body)
+            r = (self._http or httpx).post(url, json=body, timeout=VOICE_MAKE_TIMEOUT_S)
+        except httpx.TimeoutException as e:
+            TtsClient(base_url, client=self._http).cancel_batch()  # nothing may wait behind it
+            raise NsError("NS-E310", f"no voice after {VOICE_MAKE_TIMEOUT_S:.0f} s") from e
         except httpx.HTTPError as e:
             raise NsError("NS-E310", f"voice service: {e}") from e
         if r.status_code == 409 and "missing_model" in r.text:
@@ -917,25 +931,43 @@ class RealVoiceMaker:
                 raise NsError(code, _detail(r))
             raise NsError("NS-E310", f"voice service answered {r.status_code}: {_detail(r)}")
 
-    def _preview(self, base_url: str, name: str, test_line: str) -> MadeVoice:
-        from ns_common.tts_client import TtsClient
+    def _make(self, call: VoiceCall, route: str, body: dict[str, Any], test_line: str) -> MadeVoice:
+        """Store the voice, then have it speak the test line. A voice that could not speak it, or whose job
+        was cancelled, is taken away again: its name is free for the next try."""
+        name = str(body["name"])
+        folder = self.paths.models_tts_voices / name
+        before = folder.exists()
 
-        out = self.paths.models_tts_voices / name / "preview.wav"
-        TtsClient(base_url, client=self._client()).speak(test_line, name, 1.0, out)
+        def undo() -> None:
+            if not before:
+                shutil.rmtree(folder, ignore_errors=True)
+
+        with call.service(undo) as url:
+            call.step(0.3, f"Making the voice {name}")
+            self._post(url, route, body)
+            call.step(0.8, f"{name} is speaking the test line")
+            out = folder / "preview.wav"
+            speak_line(self.paths, url, test_line, name, 1.0, out, self._http)
         return MadeVoice(voice_id=name, preview_wav_path=str(out))
 
-    def design(self, name: str, description: str, test_line: str) -> MadeVoice:
+    def design(
+        self, name: str, description: str, test_line: str, ctl: JobControl | None = None
+    ) -> MadeVoice:
         """VoiceDesign from the description, stored as an embedding, then the test line spoken."""
-        with self._tenant("tts") as url:
-            self._post(url, "/v1/voices/design", {"name": name, "description": description})
-            return self._preview(url, name, test_line)
+        call = VoiceCall(self._acq(), ctl, http=self._http)
+        body = {"name": name, "description": description}
+        return call.run(lambda: self._make(call, "/v1/voices/design", body, test_line))
 
-    def _words_in(self, wav: Path) -> str:
+    def _words_in(self, wav: Path, call: VoiceCall) -> str:
         """The words spoken in `wav`: faster-whisper runs in the studio venv while this holds the tenant."""
+        call.step(0.05, "Listening to the recording")
         if self._transcribe is not None:
             return self._transcribe(wav)
-        with self._tenant("whisper"):
-            done = self._runner.run("transcribe", {"wav": str(wav)})
+        call.acquirer.acquire("whisper", call.owner, timeout_s=600)
+        try:
+            done = self._runner.run("transcribe", {"wav": str(wav)}, check_cancel=call.check)
+        finally:
+            call.acquirer.release("whisper", call.owner)
         return str(done.get("text") or "").strip()
 
     def pending(self) -> dict[str, Any] | None:
@@ -960,6 +992,7 @@ class RealVoiceMaker:
                 done = self._runner.run("apply_voice", args, check_cancel=ctl.check_cancel)
             except BaseException:
                 if owner:
+                    self._stop_speaking_for(owner)
                     with contextlib.suppress(Exception):  # an engine that is down holds nothing
                         self.link.release_owner(owner)
                 raise
@@ -970,20 +1003,34 @@ class RealVoiceMaker:
         name = done.get("name")
         return str(name) if name else None
 
-    def clone(self, name: str, sample_wav: Path, test_line: str) -> MadeVoice:
+    def _stop_speaking_for(self, owner: str) -> None:
+        """The studio process that held `owner` is gone, the voice it asked for is still being made: stop it.
+        Only while the engine says that `owner` has the card: what another owner speaks is not touched."""
+        from ns_common.tts_client import TtsClient
+
+        with contextlib.suppress(Exception):  # an engine that is down runs nothing
+            if (self.link.status() or {}).get("gpu_owner") == owner:
+                TtsClient(load_runtime(self.paths).tts.base_url, client=self._http).cancel_batch()
+
+    def clone(
+        self, name: str, sample_wav: Path, test_line: str, ctl: JobControl | None = None
+    ) -> MadeVoice:
         """Base-model embedding from the sample (its words found by whisper), then the test line spoken."""
-        ref_text = self._words_in(sample_wav)
-        if len(ref_text.split()) < 2:
-            raise NsError("NS-E312", "no speech could be found in the recording")
-        body = {
-            "name": name,
-            "ref_audio_path": str(sample_wav),
-            "ref_text": ref_text,
-            "rights_confirmed": True,
-        }
-        with self._tenant("tts") as url:
-            self._post(url, "/v1/voices/clone", body)
-            return self._preview(url, name, test_line)
+        call = VoiceCall(self._acq(), ctl, http=self._http)
+
+        def work() -> MadeVoice:
+            ref_text = self._words_in(sample_wav, call)
+            if len(ref_text.split()) < 2:
+                raise NsError("NS-E312", "no speech could be found in the recording")
+            body = {
+                "name": name,
+                "ref_audio_path": str(sample_wav),
+                "ref_text": ref_text,
+                "rights_confirmed": True,
+            }
+            return self._make(call, "/v1/voices/clone", body, test_line)
+
+        return call.run(work)
 
 
 CLONE_NOTE = "Cloned from your recording"
