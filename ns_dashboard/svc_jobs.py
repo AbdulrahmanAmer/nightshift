@@ -74,6 +74,17 @@ def read_clip_layout(paths: Paths | None, studio_job_id: Any) -> dict[str, Any] 
     }
 
 
+def read_clip_report(paths: Paths | None, studio_job_id: Any) -> dict[str, Any] | None:
+    """Which clips a clip job made, which it left out and why (`clip_report.json`); None without one."""
+    if paths is None or not isinstance(studio_job_id, str) or not studio_job_id:
+        return None
+    try:
+        raw = json.loads((paths.job_dir(studio_job_id) / "clip_report.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return raw if isinstance(raw, dict) else None
+
+
 def build_handlers(adapters: Adapters, paths: Paths | None = None) -> dict[str, Handler]:
     """Job handlers that call the adapters; each returns the job's `result`.
 
@@ -104,7 +115,8 @@ def build_handlers(adapters: Adapters, paths: Paths | None = None) -> dict[str, 
         if p.get("studio_job_id"):  # "Re-run with another template": the later stages of an earlier clip job
             ids = adapters.clip.rerun(ctl, str(p["studio_job_id"]), opts)
             done = {"output_ids": ids, "source_id": p.get("source_id"), "rerun_of": p.get("rerun_of"),
-                    "layout": read_clip_layout(paths, p["studio_job_id"])}
+                    "layout": read_clip_layout(paths, p["studio_job_id"]),
+                    "report": read_clip_report(paths, p["studio_job_id"])}
             return {**done, **ctl.extras}
         if p.get("url"):  # download first (stage "download"), then run the usual pipeline on the file
             source = adapters.clip.fetch_url(ctl, str(p["url"]), str(p["source_id"]))
@@ -112,7 +124,9 @@ def build_handlers(adapters: Adapters, paths: Paths | None = None) -> dict[str, 
             source = Path(str(p["source_path"]))
         ids = adapters.clip.clip(ctl, source, str(p["source_id"]), opts)
         layout = read_clip_layout(paths, ctl.extras.get("studio_job_id"))
-        return {"output_ids": ids, "source_id": p["source_id"], "layout": layout, **ctl.extras}
+        report = read_clip_report(paths, ctl.extras.get("studio_job_id"))
+        return {"output_ids": ids, "source_id": p["source_id"], "layout": layout, "report": report,
+                **ctl.extras}
 
     def learn_handler(ctl: JobControl) -> dict[str, Any]:
         return adapters.learn.import_csv(ctl, Path(str(ctl.params["csv_path"])))

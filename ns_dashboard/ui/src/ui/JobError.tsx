@@ -3,6 +3,7 @@ import { useState } from "react";
 import { api } from "../lib/api";
 import { useApp } from "../lib/app";
 import { stoppedAt } from "../lib/format";
+import { jobErrorView } from "../lib/jobWords";
 import type { Job } from "../lib/types";
 import { Button, Icon } from "../components/ref12";
 
@@ -24,7 +25,7 @@ export function logWhere(home: string | null | undefined, id: string): string {
 
 export function JobError({ j }: { j: Job }) {
   const { toast, refresh, status } = useApp(); const [busy, setBusy] = useState(false); const [resuming, setResuming] = useState(false);
-  const code = j.result?.error?.code; const hint = j.result?.error?.hint;
+  const { code, explain, hint } = jobErrorView(j);
   const studioIds: string[] = [...(j.result?.studio_job_ids || []), ...(j.result?.studio_job_id ? [j.result.studio_job_id] : [])];
   const report = async () => { setBusy(true); try { const r = await api.post("/diagnostics"); toast(`Report saved to ${r?.path || "your Desktop"}`, "ok"); } catch (e: any) { toast(e.message, "bad"); } setBusy(false); };
   /** A story job that stopped late (voice, clips, render) continues from that stage: same story, nothing written again. */
@@ -32,8 +33,9 @@ export function JobError({ j }: { j: Job }) {
   const resume = async () => { setResuming(true); try { const r = await api.post(`/jobs/${encodeURIComponent(j.job_id)}/resume`); toast(`${retryWords(r?.params)}. Follow it in the Queue`, "ok"); refresh(); } catch (e: any) { toast(e.message, "bad"); } setResuming(false); };
   return (
     <div role="alert" className="mt-2 flex flex-col gap-2 rounded-ds-md bg-ds-danger-soft px-3 py-3 text-ds-sm">
-      <p className="flex items-start gap-2 font-semibold"><Icon name="alert" size={16} className="mt-0.5 shrink-0 text-ds-danger" />{stoppedAt(j.stage)}{code && code !== "job_failed" && code !== "unavailable" ? <span className="font-mono text-ds-2xs">{code}</span> : null}</p>
-      {j.message && <p className="text-ds-text-2">{j.message}</p>}
+      <p className="flex items-start gap-2 font-semibold"><Icon name="alert" size={16} className="mt-0.5 shrink-0 text-ds-danger" />{stoppedAt(j.stage)}{code ? <span className="font-mono text-ds-2xs">{code}</span> : null}</p>
+      {explain && <p className="text-ds-text-2">{explain}</p>}
+      {j.message && <p className={explain ? "break-words rounded-ds-sm bg-ds-surface px-2 py-1 font-mono text-ds-2xs text-ds-text-2" : "text-ds-text-2"}>{j.message}</p>}
       {hint && <p><span className="font-semibold">What to do: </span>{hint}</p>}
       {studioIds.length > 0 && <p className="break-all text-ds-2xs text-ds-muted">Logs of the failed run: <span className="font-mono">{logWhere(status?.disk?.home, studioIds[studioIds.length - 1])}</span></p>}
       <div className="flex flex-wrap items-center gap-2">

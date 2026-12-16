@@ -8,7 +8,12 @@ import { useApp, useLoad } from "../lib/app";
 import { api, ApiError } from "../lib/api";
 import { fmtDay, fmtDur, plural, store } from "../lib/format";
 import type { Footage, Format, Idea, Job, PendingVoice, SeriesStory, Story, Voice, VoiceApplied, VoiceMade } from "../lib/types";
+import { fetchLabel, footageRequest, FOOTAGE_MAX, type Orientation } from "../lib/footage";
+import { countWords, SERVER_CAPS } from "../lib/limits";
+import { libraryHash, tabFromQuery } from "../lib/route";
+import { filterByChannel, withChannel } from "../lib/channelChoice";
 import { cx } from "../ui/kit";
+import { LoadFailure } from "../ui/LoadFailure";
 import { Scene } from "../visuals/Scene";
 import { LayoutDiagram } from "../visuals/charts";
 import {
@@ -39,9 +44,11 @@ const SAMPLE_LINE = "The doorbell camera pings at three twelve every night. I st
 
 export default function Library() {
   const { route } = useApp();
-  const first = route.query.get("tab") as Tab | null;
-  const [tab, setTabState] = useState<Tab>(first && SUBS[first] ? first : store.get<Tab>("ns-lib-tab", "ideas"));
-  const setTab = (t: Tab) => { setTabState(t); store.set("ns-lib-tab", t); };
+  // The tab is the address's (a link from the Queue to #/library?tab=voices, the back button, a click on a tab); without one in the address the last tab used.
+  const ids = TABS.map((t) => t.id); const last = store.get<Tab>("ns-lib-tab", "ideas");
+  const tab = tabFromQuery(route.query.get("tab"), ids, ids.includes(last) ? last : "ideas");
+  useEffect(() => { store.set("ns-lib-tab", tab); }, [tab]);
+  const setTab = (t: Tab) => { location.hash = libraryHash(t); };
   return (
     <div className="enter flex flex-col gap-5">
       <div className="flex flex-col gap-1 border-b border-ds-border-subtle">
@@ -60,9 +67,12 @@ const IDEA_LABEL: Record<string, string> = { new: "New", approved: "Approved for
 const IDEA_TONE: Record<string, Tone> = { new: "neutral", approved: "accent", used: "success", rejected: "danger", dropped: "danger" };
 
 function Ideas() {
-  const { status, toast, ask, channelName, confirm } = useApp(); const chans = status?.channels || [];
-  const ideas = useLoad<Idea[]>(() => api.get("/library/ideas"), [], []);
-  const [title, setTitle] = useState(""); const [premise, setPremise] = useState(""); const [chan, setChan] = useState(chans[0]?.slug || "");
+  const { status, toast, ask, channelName, confirm, channel, setChannel } = useApp(); const chans = status?.channels || [];
+  // The chosen channel's ideas only (the server filters); the counts beside the filter are counted from this list, so they agree with it.
+  const ideas = useLoad<Idea[]>(() => api.get(withChannel("/library/ideas", channel)), [channel], [], channel);
+  const [title, setTitle] = useState(""); const [premise, setPremise] = useState(""); const [picked, setChan] = useState("");
+  // A new idea goes to the chosen channel unless the owner picks another in the box; with All channels, the first one (as before).
+  const chan = picked || channel || chans[0]?.slug || "";
   const [filter, setFilter] = useState<string>("all");
   const norm = (s: string) => (s === "dropped" ? "rejected" : s);
   const shown = ideas.data.filter((i) => filter === "all" || norm(i.status) === filter);
@@ -82,7 +92,7 @@ function Ideas() {
     <DashGrid label="Ideas">
       <Card as="section" aria-labelledby="l-add" padding="md" className={SPAN["6/4"]}>
         <CardHeader id="l-add" level={3} title="Add an idea" className="!mb-3" actions={<SegmentedControl label="Show" size="sm" value={filter} onChange={setFilter}
-          options={[{ value: "all", label: `All ${ideas.data.length}` }, { value: "new", label: `New ${count("new")}` }, { value: "approved", label: `Approved ${count("approved")}` }, { value: "used", label: `Used ${count("used")}` }, { value: "rejected", label: `Dropped ${count("rejected")}` }]} />} />
+          options={[{ value: "all", label: `All ${ideas.data.length >= SERVER_CAPS.ideas ? `${SERVER_CAPS.ideas}+` : ideas.data.length}` }, { value: "new", label: `New ${count("new")}` }, { value: "approved", label: `Approved ${count("approved")}` }, { value: "used", label: `Used ${count("used")}` }, { value: "rejected", label: `Dropped ${count("rejected")}` }]} />} />
         <div className="grid grid-cols-1 gap-3 @container lg:grid-cols-[220px_minmax(0,1fr)_200px_auto]">
           <Input aria-label="Title" placeholder="Title" value={title} onChange={(e) => setTitle(e.target.value)} />
           <Input aria-label="Premise" placeholder="What happens, and the turn, in one or two sentences" value={premise} onChange={(e) => setPremise(e.target.value)} onKeyDown={(e) => e.key === "Enter" && add()} />
@@ -90,6 +100,7 @@ function Ideas() {
           <Button size="lg" leadingIcon="plus" onClick={add}>Add idea</Button>
         </div>
       </Card>
+      {ideas.error && <LoadFailure what="the ideas" load={ideas} kept={ideas.data.length > 0} className={SPAN["6/4"]} />}
       {shown.length ? shown.map((i) => {
         const s = norm(i.status);
         return (
@@ -106,7 +117,7 @@ function Ideas() {
             </div>
           </Card>
         );
-      }) : <EmptyState icon="lightbulb" className={SPAN["6/4"]} title="No ideas here">Add one above, or ask the Assistant for concepts</EmptyState>}
+      }) : ideas.error ? null : <EmptyState icon="lightbulb" className={SPAN["6/4"]} title={channel ? `No ideas for ${channelName(channel)}` : "No ideas here"} action={channel ? <Button variant="soft" onClick={() => setChannel("")}>Show all channels</Button> : undefined}>{channel ? "Other channels may have some. " : ""}Add one above, or ask the Assistant for concepts</EmptyState>}
     </DashGrid>
   );
 }
@@ -119,8 +130,8 @@ function Search({ value, onChange, placeholder }: { value: string; onChange: (s:
 }
 
 function Stories() {
-  const { channelName, ask, confirm, toast } = useApp(); const [q, setQ] = useState("");
-  const stories = useLoad<Story[]>(() => api.get(`/library/stories?q=${encodeURIComponent(q)}`), [q], []);
+  const { channelName, ask, confirm, toast, channel, setChannel } = useApp(); const [q, setQ] = useState("");
+  const stories = useLoad<Story[]>(() => api.get(withChannel(`/library/stories?q=${encodeURIComponent(q)}`, channel)), [q, channel], [], `${q}|${channel}`);
   const st: Record<string, [string, Tone]> = { none: ["No video yet", "neutral"], pending: ["Waiting for review", "accent"], posted: ["Posted", "success"], approved: ["Approved", "success"], rejected: ["Rejected", "danger"] };
   const remove = async (s: Story) => {
     if (!(await confirm({ title: "Remove this story?", body: `${s.title}. Its videos and files go with it. ${MOVED}`, ok: "Remove", danger: true }))) return;
@@ -128,7 +139,8 @@ function Stories() {
   };
   return (
     <DashGrid label="Stories">
-      <div className={cx("flex flex-wrap items-center justify-between gap-3", SPAN["6/4"])}><Search value={q} onChange={setQ} placeholder="Search stories" /><span className="text-ds-2xs text-ds-muted ds-num">{stories.data.length} stories</span></div>
+      <div className={cx("flex flex-wrap items-center justify-between gap-3", SPAN["6/4"])}><Search value={q} onChange={setQ} placeholder="Search stories" />{!stories.error && <span className="text-ds-2xs text-ds-muted ds-num">{countWords(stories.data.length, SERVER_CAPS.stories, "stories")}</span>}</div>
+      {stories.error && <LoadFailure what="the stories" load={stories} kept={stories.data.length > 0} className={SPAN["6/4"]} />}
       {stories.data.length ? stories.data.map((s) => {
         const [label, tone] = st[s.status] || [s.status, "neutral" as Tone];
         return (
@@ -149,7 +161,7 @@ function Stories() {
             </div>
           </Card>
         );
-      }) : <EmptyState icon="book" className={SPAN["6/4"]} title="No stories match" />}
+      }) : stories.error ? null : <EmptyState icon="book" className={SPAN["6/4"]} title={channel ? `No stories for ${channelName(channel)}${q ? " match" : ""}` : "No stories match"} action={channel ? <Button variant="soft" onClick={() => setChannel("")}>Show all channels</Button> : undefined}>{channel ? "Other channels may have some" : undefined}</EmptyState>}
     </DashGrid>
   );
 }
@@ -269,6 +281,7 @@ function PendingVoiceCard({ onMade }: { onMade: () => void }) {
     const t = setInterval(tick, 1500);
     return () => { alive = false; clearInterval(t); };
   }, [jobId]);
+  if (!p && pending.error) return <LoadFailure what="the voice setup left pending" load={pending} className="@min-[600px]:col-span-2" />;
   if (!p) return null;
   const create = async () => {
     setFail(null);
@@ -329,8 +342,9 @@ function Voices() {
     <DashGrid label="Voices">
       <div className={cx("grid grid-cols-1 content-start gap-5 @min-[600px]:grid-cols-2", SPAN["4/4"])}>
         <PendingVoiceCard onMade={voices.reload} />
+        <LoadFailure what="the voices" load={voices} kept={voices.data.length > 0} className="@min-[600px]:col-span-2" />
         {voices.data.map((v) => <VoiceCard key={v.name} v={v} active={playing === v.name} onPlay={setPlaying} onRemove={removeVoice} />)}
-        {!voices.data.length && !voices.loading && <EmptyState icon="voice" className="@min-[600px]:col-span-2" title="No voices yet" />}
+        {!voices.data.length && !voices.loading && !voices.error && <EmptyState icon="voice" className="@min-[600px]:col-span-2" title="No voices yet" />}
       </div>
       <Card as="section" aria-labelledby="v-new" className={cx("flex flex-col gap-5", SPAN["2/4"])}>
         <CardHeader id="v-new" title="Make a new voice" className="!mb-0" />
@@ -390,6 +404,7 @@ function Formats() {
   const groups: [string, string][] = [["video", "Video formats"], ["clip", "Clip layouts"]];
   return (
     <div className="flex flex-col gap-8">
+      <LoadFailure what="the formats" load={formats} kept={formats.data.length > 0} />
       {editF && <DashGrid label="Edit format"><FormatEditor key={editF.id} f={editF} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); formats.reload(); }} /></DashGrid>}
       {groups.map(([k, label]) => {
         const list = formats.data.filter((f) => (k === "video" ? f.kind !== "clip" : f.kind === "clip"));
@@ -411,7 +426,7 @@ function Formats() {
                   </Card>
                 );
               })}
-              {!list.length && <EmptyState icon="dashboard" className={SPAN["6/4"]} title="None yet" />}
+              {!list.length && !formats.error && <EmptyState icon="dashboard" className={SPAN["6/4"]} title="None yet" />}
             </DashGrid>
           </section>
         );
@@ -470,8 +485,9 @@ function FormatEditor({ f, onClose, onSaved }: { f: Format; onClose: () => void;
 
 function FootageTab() {
   const { confirm, toast } = useApp();
-  const [q, setQ] = useState(""); const clips = useLoad<Footage[]>(() => api.get(`/library/footage?q=${encodeURIComponent(q)}`), [q], []);
+  const [q, setQ] = useState(""); const clips = useLoad<Footage[]>(() => api.get(`/library/footage?q=${encodeURIComponent(q)}`), [q], [], q);
   const [fetching, setFetching] = useState(false);
+  const [count, setCount] = useState(2); const [orientation, setOrientation] = useState<Orientation>("landscape");
   const remove = async (c: Footage) => {
     if (!(await confirm({ title: "Remove this clip?", body: `A video that already used it is not changed; the clip is fetched again if a story needs it. ${MOVED}`, ok: "Remove", danger: true }))) return;
     try { await api.del(`/library/footage/${encodeURIComponent(c.source)}/${encodeURIComponent(c.clip_id)}`); toast("Clip removed", "ok"); clips.reload(); } catch (e: any) { toast(e.message, "bad"); }
@@ -479,7 +495,7 @@ function FootageTab() {
   const fetchNew = async () => {
     setFetching(true);
     try {
-      const r = await api.post("/library/footage/fetch", { q: q.trim(), count: 2, orientation: "landscape" });
+      const r = await api.post("/library/footage/fetch", footageRequest(q, count, orientation));
       const n = r?.clips?.length ?? 0;
       toast(n ? `${plural(n, "clip")} for "${q.trim()}" in the footage cache${r?.note ? `. ${r.note}` : ""}` : r?.note || "Nothing found", n ? "ok" : "warn");
       clips.reload();
@@ -489,9 +505,12 @@ function FootageTab() {
   return (
     <DashGrid label="Footage">
       <div className={cx("flex flex-wrap items-center justify-between gap-3", SPAN["6/4"])}>
-        <div className="flex flex-wrap items-center gap-2"><Search value={q} onChange={setQ} placeholder="Search footage by keyword" /><Button size="sm" variant="soft" leadingIcon="download" disabled={!q.trim() || fetching} onClick={fetchNew}>{fetching ? "Fetching" : "Fetch 2 clips"}</Button></div>
-        <span className="text-ds-2xs text-ds-muted ds-num">{clips.data.length} clips cached</span>
+        <div className="flex flex-wrap items-center gap-2"><Search value={q} onChange={setQ} placeholder="Search footage by keyword" /><Button size="sm" variant="soft" leadingIcon="download" disabled={!q.trim() || fetching} onClick={fetchNew}>{fetching ? "Fetching" : fetchLabel(count)}</Button>
+          <Select aria-label="How many clips to fetch" className="!h-8 !w-auto !text-ds-xs" value={String(count)} onChange={(e) => setCount(Number(e.target.value))}>{Array.from({ length: FOOTAGE_MAX }, (_, i) => <option key={i} value={i + 1}>{i + 1} {i === 0 ? "clip" : "clips"}</option>)}</Select>
+          <SegmentedControl label="Which way up" size="sm" value={orientation} onChange={(v) => setOrientation(v as Orientation)} options={[{ value: "landscape", label: "Landscape" }, { value: "portrait", label: "Portrait" }]} /></div>
+        {!clips.error && <span className="text-ds-2xs text-ds-muted ds-num">{countWords(clips.data.length, SERVER_CAPS.footage, "clips cached")}</span>}
       </div>
+      {clips.error && <LoadFailure what="the footage" load={clips} kept={clips.data.length > 0} className={SPAN["6/4"]} />}
       {clips.data.length ? clips.data.map((c) => (
         <Card as="article" key={c.source + c.clip_id} padding="sm" className={cx("flex flex-col gap-3 self-stretch", SPAN["2/2"])}>
           <div className="relative aspect-[16/7] overflow-hidden rounded-ds-md bg-ds-media"><Scene seed={c.keywords.join(" ")} w={1600} h={700} className="size-full" /><Badge tone="overlay" size="xs" className="absolute right-2 bottom-2 ds-num">{fmtDur(c.duration)}</Badge></div>
@@ -503,7 +522,7 @@ function FootageTab() {
             <div><Button size="sm" variant="ghost" leadingIcon="trash" onClick={() => remove(c)}>Remove</Button></div>
           </div>
         </Card>
-      )) : <EmptyState icon="film" className={SPAN["6/4"]} title="No footage cached yet">Clips are kept for 90 days after a video uses them</EmptyState>}
+      )) : clips.error ? null : <EmptyState icon="film" className={SPAN["6/4"]} title="No footage cached yet">Clips are kept for 90 days after a video uses them</EmptyState>}
     </DashGrid>
   );
 }
@@ -521,8 +540,10 @@ const NEXT_STEP: Record<string, string> = {
 const nextWords = (s: string) => NEXT_STEP[s] ?? (s.startsWith("write part") ? `Write ${s.slice(6)}` : s.startsWith("approve part") ? `Read and approve ${s.slice(8)}` : s);
 
 function Series() {
-  const { ask, go, toast, channelName } = useApp();
-  const list = useLoad<SeriesStory[]>(() => api.get("/library/series"), [], []);
+  const { ask, go, toast, channelName, channel, setChannel } = useApp();
+  const loaded = useLoad<SeriesStory[]>(() => api.get("/library/series"), [], []);
+  // Every series carries its channel: the chosen channel's only (the list is whole on the server).
+  const list = { ...loaded, data: filterByChannel(loaded.data, channel) };
   const [busy, setBusy] = useState<string | null>(null);
   const start = () => { ask({ page: "library", tab: "series" }, "Draft 3 story concepts for a series", false); go("#/assistant"); };
   const about = (s: SeriesStory) => { ask({ page: "library", tab: "series", story_slug: s.slug }, `What is the next step for the series ${s.title}?`, false); go("#/assistant"); };
@@ -538,6 +559,8 @@ function Series() {
   const steps: [string, string][] = [["Concepts", "Three concepts from the Assistant; keep one or ask for a redo"], ["Part map", "Each part's hook, cliffhanger and length"], ["Scripts", "Full scripts and the Shorts cut from each part, for you to read"], ["Produce", "Approved parts are made one at a time and land in the Queue"]];
   return (
     <DashGrid label="Series">
+      {list.error && <LoadFailure what="the series" load={list} kept={list.data.length > 0} className={SPAN["4/4"]} />}
+      {channel && loaded.data.length > 0 && !list.data.length && <p className={cx("text-ds-sm text-ds-text-2", SPAN["4/4"])}>No series for {channelName(channel)}. Other channels have some. <Button size="sm" variant="soft" onClick={() => setChannel("")}>Show all channels</Button></p>}
       {list.data.map((s) => {
         const ready = s.parts.some((p) => p.status === "approved") && s.has_design;
         return (
@@ -576,7 +599,7 @@ function Series() {
             </li>
           ))}
         </ol>
-        {!list.data.length && !list.loading && <EmptyState icon="integrations" className="mt-5" title="No series yet" action={<Button leadingIcon="chat" onClick={start}>Draft a series with the Assistant</Button>}>Series you develop with the Assistant show up here with each part's status</EmptyState>}
+        {!loaded.data.length && !list.loading && !list.error && <EmptyState icon="integrations" className="mt-5" title="No series yet" action={<Button leadingIcon="chat" onClick={start}>Draft a series with the Assistant</Button>}>Series you develop with the Assistant show up here with each part's status</EmptyState>}
       </Card>
       <PromoCard className={cx("self-stretch", SPAN["2/4"])} illustration={<SeriesIllustration />} title="Start a series" description="Tell the Assistant the premise. It drafts three concepts you can keep or redo" ctaLabel="Open the Assistant" onCta={start} />
     </DashGrid>

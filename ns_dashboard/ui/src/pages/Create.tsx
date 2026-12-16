@@ -3,18 +3,24 @@
                 finished clips x6
    Same fields and calls as before: POST /jobs/run {channel, format}; POST /jobs/clip as an upload (FormData) or JSON
    with a link, with channel, template, max_clips, min_s, max_s, caption_style, rights_confirmed. Polling unchanged. */
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useApp, useLoad } from "../lib/app";
 import { api } from "../lib/api";
+import { jobNow } from "../lib/jobWords";
+import { capList, moreWords, SERVER_CAPS } from "../lib/limits";
 import { JobError } from "../ui/JobError";
+import { LoadFailure } from "../ui/LoadFailure";
 import { dayInline, doneWords, fmtClock, fmtDur, fmtWhen, POOL_LABELS, stageWords, stoppedAt, stagesOf, store } from "../lib/format";
 import type { ChannelSummary, Idea, Job, Output, Template } from "../lib/types";
+import { CLIP_LIMIT_CHOICES, clipCountWords, clipLimit, clipReportWords, type ClipReport } from "../lib/clipReport";
+import { CLIP_LIMITS, clearDraft, dayOffsetOf, emptyDraft, hasEntries, isoDayOf, loadDraft, saveDraft, type CreateDraft, type DraftStorage } from "../lib/createDraft";
 import { cx } from "../ui/kit";
 import { LayoutDiagram } from "../visuals/charts";
 import {
-  AppGrid, Badge, Button, Card, CardHeader, Checkbox, ChoiceChip, DashGrid, DayChips, DropTile, EmptyState, Field, Icon, Input, IntakeStepper,
+  AppGrid, Badge, Button, Card, CardHeader, Checkbox, ChoiceChip, DashGrid, DropTile, EmptyState, Field, Icon, Input, IntakeStepper,
   LinkButton, MetaItem, NotificationItem, ProgressBar, SegmentedControl, Select, SPAN, StatusDot, StepRail, TextArea, TimeChip, type SegmentOption,
 } from "../components/ref12";
+import { followSwitch, startChannel } from "../lib/channelChoice";
 import { Poster, jobTitle } from "./Queue";
 
 type Kind = "story" | "clips";
@@ -23,12 +29,17 @@ const STEPS: Record<Kind, { title: string; sub: string }[]> = {
   clips: [{ title: "What to make", sub: "A story or clips" }, { title: "Layout", sub: "How clips are framed" }, { title: "Your video", sub: "File or link" }, { title: "Options", sub: "Count, length, captions" }, { title: "When", sub: "Now or at a time" }, { title: "Review", sub: "Rights and start" }],
 };
 const isClipChannel = (c: ChannelSummary) => /stream|clip|podcast/i.test(c.niche || "");
+/** The browser's storage, reached only inside the calls (a blocked storage then costs the draft, never the page). */
+const ls: DraftStorage = { getItem: (k) => localStorage.getItem(k), setItem: (k, v) => localStorage.setItem(k, v), removeItem: (k) => localStorage.removeItem(k) };
 const voiceOf = (c?: ChannelSummary) => (!c ? "" : typeof c.voice === "string" ? c.voice : c.voice?.name || c.voice?.speaker || "Built-in voice");
 
 export default function Create() {
-  const { status, route, toast, refresh, channelName } = useApp();
+  const { status, route, toast, refresh, channelName, channel: chosen } = useApp();
   const chans = status?.channels || [];
   const [kind, setKind] = useState<Kind>((route.query.get("kind") as Kind) || store.get<Kind>("ns-create-kind", "story"));
+  // What the owner typed and chose before leaving or reloading this page (lib/createDraft.ts); the link's own channel and format win.
+  const [kept] = useState(() => ({ story: loadDraft(ls, "story"), clips: loadDraft(ls, "clips") }));
+  const draft0 = kept[kind];
   const jobs = useLoad<Job[]>(() => api.get("/jobs"), [], []);
   const clips = useLoad<Output[]>(() => api.get("/outputs?status=pending"), [], []);
   const running = jobs.data.filter((j) => ["queued", "running"].includes(j.status));
@@ -38,39 +49,73 @@ export default function Create() {
   }, [running.length]); // eslint-disable-line react-hooks/exhaustive-deps
   const cancel = async (id: string) => { try { await api.post(`/jobs/${encodeURIComponent(id)}/cancel`); toast("Cancelling", "warn"); jobs.reload(); } catch (e: any) { toast(e.message, "bad"); } };
   const finishedClips = clips.data.filter((o) => o.kind === "clip");
-  const earlier = jobs.data.filter((j) => !["queued", "running"].includes(j.status) && !j.dismissed_at).slice(0, 6);
+  const [allEarlier, setAllEarlier] = useState(false);
+  const { shown: earlier, more: earlierMore } = capList(jobs.data.filter((j) => !["queued", "running"].includes(j.status) && !j.dismissed_at), allEarlier ? Infinity : 6);
 
   // wizard state: every field from the previous StoryFlow and ClipFlow
-  const [step, setStep] = useState(route.query.get("kind") ? 1 : 0);
+  const [step, setStep] = useState(route.query.get("kind") ? Math.max(1, draft0.step) : draft0.step);
   const [reached, setReached] = useState(step);
-  const [storyChannel, setStoryChannel] = useState(route.query.get("channel") || chans.find((c) => c.status === "active")?.slug || chans[0]?.slug || "");
-  const [format, setFormat] = useState<"master_first" | "shorts_only">(route.query.get("format") === "shorts_only" ? "shorts_only" : "master_first");
+  // Where the form starts: a link's ?channel=, else the channel chosen in the top bar, else what the form remembered, else the first active one (as before).
+  const [storyChannel, setStoryChannel] = useState(() => startChannel({ link: route.query.get("channel"), chosen, remembered: kept.story.channel, fallback: chans.find((c) => c.status === "active")?.slug || chans[0]?.slug || "" }));
+  const [format, setFormat] = useState<"master_first" | "shorts_only">(route.query.get("format") ? (route.query.get("format") === "shorts_only" ? "shorts_only" : "master_first") : kept.story.format);
   const [busy, setBusy] = useState(false);
   // "Use my own story text": when the box holds text, the job is made from it (POST /jobs/run script, script_title) and the model writes nothing.
-  const [ownTitle, setOwnTitle] = useState(""); const [ownText, setOwnText] = useState("");
+  const [ownTitle, setOwnTitle] = useState(kept.story.title); const [ownText, setOwnText] = useState(kept.story.text);
   const ownWords = ownText.trim() ? ownText.trim().split(/\s+/).length : 0;
   const templates = useLoad<Template[]>(() => api.get("/templates"), [], []);
   const [file, setFile] = useState<File | null>(null);
-  const [url, setUrl] = useState("");
-  const [clipChannel, setClipChannel] = useState(chans.find(isClipChannel)?.slug || chans[0]?.slug || "");
-  const [template, setTemplate] = useState("auto");
-  const [maxClips, setMaxClips] = useState(6); const [minS, setMinS] = useState(20); const [maxS, setMaxS] = useState(60);
+  // A chosen file cannot be kept by the browser: its name is, so the page can ask for it again.
+  const [lostFile, setLostFile] = useState<string | null>(kept.clips.fileName);
+  const [url, setUrl] = useState(kept.clips.url);
+  const [clipChannel, setClipChannel] = useState(() => startChannel({ link: route.query.get("channel"), chosen, remembered: kept.clips.channel, fallback: chans.find(isClipChannel)?.slug || chans[0]?.slug || "" }));
+  const [template, setTemplate] = useState(kept.clips.template);
+  const [maxClips, setMaxClips] = useState(kept.clips.maxClips); const [minS, setMinS] = useState(kept.clips.minS); const [maxS, setMaxS] = useState(kept.clips.maxS);
   // "" = Automatic: nothing is sent and the Clipper picks a look per clip from the channel's caption styles.
-  const [caption, setCaption] = useState("");
+  const [caption, setCaption] = useState(kept.clips.caption);
   const [rights, setRights] = useState(false);
   const [upload, setUpload] = useState<number | null>(null);
   // When: "now" sends schedule_at null; "later" sends the picked local time as an ISO instant (UTC, with Z).
-  const [whenMode, setWhenMode] = useState<"now" | "later">("now"); const [dayOff, setDayOff] = useState(() => (new Date().getHours() === 23 ? 1 : 0)); const [time, setTime] = useState(nextHour);
+  const [whenMode, setWhenMode] = useState<"now" | "later">(draft0.whenMode);
+  const [dayOff, setDayOff] = useState(() => (draft0.whenMode === "later" ? dayOffsetOf(draft0.whenDay, new Date()) ?? 0 : new Date().getHours() === 23 ? 1 : 0));
+  const [time, setTime] = useState(() => (draft0.whenMode === "later" && draft0.whenTime ? draft0.whenTime : nextHour()));
   const pickedAt = whenMode === "later" ? localTime(dayOff, time) : null;
   const pastPick = whenMode === "later" && (!pickedAt || pickedAt.getTime() <= Date.now() + 60_000);
   const scheduleIso = pickedAt && !pastPick ? pickedAt.toISOString() : null;
   const hasSource = !!file || /^https?:\/\/\S+\.\S+/.test(url.trim());
   const channel = kind === "story" ? storyChannel : clipChannel;
+  // The draft of the kind on screen, written on every change (the file itself is not kept, only its name) and read again when the page opens.
+  const whenDay = whenMode === "later" ? isoDayOf(plusDays(new Date(), dayOff)) : "";
+  const draftNow: CreateDraft = { ...emptyDraft(kind), step, whenMode, whenDay, whenTime: whenMode === "later" ? time : "",
+    ...(kind === "story" ? { channel: storyChannel, format, title: ownTitle, text: ownText } : { channel: clipChannel, template, url, maxClips, minS, maxS, caption, fileName: file ? file.name : lostFile }) };
+  const draftKey = JSON.stringify(draftNow);
+  useEffect(() => { saveDraft(ls, kind, draftNow); }, [kind, draftKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The channels arrive after the page opens on a reload: the chosen one, else the first active one, is the default until the owner picks.
+  // A channel the status does not list (a kept choice or draft of a channel that was deleted) is replaced the same way, so nothing is started on it.
+  useEffect(() => {
+    const gone = (slug: string) => !slug || (chans.length > 0 && !chans.some((c) => c.slug === slug));
+    if (gone(storyChannel)) setStoryChannel(chosen || chans.find((c) => c.status === "active")?.slug || chans[0]?.slug || "");
+    if (gone(clipChannel)) setClipChannel(chosen || chans.find(isClipChannel)?.slug || chans[0]?.slug || "");
+  }, [chans.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The top bar's switch moves the form's channel (nothing else the owner typed). A pick in the form's own step stands until the switch is changed again.
+  // Not on the first render: the form has just started where startChannel put it (a link's channel wins).
+  const seenChoice = useRef(chosen);
+  useEffect(() => {
+    if (seenChoice.current === chosen) return;
+    seenChoice.current = chosen;
+    setStoryChannel((c) => followSwitch(chosen, c)); setClipChannel((c) => followSwitch(chosen, c));
+  }, [chosen]);
+  /** The owner clears what they typed and chose for this kind of job: back to the first step with the defaults. */
+  const clearEntries = () => {
+    const e = emptyDraft(kind);
+    if (kind === "story") { setOwnTitle(""); setOwnText(""); setFormat(e.format); }
+    else { setFile(null); setLostFile(null); setUrl(""); setTemplate(e.template); setMaxClips(e.maxClips); setMinS(e.minS); setMaxS(e.maxS); setCaption(""); setRights(false); }
+    setWhenMode("now"); setStep(0); setReached(0); clearDraft(ls, kind);
+  };
 
   const pick = (k: Kind) => { setKind(k); store.set("ns-create-kind", k); };
   const go = (i: number) => { const n = Math.max(0, Math.min(5, i)); setStep(n); setReached((r) => Math.max(r, n)); };
   const canNext = step === 2 ? (kind === "story" ? !!storyChannel : hasSource && !!clipChannel) : step === 4 ? !pastPick : true;
-  const started = () => { toast(scheduleIso ? `Scheduled for ${fmtWhen(scheduleIso)}. You can leave this page` : "Started. You can leave this page", "ok"); setWhenMode("now"); jobs.reload(); refresh(); go(0); setReached(0); };
+  const started = () => { toast(scheduleIso ? `Scheduled for ${fmtWhen(scheduleIso)}. You can leave this page` : "Started. You can leave this page", "ok"); setWhenMode("now"); jobs.reload(); refresh(); go(0); setReached(0); clearDraft(ls, kind); };
 
   const startStory = async () => { setBusy(true); try { await api.post("/jobs/run", { channel: storyChannel, format, schedule_at: scheduleIso, ...(ownText.trim() ? { script: ownText.trim(), script_title: ownTitle.trim() || null } : {}) }); setOwnText(""); setOwnTitle(""); started(); } catch (e: any) { toast(e.message, "bad"); } setBusy(false); };
   const startClips = async () => {
@@ -78,9 +123,9 @@ export default function Create() {
       if (file) {
         // chunked and resumable like the voice samples (8 MB pieces, then one small request): nothing is spooled to the system drive
         setUpload(0); const up = await api.uploadFile(file, setUpload);
-        await api.post("/jobs/clip", { upload_id: up.upload_id, channel: clipChannel, template, max_clips: maxClips, min_s: minS, max_s: maxS, caption_style: caption || null, rights_confirmed: true, schedule_at: scheduleIso }); setFile(null);
+        await api.post("/jobs/clip", { upload_id: up.upload_id, channel: clipChannel, template, max_clips: clipLimit(maxClips), min_s: minS, max_s: maxS, caption_style: caption || null, rights_confirmed: true, schedule_at: scheduleIso }); setFile(null); setLostFile(null);
       } else {
-        await api.post("/jobs/clip", { url: url.trim(), channel: clipChannel, template, max_clips: maxClips, min_s: minS, max_s: maxS, caption_style: caption || null, rights_confirmed: true, schedule_at: scheduleIso }); setUrl("");
+        await api.post("/jobs/clip", { url: url.trim(), channel: clipChannel, template, max_clips: clipLimit(maxClips), min_s: minS, max_s: maxS, caption_style: caption || null, rights_confirmed: true, schedule_at: scheduleIso }); setUrl("");
       }
       setRights(false); started();
     } catch (e: any) { toast(e.message, "bad"); }
@@ -107,6 +152,7 @@ export default function Create() {
     } else {
       if (step === 1) return (
         <div className="flex flex-col gap-3">
+          <LoadFailure what="the layouts" load={templates} kept={templates.data.length > 0} />
           <AppGrid bare choice label="Layout" apps={templates.data.map((t) => ({ id: t.id, icon: "dashboard", art: <LayoutDiagram id={t.id} w={32} h={56} />, label: t.label, selected: template === t.id, onClick: () => setTemplate(t.id) }))} />
           <p className="text-ds-xs text-ds-text-2">{templates.data.find((t) => t.id === template)?.description}</p>
         </div>
@@ -117,24 +163,26 @@ export default function Create() {
             <div className="flex items-center gap-3 rounded-ds-lg bg-ds-surface p-3 shadow-[var(--ds-shadow-1),0_0_0_1px_var(--ds-border-subtle)]">
               <span aria-hidden className="grid size-10 place-items-center rounded-ds-md bg-ds-accent-soft text-ds-accent-ink"><Icon name="fileVideo" size={18} /></span>
               <div className="min-w-0 flex-1"><p className="truncate text-ds-sm font-semibold">{file.name}</p><p className="text-ds-2xs text-ds-muted ds-num">{(file.size / 1e9).toFixed(2)} GB</p></div>
-              <Button size="sm" variant="ghost" leadingIcon="x" onClick={() => setFile(null)}>Change</Button>
+              <Button size="sm" variant="ghost" leadingIcon="x" onClick={() => { setFile(null); setLostFile(null); }}>Change</Button>
             </div>
           ) : (
             <div className="flex flex-col gap-3">
-              <DropTile compact title="Drop a video here" sub="A stream, podcast or recording you own. MP4, MKV or MOV, up to 4 hours" accept="video/*,.mkv" onFile={setFile} />
+              {lostFile && <p role="status" className="rounded-ds-md bg-ds-accent-subtle px-3 py-2 text-ds-xs text-ds-text-2">The video file <span className="font-semibold">{lostFile}</span> could not be kept when this page was left or reloaded. Choose it again, or paste a link. Everything else you entered is still here</p>}
+              <DropTile compact title="Drop a video here" sub="A stream, podcast or recording you own. MP4, MKV or MOV, up to 4 hours" accept="video/*,.mkv" onFile={(f) => { setFile(f); setLostFile(null); }} />
               <div className="flex items-center gap-3 text-ds-2xs text-ds-muted"><span className="h-px flex-1 bg-ds-border" />or paste a link<span className="h-px flex-1 bg-ds-border" /></div>
               <Input aria-label="YouTube link" type="url" placeholder="https://youtu.be/" value={url} onChange={(e) => setUrl(e.target.value)} />
             </div>
           )}
+          {file && <p className="-mt-3 text-ds-2xs text-ds-muted">If you leave or reload this page, choose the file again. The browser cannot keep it. Everything else is kept</p>}
           <div><p className="mb-2 text-ds-sm font-semibold text-ds-text-2">Channel</p><ChannelPick value={clipChannel} onChange={setClipChannel} /></div>
         </div>
       );
       if (step === 3) return (
         <div className="flex flex-col gap-6">
-          <Field label="How many clips, at most"><DayChips label="How many clips, at most" days={Array.from({ length: 10 }, (_, i) => ({ value: i + 1, label: String(i + 1), ariaLabel: `${i + 1} clips` }))} selected={[maxClips]} onToggle={setMaxClips} /></Field>
+          <Field label="How many clips" hint="Automatic follows the length of the video. Weak moments are left out, so there can be fewer"><div className="flex flex-wrap gap-2">{[...new Set([...CLIP_LIMIT_CHOICES, maxClips])].sort((a, b) => a - b).map((n) => <ChoiceChip key={n} on={maxClips === n} onChange={() => setMaxClips(n)}>{n ? `${n} at most` : "Automatic"}</ChoiceChip>)}</div></Field>
           <div className="flex flex-wrap gap-x-8 gap-y-4">
-            <Stepper label="Shortest" value={minS} onChange={(v) => setMinS(Math.min(v, maxS - 5))} min={10} max={120} suffix=" s" />
-            <Stepper label="Longest" value={maxS} onChange={(v) => setMaxS(Math.max(v, minS + 5))} min={15} max={179} suffix=" s" />
+            <Stepper label="Shortest" value={minS} onChange={(v) => setMinS(Math.min(v, maxS - 5))} min={CLIP_LIMITS.minS[0]} max={CLIP_LIMITS.minS[1]} suffix=" s" />
+            <Stepper label="Longest" value={maxS} onChange={(v) => setMaxS(Math.max(v, minS + 5))} min={CLIP_LIMITS.maxS[0]} max={CLIP_LIMITS.maxS[1]} suffix=" s" />
           </div>
           <Field label="Caption look"><div className="flex flex-wrap gap-2"><ChoiceChip on={caption === ""} onChange={() => setCaption("")}>Automatic</ChoiceChip>{Object.entries(POOL_LABELS.caption_styles.opts).map(([k, l]) => <ChoiceChip key={k} on={caption === k} onChange={() => setCaption(k)}>{l}</ChoiceChip>)}</div></Field>
         </div>
@@ -145,7 +193,7 @@ export default function Create() {
     const ch = channelName(channel);
     const rows: [string, ReactNode][] = kind === "story"
       ? [["Make", format === "master_first" ? "Full video + Shorts" : "One Short"], ["Channel", ch || "None picked"], ["Story", ownWords ? `Your own text, ${ownWords.toLocaleString("en-US")} words${ownTitle.trim() ? `: ${ownTitle.trim()}` : ""}` : "Written by Nightshift"], ["Voice", voiceOf(chans.find((c) => c.slug === storyChannel))], ["Starts", scheduleIso ? fmtWhen(scheduleIso) : "Now, after the model loads"]]
-      : [["Video", file ? file.name : url.trim() || "None yet"], ["Channel", ch || "None picked"], ["Layout", templates.data.find((t) => t.id === template)?.label || template], ["Clips", `Up to ${maxClips}, ${minS} to ${maxS} s`], ["Captions", caption ? POOL_LABELS.caption_styles.opts[caption] || caption : "Automatic"], ["Starts", scheduleIso ? fmtWhen(scheduleIso) : "After the upload"]];
+      : [["Video", file ? file.name : url.trim() || "None yet"], ["Channel", ch || "None picked"], ["Layout", templates.data.find((t) => t.id === template)?.label || template], ["Clips", `${clipCountWords(maxClips)}, ${minS} to ${maxS} s each`], ["Captions", caption ? POOL_LABELS.caption_styles.opts[caption] || caption : "Automatic"], ["Starts", scheduleIso ? fmtWhen(scheduleIso) : "After the upload"]];
     return (
       <div className="flex flex-col gap-5">
         <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-6 gap-y-3 rounded-ds-lg bg-ds-sunken p-4 shadow-ds-inset-sm">
@@ -178,10 +226,12 @@ export default function Create() {
               <div>
                 <p className="text-ds-2xs text-ds-muted ds-num">Step {step + 1} of 6</p>
                 <h3 className="text-ds-lg leading-ds-snug font-semibold">{steps[step]!.title}</h3>
+                {hasEntries(kind, draftNow) && <p className="mt-1 text-ds-2xs text-ds-muted">What you typed and chose is kept in this browser until you start the job or clear it</p>}
               </div>
               {body}
               <div className="sticky bottom-[calc(72px+env(safe-area-inset-bottom))] z-10 -mx-2 flex items-center justify-between gap-3 rounded-b-ds-lg border-t border-ds-border-subtle bg-ds-surface px-2 py-3 md:bottom-0">
                 <Button variant="ghost" leadingIcon="chevronLeft" disabled={step === 0} onClick={() => go(step - 1)}>Back</Button>
+                {hasEntries(kind, draftNow) && <Button variant="ghost" leadingIcon="x" onClick={clearEntries}>Clear my entries</Button>}
                 {step < 5 && <Button trailingIcon="chevronRight" disabled={!canNext} onClick={() => go(step + 1)}>Next</Button>}
               </div>
             </div>
@@ -191,12 +241,16 @@ export default function Create() {
         <div className={cx("flex flex-col gap-5", SPAN["2/4"])}>
           <Card as="section" aria-labelledby="c-now">
             <CardHeader id="c-now" title="Working now" adornment={running.length ? <StatusDot tone="accent" label="Running" /> : undefined} />
+            <LoadFailure what="the jobs" load={jobs} kept={jobs.data.length > 0} className="mb-3" />
             {running.length ? <ul className="flex flex-col gap-3">{running.map((j) => <JobRow key={j.job_id} j={j} channelName={channelName} onCancel={cancel} />)}</ul>
+              : jobs.error && !jobs.data.length ? null
               : <p className="text-ds-sm text-ds-text-2">Nothing running. {status?.next_run ? <>Tonight's run starts at <span className="ds-num">{fmtClock(status.next_run)}</span></> : status?.schedule_registered ? "No channel is active, so nothing runs tonight" : "Automatic runs are off"}</p>}
           </Card>
           <Card as="section" aria-labelledby="c-earlier">
             <CardHeader id="c-earlier" title="Earlier" />
-            {earlier.length ? <ul className="flex flex-col gap-3">{earlier.map((j) => <EarlierRow key={j.job_id} j={j} channelName={channelName} templates={templates.data} onChanged={jobs.reload} />)}</ul> : <p className="text-ds-sm text-ds-text-2">No earlier jobs</p>}
+            {earlier.length ? <ul className="flex flex-col gap-3">{earlier.map((j) => <EarlierRow key={j.job_id} j={j} channelName={channelName} templates={templates.data} onChanged={jobs.reload} />)}</ul> : jobs.error && !jobs.data.length ? <p className="text-ds-sm text-ds-text-2">The earlier jobs could not be loaded</p> : <p className="text-ds-sm text-ds-text-2">No earlier jobs</p>}
+            {(earlierMore > 0 || allEarlier) && <Button size="sm" variant="ghost" className="mt-2 -ml-2" onClick={() => setAllEarlier(!allEarlier)}>{allEarlier ? "Show fewer" : `${moreWords(earlierMore)}. Show them`}</Button>}
+            {jobs.data.length >= SERVER_CAPS.jobs && <p className="mt-2 text-ds-2xs text-ds-muted">Only the newest {SERVER_CAPS.jobs} jobs are listed</p>}
           </Card>
         </div>
 
@@ -213,7 +267,7 @@ export default function Create() {
                 </li>
               ))}
             </ul>
-          ) : <EmptyState icon="scissors" title="No clips waiting">Clips you make from your own videos show up here and in the Queue</EmptyState>}
+          ) : clips.error ? <LoadFailure what="the finished clips" load={clips} /> : <EmptyState icon="scissors" title="No clips waiting">Clips you make from your own videos show up here and in the Queue</EmptyState>}
         </Card>
       </DashGrid>
     </div>
@@ -233,12 +287,13 @@ function IdeasFor({ channel }: { channel: string }) {
   return (
     <div className="rounded-ds-lg bg-ds-sunken p-4 shadow-ds-inset-sm">
       <p className="text-ds-sm font-semibold">Story source</p>
+      <LoadFailure what="the approved ideas" load={ideas} kept={ideas.data.length > 0} className="mt-2" />
       {mine.length ? (
         <>
           <p className="mt-1 text-ds-xs text-ds-text-2">Approved ideas are used first, in this order</p>
           <ol className="mt-3 flex flex-col gap-2">{mine.map((i) => <li key={i.idea_id} className="flex items-start gap-2 text-ds-sm"><Icon name="lightbulb" size={16} className="mt-0.5 shrink-0 text-ds-accent-ink" /><span><span className="font-semibold">{i.title}</span><span className="text-ds-text-2">. {i.premise}</span></span></li>)}</ol>
         </>
-      ) : <p className="mt-1 text-ds-xs text-ds-text-2">No approved idea for this channel, so Nightshift writes a new one. <a href="#/library?tab=ideas" className="font-semibold text-ds-accent-ink">Approve one in Library</a></p>}
+      ) : ideas.error ? null : <p className="mt-1 text-ds-xs text-ds-text-2">No approved idea for this channel, so Nightshift writes a new one. <a href="#/library?tab=ideas" className="font-semibold text-ds-accent-ink">Approve one in Library</a></p>}
     </div>
   );
 }
@@ -269,6 +324,7 @@ function VoiceStep({ channel }: { channel?: ChannelSummary }) {
 }
 
 /** Default for the time box: the next full hour, as "HH:MM" (a time that has not passed yet today). */
+const plusDays = (d: Date, n: number) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
 const nextHour = () => { const d = new Date(); d.setHours(d.getHours() + 1, 0, 0, 0); return `${String(d.getHours()).padStart(2, "0")}:00`; };
 
 /** The picked day (0 = today) and "HH:MM" as a local Date; null while the time is empty. The ISO string sent to the API is its UTC instant. */
@@ -322,19 +378,34 @@ function Stepper({ value, onChange, min, max, label, suffix }: { value: number; 
 }
 
 function JobRow({ j, channelName, onCancel }: { j: Job; channelName: (s?: string | null) => string; onCancel: (id: string) => void }) {
-  const stages = stagesOf(j); const cur = stages.indexOf(j.stage || "");
-  const held = j.status === "queued" && !!j.schedule_at && new Date(j.schedule_at).getTime() > Date.now();
+  // Cancel and the wait for the graphics card replace the server's message, so the job then names no stage: the last one seen stays on the row.
+  const last = useRef<string | null>(null); if (j.stage) last.current = j.stage;
+  const now = jobNow(j, last.current);
+  const stages = stagesOf(j); const cur = stages.indexOf(j.stage || last.current || "");
+  const held = now.state === "scheduled";
   return (
     <li>
       <NotificationItem state="raised" title={jobTitle(j, channelName)}
-        subtitle={<span className="text-ds-accent-ink">{j.status === "queued" && j.schedule_at && new Date(j.schedule_at).getTime() > Date.now() ? `Scheduled for ${fmtWhen(j.schedule_at)}` : j.status === "queued" ? "Waiting for the engine" : stageWords(j.stage)}<span className="text-ds-muted">{j.step && j.steps ? `, step ${j.step} of ${j.steps}` : ""}</span>{j.detail ? <span className="text-ds-text-2">: {j.detail}</span> : null}</span>}>
+        subtitle={<span className="text-ds-accent-ink">{now.label}<span className="text-ds-muted">{j.step && j.steps ? `, step ${j.step} of ${j.steps}` : ""}</span>{j.detail ? <span className="text-ds-text-2">: {j.detail}</span> : null}{now.note ? <span className="text-ds-text-2">. {now.note}</span> : null}</span>}>
         {!held && <ProgressBar value={j.progress ?? 0} label="Job progress" />}
         {!held && <ol className="mt-3 flex flex-wrap gap-x-3 gap-y-1">
           {stages.map((s, i) => <li key={s} className={cx("flex items-center gap-1 text-ds-2xs", i < cur ? "text-ds-text-2" : i === cur ? "font-semibold text-ds-text" : "text-ds-muted")}>{i < cur ? <Icon name="check" size={12} className="text-ds-success-ink" /> : <span aria-hidden className={cx("size-1.5 rounded-full", i === cur ? "bg-ds-accent" : "bg-ds-border")} />}{stageWords(s)}</li>)}
         </ol>}
-        <Button size="sm" variant="ghost" className="mt-2 -ml-2" onClick={() => onCancel(j.job_id)}>Cancel</Button>
+        <Button size="sm" variant="ghost" className="mt-2 -ml-2" disabled={now.cancelling} onClick={() => onCancel(j.job_id)}>{now.cancelling ? "Stopping" : "Cancel"}</Button>
       </NotificationItem>
     </li>
+  );
+}
+
+/** What a finished clip job made and what it left out (the job's clip report); nothing for jobs from before there was one. */
+function ClipsMade({ report }: { report?: Partial<ClipReport> | null }) {
+  const w = clipReportWords(report); if (!w) return null;
+  if (!w.left.length) return <p className="mt-1 text-ds-xs text-ds-text-2">{w.made}.</p>;
+  return (
+    <details className="mt-1 text-ds-xs text-ds-text-2">
+      <summary className="ds-focus cursor-pointer rounded-ds-sm">{w.made}. What was left out</summary>
+      <ul className="mt-1 flex list-disc flex-col gap-1 pl-5">{w.left.map((l, i) => <li key={i} className="break-words">{l}</li>)}</ul>
+    </details>
   );
 }
 
@@ -354,8 +425,9 @@ function EarlierRow({ j, channelName, templates, onChanged }: { j: Job; channelN
       {failed && <JobError j={j} />}
       <div className="mt-1 pl-1"><Button size="sm" variant="ghost" leadingIcon="x" onClick={hide}>Hide</Button></div>
       {j.kind === "clip" && j.status === "done" && j.result?.layout && (
-        <p className="mt-1 text-ds-xs text-ds-text-2">Layout used: <span className="font-semibold">{templates.find((t) => t.id === j.result!.layout!.template)?.label || j.result.layout.template}</span>.{j.result.layout.no_facecam ? " No face cam was found, so the frame was cropped to the middle. Pick another layout below if that is not what you wanted." : ""}</p>
+        <p className="mt-1 text-ds-xs text-ds-text-2">Layout used: <span className="font-semibold">{templates.find((t) => t.id === j.result!.layout!.template)?.label || j.result.layout.template}</span>.{[...new Set(Object.values(j.result.layout.notes || {}))].map((n) => ` ${n}`)}</p>
       )}
+      {j.kind === "clip" && j.status === "done" && <ClipsMade report={j.result?.report} />}
       {canRerun && (open ? (
         <div className="mt-2 flex flex-wrap items-center gap-2 pl-1">
           <Select aria-label="Layout for the new clips" className="!h-9 !w-auto" value={tpl} onChange={(e) => setTpl(e.target.value)}>

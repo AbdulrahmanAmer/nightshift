@@ -69,10 +69,13 @@ def label(root: Path, src: Path) -> str:
     return "\\".join((root.name, *rel.parts))
 
 
-def copy_checked(src: Path, dest: Path, sha256: str | None, progress: ProgressFn | None = None) -> str | None:
+def copy_checked(
+    src: Path, dest: Path, sha256: str | None, progress: ProgressFn | None = None, size: int | None = None
+) -> str | None:
     """Copy ``src`` to ``dest`` when its SHA256 is ``sha256``; the digest when copied, None when it differs.
 
-    ``sha256=None`` (a file with no pin, which only a models folder may give) copies on the name alone. The
+    ``sha256=None`` (a file with no pin, which only a models folder may give) copies on the name alone, or,
+    when the size the file is known to have is given (``size``), on the name and that size (10a-06). The
     copy goes to ``<dest>.copy`` (``<dest>.part`` belongs to a download in progress) and that file is removed
     on a mismatch, an error, Ctrl+C or Stop, so a half or wrong copy never counts for anything.
     """
@@ -81,6 +84,8 @@ def copy_checked(src: Path, dest: Path, sha256: str | None, progress: ProgressFn
     done = 0
     try:
         total = src.stat().st_size
+        if sha256 is None and size is not None and total != size:
+            return None             # not the file that was asked for: nothing is copied
         dest.parent.mkdir(parents=True, exist_ok=True)
         with src.open("rb") as fin, part.open("wb") as fout:
             while True:

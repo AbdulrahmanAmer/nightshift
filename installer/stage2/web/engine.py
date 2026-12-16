@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -111,9 +112,22 @@ class EngineProcess:
         return True
 
     def kill(self) -> None:
-        """End the process now (the console is closing)."""
+        """End the process now (the console is closing), and the tools it started (``ns tune``, ``ns verify``
+        and the llama-server below them): Popen.kill alone leaves those running (10a-13). Only the tree of
+        the wizard process this handle started."""
+        proc = self._proc
+        if proc is None:
+            return
+        if sys.platform == "win32":
+            try:
+                subprocess.run(
+                    ["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, timeout=20,
+                    check=False, creationflags=subprocess.CREATE_NO_WINDOW,
+                )
+            except (OSError, subprocess.SubprocessError, AttributeError):
+                pass
         try:
-            self._proc.kill()
+            proc.kill()
         except (OSError, AttributeError):
             pass
 

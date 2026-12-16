@@ -499,3 +499,20 @@ def test_the_windows_shrink_when_the_models_context_cannot_hold_the_speech(tmp_h
     ctx.runtime.llama.flags.ctx = 12288
     sc.SelectStage().run(ctx)
     assert seen and 240.0 <= max(seen) < 720.0
+
+
+def test_the_finished_job_carries_its_report(tmp_home: Path) -> None:
+    """The page shows how many clips were made and why others were left out."""
+    from ns_common.paths import Paths
+    from ns_dashboard.svc_jobs import read_clip_report
+
+    paths = Paths.from_env()
+    folder = paths.job_dir("20261216-x-0001")
+    folder.mkdir(parents=True)
+    assert read_clip_report(paths, "20261216-x-0001") is None and read_clip_report(paths, None) is None
+    report = {"target": 12, "duration_s": 7200.0, "kept": [], "dropped": [], "unused": [], "lost_windows": [],
+              "framing_notes": {}}  # fmt: skip
+    (folder / "clip_report.json").write_text(json.dumps(report), encoding="utf-8")
+    assert read_clip_report(paths, "20261216-x-0001") == report
+    (folder / "clip_report.json").write_text("{half", encoding="utf-8")
+    assert read_clip_report(paths, "20261216-x-0001") is None

@@ -3,7 +3,9 @@
    channel's target, or watched to the end against the 55% target while no video has been checked yet), the formats it may use as Badges, and its voice and caption settings as a settings list.
    The editor keeps every field and the same calls (GET /channels, POST/PUT, pause/resume, validate). */
 import { useMemo, useState } from "react";
+import { chosenFirst } from "../lib/channelChoice";
 import { useApp, useLoad } from "../lib/app";
+import { LoadFailure } from "../ui/LoadFailure";
 import { api } from "../lib/api";
 import { POOL_LABELS } from "../lib/format";
 import type { ChannelCard, ChannelDetail, ChannelStats, ChannelProfile, Format, Pools, Voice } from "../lib/types";
@@ -22,10 +24,12 @@ const RETENTION_TARGET = 55;
 const QC_TARGET = 0.9;
 
 export default function Channels() {
-  const { route, refresh, toast, status } = useApp();
+  const { route, refresh, toast, status, channel, setChannel, go } = useApp();
   const chans = useLoad<ChannelCard[]>(() => api.get("/channels"), [], []);
   const formats = useLoad<Format[]>(() => api.get("/library/formats"), [], []);
-  const [editing, setEditing] = useState<string | null>(route.query.get("edit"));
+  // The editor is the address's (#/channels?edit=new, ?edit=<id>): the switch's "Add a channel", a link, Back and the browser's back button all end in the same place.
+  const editing = route.query.get("edit") || null;
+  const setEditing = (slug: string | null) => go(slug ? `#/channels?edit=${encodeURIComponent(slug)}` : "#/channels");
   const toggle = async (c: ChannelCard, on: boolean) => {
     chans.setData((l) => l.map((x) => (x.slug === c.slug ? { ...x, status: on ? "active" : "paused" } : x)));
     try { await api.post(`/channels/${encodeURIComponent(c.slug)}/${on ? "resume" : "pause"}`); toast(on ? `${c.display_name} runs again from tonight` : `${c.display_name} is paused`, "ok"); refresh(); }
@@ -33,7 +37,7 @@ export default function Channels() {
   };
   if (editing) {
     const done = () => { setEditing(null); chans.reload(); refresh(); };
-    return editing === "new" ? <Editor initial={null} onDone={done} /> : <EditLoader slug={editing} onDone={done} onBack={() => setEditing(null)} />;
+    return editing === "new" ? <Editor initial={null} onDone={done} onSaved={setChannel} /> : <EditLoader slug={editing} onDone={done} onBack={() => setEditing(null)} />;
   }
   const pendingOf = (slug: string) => status?.channels.find((x) => x.slug === slug)?.pending;
   return (
@@ -42,9 +46,10 @@ export default function Channels() {
         <p className="text-ds-md text-ds-text-2">Each channel has its own voice, style and schedule</p>
         <Button leadingIcon="plus" onClick={() => setEditing("new")}>Add a channel</Button>
       </div>
+      <LoadFailure what="your channels" load={chans} kept={chans.data.length > 0} />
       {chans.data.length ? (
         <DashGrid label="Channels">
-          {chans.data.map((c) => {
+          {chosenFirst(chans.data, channel).map((c) => {
             const on = c.status === "active"; const st: Partial<ChannelStats> = c.stats || {}; const pending = pendingOf(c.slug) ?? c.pending;
             const plan = c.masters_per_week; const week = st.week ?? 0;
             const spark = st.spark; const delta = spark && spark.length > 1 ? Math.round(spark[spark.length - 1]! - spark[0]!) : null;
@@ -77,12 +82,15 @@ export default function Channels() {
                   <SettingRow title="Caption looks" sub={c.caption_styles.map((k) => POOL_LABELS.caption_styles.opts[k] || k).join(", ") || "Default"} />
                   <SettingRow title="Posts between" sub={<span className="ds-num">{c.publish_window.replace("-", " – ")}</span>} />
                 </div>
-                <Button variant="soft" leadingIcon="edit" className="mt-auto self-start" onClick={() => setEditing(c.slug)}>Edit channel</Button>
+                <div className="mt-auto flex flex-wrap items-center gap-2">
+                  <Button variant="soft" leadingIcon="edit" onClick={() => setEditing(c.slug)}>Edit channel</Button>
+                  {channel === c.slug ? <Badge tone="accent" size="md">Working on this channel</Badge> : <Button variant="ghost" leadingIcon="channels" onClick={() => { setChannel(c.slug); toast(`Working on ${c.display_name}`, "ok"); }}>Work on this channel</Button>}
+                </div>
               </Card>
             );
           })}
         </DashGrid>
-      ) : <EmptyState icon="channels" title="No channels yet" action={<Button onClick={() => setEditing("new")}>Add a channel</Button>}>Add one to start making videos</EmptyState>}
+      ) : chans.error ? null : <EmptyState icon="channels" title="No channels yet" action={<Button onClick={() => setEditing("new")}>Add a channel</Button>}>Add one to start making videos</EmptyState>}
     </div>
   );
 }
@@ -92,13 +100,14 @@ const SECTIONS = [["basics", "Basics"], ["voice", "Voice"], ["schedule", "Schedu
 
 /** Loads the whole profile (GET /channels/{slug}) before the editor opens: the card does not carry the pools, voice or window. */
 function EditLoader({ slug, onDone, onBack }: { slug: string; onDone: () => void; onBack: () => void }) {
-  const detail = useLoad<ChannelDetail | null>(() => api.get(`/channels/${encodeURIComponent(slug)}`), [slug], null);
+  const detail = useLoad<ChannelDetail | null>(() => api.get(`/channels/${encodeURIComponent(slug)}`), [slug], null, slug);
+  if (detail.error && !detail.data) return <div className="flex flex-col items-start gap-3"><LoadFailure what="this channel" load={detail} className="w-full" /><Button variant="soft" onClick={onBack}>Back to channels</Button></div>;
   if (detail.loading) return <div aria-busy="true" className="h-[320px] rounded-ds-lg bg-ds-sunken" />;
   if (!detail.data) return <EmptyState icon="channels" title="Channel not found" action={<Button variant="soft" onClick={onBack}>Back to channels</Button>}>{detail.error}</EmptyState>;
   return <Editor initial={detail.data.profile} onDone={onDone} />;
 }
 
-function Editor({ initial, onDone }: { initial: ChannelProfile | null; onDone: () => void }) {
+function Editor({ initial, onDone, onSaved }: { initial: ChannelProfile | null; onDone: () => void; onSaved?: (slug: string) => void }) {
   const { toast, confirm } = useApp(); const isNew = !initial;
   const voices = useLoad<Voice[]>(() => api.get("/voices"), [], []);
   const [c, setC] = useState<ChannelProfile>(() => initial ?? BLANK);
@@ -135,7 +144,7 @@ function Editor({ initial, onDone }: { initial: ChannelProfile | null; onDone: (
     const payload: ChannelProfile = { ...c, voice: { ...c.voice, speed: Number(c.voice.speed || 1) } };
     try {
       if (isNew) await api.post("/channels", payload); else await api.put(`/channels/${encodeURIComponent(c.slug)}`, payload);
-      toast("Channel saved", "ok"); onDone();
+      toast("Channel saved", "ok"); if (isNew) onSaved?.(payload.slug); onDone();
     } catch (e: any) { toast(e.message, "bad"); }
     setSaving(false);
   };
@@ -164,6 +173,7 @@ function Editor({ initial, onDone }: { initial: ChannelProfile | null; onDone: (
 
           <Card as="section" id="sec-voice" aria-labelledby="h-voice" className="scroll-mt-4">
             <CardHeader id="h-voice" title="Voice" actions={<Button size="sm" variant="soft" leadingIcon="play" onClick={hear}>Hear a sample</Button>} />
+            <LoadFailure what="the voices" load={voices} kept={voices.data.length > 0} className="mb-3" />
             <AppGrid bare choice label="Narrator" apps={voices.data.map((v) => ({ id: v.name, icon: "voice", label: v.name, caption: v.description || (v.mode === "preset" ? "Built-in" : "Custom"), selected: (c.voice.mode === "preset" ? c.voice.speaker : c.voice.name) === v.name, onClick: () => set({ voice: v.mode === "preset" ? { ...c.voice, mode: "preset", speaker: v.name, name: null } : { ...c.voice, mode: v.mode === "design" ? "design" : "clone", name: v.name } }) }))} />
             <Field label="Speed" className="mt-5"><SegmentedControl label="Speed" value={String(c.voice?.speed ?? 1)} onChange={(v) => set({ voice: { ...c.voice, speed: Number(v) } })} options={[{ value: "0.9", label: "A little slower" }, { value: "1", label: "Normal" }, { value: "1.1", label: "A little faster" }]} /></Field>
           </Card>

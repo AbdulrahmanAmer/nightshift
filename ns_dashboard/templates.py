@@ -38,11 +38,19 @@ SHIPPED: dict[str, tuple[str, str]] = {
         "A single tall crop that follows whoever is on screen.", "Two faces, but you want one",
     ),
     "talking_head": ("A tall crop that follows one speaker.", "One face on screen"),
+    "whole_frame": (
+        "The whole picture at full width over a soft blurred background.",
+        "Slides, screen recordings, no faces",
+    ),
     "center_crop": (
-        "The picture in the middle over a soft blurred background.", "Slides, screen recordings, no faces",
+        "The middle of the picture, cut tall, over a soft blurred background.", "Your choice",
     ),
     "screen_plus_cam": ("Face cam on top, the whole screen below it.", "Tutorials with a small cam"),
 }
+
+
+# A layout of the clipper without a preset of its own: it is drawn with another one's colours and captions.
+BORROWED: dict[str, str] = {"whole_frame": "center_crop"}
 
 
 def clipper_can_run(layout_id: str) -> bool:
@@ -107,5 +115,9 @@ def load_templates(paths: Paths | None = None) -> list[dict[str, Any]]:
     except StudioError:
         formats = load_formats(FORMATS_DIR)
     clips = {f.id.removeprefix(PREFIX): f for f in formats.values() if f.kind == "clip"}
+    for own, base in BORROWED.items():
+        if base in clips:
+            whole = f"Clip: {own.replace('_', ' ')}"
+            clips[own] = clips[base].model_copy(update={"id": PREFIX + own, "name": whole})
     order = [i for i in SHIPPED if i in clips] + sorted(i for i in clips if i not in SHIPPED)
     return [dict(AUTO), *(_entry(clips[i]) for i in order)]

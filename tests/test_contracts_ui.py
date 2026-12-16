@@ -60,7 +60,7 @@ def test_installer_ui_error_codes_exist_with_message_and_fix():
     av = describe("NS-E113")
     assert av.kind == "error" and "Antivirus" in av.message and "allow list" in av.hint
     video = describe("NS-W403")
-    assert video.kind == "warning" and "test video" in video.message
+    assert video.kind == "warning" and "encoder check" in video.message
     assert "Diagnostics" in video.hint
 
 

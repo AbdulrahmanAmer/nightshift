@@ -21,6 +21,7 @@ from ns_common.errors import NsError
 from ns_common.models import Runtime
 from ns_common.paths import Paths
 from ns_supervisor import childenv, client, control, doctor, gpu, presence, procs, pwsh, update, verify
+from tests.fakeproc import starts_nothing
 
 SWITCH = "NS_DASHBOARD_NO_HOST"
 
@@ -241,9 +242,9 @@ def test_every_place_that_starts_a_program_passes_window_flags_or_says_why_not()
     bare = {key for key, flagged in found.items() if not flagged}
     assert bare == set(SHARES_A_CONSOLE), sorted(bare ^ set(SHARES_A_CONSOLE))
     # the two lowest shared points and the update worker's own starts use the one rule
-    for file, count in (("ns_supervisor/pwsh.py", 1), ("installer/stage2/runner.py", 1), ("ns_supervisor/update.py", 4),
+    for file, count in (("ns_supervisor/pwsh.py", 1), ("installer/stage2/runner.py", 2), ("ns_supervisor/update.py", 4),
                         # verify.py: the whisper probe, the sample job, and its `tasklist` (pid_alive, review E2 finding 6)
-                        ("ns_supervisor/verify.py", 3), ("ns_supervisor/doctor.py", 1), ("ns_supervisor/control.py", 1)):  # fmt: skip
+                        ("ns_supervisor/verify.py", 3), ("ns_supervisor/doctor.py", 2), ("ns_supervisor/control.py", 1)):  # fmt: skip
         assert (ROOT / file).read_text(encoding="utf-8").count("creationflags=window_flags()") == count, file
 
 
@@ -273,7 +274,7 @@ def test_every_start_of_the_engine_and_the_update_worker_carries_the_flag(
     where nothing may be hidden (what `ns verify --quick` prints during `ns update` is read there)."""
     seen = Flags()
     monkeypatch.setattr(childenv, "has_console_window", lambda: console)
-    monkeypatch.setattr(subprocess, "run", seen)
+    starts_nothing(monkeypatch, seen)
     monkeypatch.setattr(pwsh, "find_powershell", lambda: "powershell.exe")
     monkeypatch.setattr(doctor, "find_uv", lambda paths: "uv.exe")
     monkeypatch.setattr(update.shutil, "which", lambda name: "git.exe")

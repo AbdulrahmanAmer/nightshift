@@ -99,10 +99,11 @@ class OutputsService:
         self.s = state
 
     # --- queries ---
-    def counts(self) -> dict[str, int]:
-        """Number of outputs per status (all four keys present)."""
+    def counts(self, channel: str | None = None) -> dict[str, int]:
+        """Number of outputs per status (all four keys present); of one channel when `channel` is given."""
         out: dict[str, int] = dict.fromkeys(OUTPUT_STATUSES, 0)
-        for r in self.s.db.query("SELECT status, COUNT(*) AS n FROM outputs GROUP BY status"):
+        where, args = (" WHERE channel = ?", (channel,)) if channel else ("", ())
+        for r in self.s.db.query(f"SELECT status, COUNT(*) AS n FROM outputs{where} GROUP BY status", args):
             out[r["status"]] = int(r["n"])
         return out
 

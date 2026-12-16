@@ -58,6 +58,7 @@ export const DEMO: any = {
     { id: "podcast_stacked", label: "Podcast, two speakers", description: "Both speakers stacked, the one talking is highlighted" },
     { id: "podcast_single", label: "Podcast, one speaker", description: "Follows one face, full frame" },
     { id: "talking_head", label: "Talking head", description: "Follows your face" },
+    { id: "whole_frame", label: "Whole frame", description: "The whole picture at full width with blurred edges" },
     { id: "center_crop", label: "Center crop", description: "Middle of the frame with blurred edges" },
     { id: "screen_plus_cam", label: "Screen + camera", description: "Small camera on top, the whole screen below" },
   ],

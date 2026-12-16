@@ -392,6 +392,10 @@ def create_app(
         )
         return ok(data)
 
+    @app.get("/api/outputs/counts")
+    async def outputs_counts(request: Request) -> SafeJSONResponse:
+        return ok(await run_in_threadpool(dash.outputs.counts, request.query_params.get("channel") or None))
+
     @app.post("/api/outputs/{output_id:path}/approve")
     async def outputs_approve(output_id: str) -> SafeJSONResponse:
         return ok(await run_in_threadpool(dash.outputs.approve, output_id))
@@ -560,8 +564,9 @@ def create_app(
         return ok(result)
 
     @app.get("/api/learn/summary")
-    async def learn_summary() -> SafeJSONResponse:
-        return ok(await run_in_threadpool(dash.settings.learn_summary))
+    async def learn_summary(request: Request) -> SafeJSONResponse:
+        channel = request.query_params.get("channel") or None
+        return ok(await run_in_threadpool(dash.settings.learn_summary, channel))
 
     # ------------------------------------------------------------ settings
     @app.get("/api/settings")

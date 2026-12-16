@@ -8,7 +8,8 @@
     FN-3; another install's entry is never touched, and the rest of the PATH stays byte for byte), the cmd folder
     and the NIGHTSHIFT_HOME user environment
     variable. models\ and the user data (outbox, rejected, data, imports, cache) are kept unless you answer
-    yes (default No) or pass -DeleteModels / -DeleteData. Safe to run more than once.
+    yes (default No) or pass -DeleteModels / -DeleteData. The written stories (stories\) are never deleted.
+    Safe to run more than once.
 
     A PC has one 'Nightshift Daily' task, one Desktop, one notification registration, one set of stored
     stock-footage keys and one NIGHTSHIFT_HOME, and can hold several Nightshift folders. This script removes
@@ -400,7 +401,7 @@ if (-not $PSBoundParameters.ContainsKey('DeleteModels')) {
 }
 $wipeData = [bool]$DeleteData
 if (-not $PSBoundParameters.ContainsKey('DeleteData')) {
-    $wipeData = Read-YesNo 'Also delete your videos and history (outbox, data, imports, cache)?'
+    $wipeData = Read-YesNo 'Also delete your videos and history (outbox, data, imports, cache)? Your written stories are always kept.'
 }
 
 # ---- stop anything still running from the install folder ------------------------------------------------
@@ -739,7 +740,9 @@ if (-not $SkipSystem) {
 }
 foreach ($d in @('state', 'tmp')) { Remove-Tree -Path (Join-Path $nsHome $d) }    # internal, never user data
 if ($wipeData) {
-    foreach ($d in @('outbox', 'rejected', 'data', 'imports', 'cache', 'stories')) { Remove-Tree -Path (Join-Path $nsHome $d) }
+    # the same list as `DATA_DIRS` of installer/stage2/web/uninstall.py (tests/test_installer_uninstall.py keeps them equal).
+    # `stories` (the owner's written stories) is never in it: neither uninstall deletes them (10b-08).
+    foreach ($d in @('outbox', 'rejected', 'data', 'imports', 'cache')) { Remove-Tree -Path (Join-Path $nsHome $d) }
 }
 
 # ---- environment variable (last, so a half-finished run can be repeated) --------------------------------

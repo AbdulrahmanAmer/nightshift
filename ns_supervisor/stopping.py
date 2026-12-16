@@ -172,7 +172,7 @@ def _names(own: Iterable[Own], holders: Iterable[Any], skip: set[int]) -> list[s
     return out
 
 
-def _family() -> set[int]:
+def family() -> set[int]:
     """This process and the ones that started it (a holder check never waits for itself)."""
     try:
         me = psutil.Process()
@@ -233,7 +233,7 @@ def stop_nightshift(
     out = Stopped()
     mine = note(paths)                          # before the engine is asked: it removes its pid file
     out.own_pids = {o.pid for o in mine}
-    skip = _family()
+    skip = family()
     if client is not None and client.is_up():
         out.lines.append(_ask(client, tell, sleep, clock))
     else:   # D-51: the cause is said first, before the lines that wait and end (with `say`, at once)

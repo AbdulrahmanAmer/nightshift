@@ -10,7 +10,8 @@ downloads, and checks each one on disk:
   interrupted download, which INSTALL.cmd continues, not a damaged file)
 * ``bad hash``  the file is there but its SHA256 is not the pin (or its size is wrong): damaged
 * ``unreadable`` the file could not be read (another program holds it, a read error): NOT called damaged
-* ``ok (no pin)`` a file with no pinned hash (the owner's own story model): present and the right size
+* ``size only (no pin)`` a file with no pinned hash (the owner's own story model): present and the right
+  size, NOT checked by hash (it is not called ``ok``)
 * ``unpacked``  a zip that setup extracted (the archive is not kept, so only the unpacked files are checked)
 * ``optional``  an optional side file the server does not publish
 * ``stub (dev)`` a placeholder written by ``INSTALL.cmd --dev`` (docs/DEV_MODE.md): fine in a dev install
@@ -25,6 +26,7 @@ damaged model file's fix is setup's Repair, which checks every model by hash and
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 from collections.abc import Callable
@@ -61,7 +63,7 @@ OK = "ok"
 MISSING = "missing"
 BAD = modelmarks.BAD
 UNREADABLE = "unreadable"
-NO_PIN = "ok (no pin)"
+NO_PIN = "size only (no pin)"
 UNPACKED = "unpacked"
 OPTIONAL = "optional"
 STUB = "stub (dev)"
@@ -164,6 +166,43 @@ def former_item(path: Path) -> DownloadItem:
     )
 
 
+def fallback_items_on_disk(paths: Paths) -> list[DownloadItem]:
+    """The PyTorch voice engine's files under ``models/tts/hf`` that setup downloaded (s03, s08), each checked
+    against the SHA256 and size its marker recorded when setup verified it. They are listed from the disk, not
+    from the Hugging Face tree: this check never touches the network, so a file that was deleted is not named
+    here (the engine's own check and Repair see it)."""
+    root = paths.models_tts_hf
+    if not root.is_dir():
+        return []
+    items: list[DownloadItem] = []
+    for folder, _dirs, files in sorted(os.walk(root)):
+        for name in sorted(files):
+            if name.endswith((".ok", ".part", ".copy")) or ".corrupt" in name:
+                continue
+            path = Path(folder) / name
+            recorded = _marker_fields(path)
+            items.append(DownloadItem(
+                name=str(path.relative_to(root)).replace("\\", "/"), url="", dest=path,
+                sha256=recorded.get("sha256"), size=recorded.get("size"),
+            ))
+    return items
+
+
+def _marker_fields(dest: Path) -> dict[str, Any]:
+    """The sha256 and size setup's ``.ok`` marker wrote for ``dest``, even when the file changed since."""
+    try:
+        data = json.loads(_marker(dest).read_text(encoding="utf-8"))
+    except (OSError, ValueError, AttributeError):
+        return {}
+    out: dict[str, Any] = {}
+    if isinstance(data, dict):
+        if isinstance(data.get("sha256"), str) and data["sha256"]:
+            out["sha256"] = data["sha256"]
+        if isinstance(data.get("size"), int):
+            out["size"] = data["size"]
+    return out
+
+
 def owed_model(paths: Paths, app_path: Path | None = None) -> tuple[Path, LlmFile] | None:
     """(the story model this install uses, this version's entry for its tier) while the swap is owed, else
     None, also when the install cannot be read (whoever needs its files says so)."""
@@ -203,10 +242,11 @@ def plan_for_install(paths: Paths, app_path: Path | None = None) -> list[Downloa
         new = {i.name for i in language_items(story_model.entry(
             manifest.profiles[profile], profile, answers.llm_tier), paths.models_llm)}
         models = [former_item(former), *(i for i in models if i.name not in new)]
+    fallback = fallback_items_on_disk(paths) if flags.get("tts_fallback") is True else []
     return plan_bins(
         manifest, profile, paths.home, include_code=answers.install_code,
         llama_pair=pair if isinstance(pair, str) else None,
-    ) + models + ([story] if story is not None else [])
+    ) + models + ([story] if story is not None else []) + fallback
 
 
 def model_items(paths: Paths, app_path: Path | None = None) -> list[DownloadItem]:

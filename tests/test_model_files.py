@@ -915,3 +915,28 @@ def test_the_check_reads_a_models_size_only_through_the_size_seam() -> None:
     """No test of this file can bring a model of a real size in as bytes: the checker asks `_size`."""
     src = inspect.getsource(vd.check_item)
     assert "_size(dest)" in src and "dest.stat()" not in src
+
+
+def test_a_repair_checks_a_file_with_no_pin_by_size_and_says_so(tmp_path: Path) -> None:
+    """10a-07: a model file with no pinned hash (the owner's own story model) was skipped by the Repair
+    without a word; it is now checked by size, a wrong size is set aside, and the size-only files are said."""
+    from installer.stage2 import model_repair
+
+    ctx = make_test_context(tmp_path / "ctx", raw_answers=example_answers(), resolve=True, simulate=False)
+    ctx.free_gb_fn = lambda _p: 500.0
+    models = ctx.paths.models_llm
+    models.mkdir(parents=True, exist_ok=True)
+    url = "https://x.test/"
+    wrong = dl.DownloadItem(name="own.gguf", url=url + "own.gguf", dest=models / "own.gguf", size=SIZE)
+    right = dl.DownloadItem(name="mine.gguf", url=url + "mine.gguf", dest=models / "mine.gguf", size=SIZE)
+    Path(wrong.dest).write_bytes(b"x" * (SIZE - 10))
+    Path(right.dest).write_bytes(b"y" * SIZE)
+    for item in (wrong, right):
+        dl.write_marker(Path(item.dest), None)
+    ctx.set_flag(model_repair.RECHECK_FLAG, "2999-01-01T00:00:00.000000+00:00")
+    damaged = model_repair.check_models(ctx, [wrong, right])
+    assert [i.name for i in damaged] == ["own.gguf"]
+    assert (models / "own.gguf.bad").is_file() and not (models / "own.gguf").exists()
+    assert (models / "mine.gguf").is_file()
+    said = ctx.ui.text
+    assert "checked by size only" in said and "mine.gguf" in said

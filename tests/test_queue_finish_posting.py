@@ -109,7 +109,7 @@ def test_approve_keeps_the_approved_video_on_screen():
 
 
 def test_finish_posting_opens_the_ready_tab_on_that_video_and_the_card_says_so():
-    assert 'onResume={(id) => { setTab("ready"); setCurrent(id);' in QUEUE
+    assert 'onResume={(id) => show("ready", id)}' in QUEUE
     assert 'title={o.status === "approved" ? "Finish posting" : "Ready to review"}' in QUEUE
     # the empty Ready tab no longer claims that approved videos are done
     assert "Everything made so far is approved or posted" not in QUEUE

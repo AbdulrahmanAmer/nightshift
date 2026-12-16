@@ -5,13 +5,19 @@
                 renders  renders  renders promo meters meters
    4 columns: greeting x4 / f1 f2 f3 countdown / review x4 / post x4 / events plan / cal meters / renders x3 promo.
    Behaviour is unchanged from the previous page: same API calls, posting checklist, remembered progress, keys A / R / →. */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useApp, useLoad } from "../lib/app";
 import { api } from "../lib/api";
 import { dayInline, doneWords, MAKES_VIDEO, fmtClock, fmtDay, fmtDur, fmtWhen, kindLabel, nightComes, plural, stageWords, stoppedAt, store } from "../lib/format";
 import type { ChannelSummary, InterruptedJob, Job, LeftForTime, MorningNote, Output, OutputDetail, Run } from "../lib/types";
 import { cx } from "../ui/kit";
+import { jobNow, jobTitle, ownerWords, visibleEvents } from "../lib/jobWords";
+import { placement } from "../lib/calendar";
+import { capList, moreWords } from "../lib/limits";
+import { queueHash, tabFromQuery } from "../lib/route";
+import { filterJobs, pickCounts, withChannel } from "../lib/channelChoice";
 import { JobError } from "../ui/JobError";
+import { LoadFailure } from "../ui/LoadFailure";
 import { Scene } from "../visuals/Scene";
 import {
   AssignmentCard, AvatarGroup, Badge, Button, CalendarCard, Card, CardHeader, ClipsIllustration, CountdownCard, CreateTile, DashGrid, EmptyState,
@@ -24,6 +30,7 @@ type Tab = "ready" | "posted" | "rejected";
 // Ready is what still needs the owner: a video to review, or an approved one that is not posted yet. An approved
 // video used to leave this tab when the list reloaded (within about ten seconds), and its posting checklist
 // (copy the title, the description and the tags, paste the YouTube link) could not be opened again (F-H143, F-H164).
+const TAB_IDS: readonly Tab[] = ["ready", "posted", "rejected"];
 const STATUS: Record<Tab, string> = { ready: "pending,approved", posted: "approved,uploaded", rejected: "rejected" };
 // A test output can be approved but never posted, so it has no checklist to finish.
 export const needsOwner = (x: Pick<Output, "status" | "profile">) => x.status === "pending" || (x.status === "approved" && !x.profile);
@@ -36,38 +43,47 @@ export function Poster({ o, className, portrait }: { o: Pick<Output, "title" | "
   return <Scene seed={o.title} kind={o.kind === "clip" ? "clip" : "story"} w={p ? 900 : 1600} h={p ? 1600 : 900} className={className} title={`Still for ${o.title}`} />;
 }
 
-export function jobTitle(j: Job, channelName: (s?: string | null) => string) {
-  if (j.kind === "apply_voice") return j.params?.name ? `Making the voice ${j.params.name}` : "Making the setup voice";
-  if (j.kind === "clip") return (j.params?.title ?? j.title) ? `Clips from ${j.params?.title ?? j.title}` : `Clips for ${channelName(j.channel)}`;
-  return (j.params?.title ?? j.title) || `Story video for ${channelName(j.channel)}`;
-}
+export { jobTitle };
 const kindIcon = (k: string): IconName => (k === "long" ? "monitor" : k === "short" ? "phone" : "scissors");
 const partOfDay = () => { const h = new Date().getHours(); return h < 5 ? "Good night" : h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening"; };
 
 export default function Queue() {
-  const { route, status, refresh, channelName, go, ask, ownerName } = useApp();
-  const [tab, setTab] = useState<Tab>((route.query.get("tab") as Tab) || "ready");
+  const { route, status, refresh, channelName, go, ask, ownerName, channel, setChannel } = useApp();
+  // The tab and the video on screen are the address's: a link to #/?tab=rejected, the back button and a click all end in the same place.
+  const tab = tabFromQuery(route.query.get("tab"), TAB_IDS, "ready");
+  const current = route.query.get("id");
+  /** Show a tab (and a video in it). Choosing a video replaces the address instead of adding to the history. */
+  const show = (t: Tab, id: string | null = null, replace = false) => { const h = queueHash(t, id); if (replace) location.replace(h); else location.hash = h; };
   // reloaded when the outbox counts move (a job just finished): the first dev run showed "Nothing to review"
   // under a "Ready 2" tab because the list was loaded once and only the counts kept polling
   const ob = status?.outbox;
-  const list = useLoad<Output[]>(() => api.get(`/outputs?status=${STATUS[tab]}`), [tab, ob?.pending, ob?.approved, ob?.rejected, ob?.uploaded], []);
-  const [current, setCurrent] = useState<string | null>(route.query.get("id"));
+  // The chosen channel's videos only (the server filters); a switch drops the old list, so a failed load never shows another channel's videos.
+  const list = useLoad<Output[]>(() => api.get(withChannel(`/outputs?status=${STATUS[tab]}`, channel)), [tab, channel, ob?.pending, ob?.approved, ob?.rejected, ob?.uploaded], [], `${tab}|${channel}`);
+  // The numbers beside the tabs are the list's: for one channel they are its own counts (the status counts every channel).
+  const mine = useLoad<NonNullable<typeof ob> | null>(() => (channel ? api.get(withChannel("/outputs/counts", channel)) : Promise.resolve(null)), [channel, ob?.pending, ob?.approved, ob?.rejected, ob?.uploaded], null, channel);
   // Job history for the events and render cards: loaded again whenever the engine changes state or the running job moves on
   // (its progress or stage), so the bars follow the job instead of freezing at the value read when it started.
   const jobs = useLoad<Job[]>(() => api.get("/jobs"), [status?.engine?.state, status?.job?.job_id, status?.job?.progress, status?.job?.message, status?.queue?.queued], []);
+  // The publish time of the videos opened here (GET /outputs/{id}): the list does not carry it yet, so the calendar knows it only for these.
+  const [publishAt, setPublishAt] = useState<Record<string, string | null>>({});
+  const shownJobs = filterJobs(jobs.data, channel);
   const items = tab === "ready" ? list.data.filter(needsOwner) : list.data;
   const o = pickOutput(items, current);
-  const counts = status?.outbox;
-  const chans = status?.channels || [];
+  const counts = pickCounts(status?.outbox, mine.data, channel);
+  const allChans = status?.channels || [];
+  const chans = channel ? allChans.filter((c) => c.slug === channel) : allChans;
+  const channelLabel = channelName(channel);
+  const backToAll = channel ? <Button variant="soft" onClick={() => setChannel("")}>Show all channels</Button> : undefined;
   const newest = items.reduce<string | null>((m, x) => (!m || x.created_at > m ? x.created_at : m), null);
   const pending = counts?.pending ?? (tab === "ready" ? items.length : 0);
-  const owner = chans.find((c) => c.status === "active")?.display_name || chans[0]?.display_name;
+  const owner = chans.length === 1 ? chans[0]!.display_name : undefined;  // several shown: the heading names none of them
   // only an enabled nightly task has a next run (Automatic runs on); off shows no countdown and no time
   const scheduled = nightComes(status);
   const nextRun = scheduled ? new Date(status!.next_run!) : null;
 
   const series = () => { ask({ page: "queue" }, "Draft 3 story concepts for a series", false); go("#/assistant"); };
-  const pick = (t: Tab) => { setTab(t); setCurrent(null); };
+  const pick = (t: Tab) => show(t);
+  const setCurrent = (id: string | null) => show(tab, id, true);
   const reviewDescription = (
     <>
       {owner && !ownerName ? `${partOfDay()}. ` : ""}{pending ? <>{pending === 1 ? "One video is" : `${pending} videos are`} ready to review{newest && tab === "ready" ? <>, the newest made at <span className="ds-num">{fmtClock(newest)}</span></> : null}.</> : "Nothing is waiting for review."}{" "}
@@ -86,37 +102,38 @@ export default function Queue() {
         <CountdownCard className={cx("self-stretch", SPAN["1/1"])} title="Next automatic run" target={nextRun} emptyText={status?.schedule_registered ? "No channel is active, so nothing runs tonight" : "Automatic runs are off. Switch them on in Settings"}
           caption={scheduled ? `Every night at ${status!.schedule_time}${status!.schedule_mode === "interactive_only" ? ", only while you are signed in" : ""}` : undefined} />
 
+        {list.error && items.length > 0 && <LoadFailure what="the videos" load={list} kept className={SPAN["6/4"]} />}
         {tab === "ready" && o && !list.loading ? (
-          <Review key={o.output_id} o={o} items={items} tab={tab} onTab={pick} onPick={setCurrent} onChanged={async (next) => { await refresh(); list.reload(); setCurrent(next); }} channelName={channelName} />
+          <Review key={o.output_id} o={o} items={items} tab={tab} onPublishAt={(id, at) => setPublishAt((p) => (id in p && p[id] === at ? p : { ...p, [id]: at }))} counts={counts} onTab={pick} onPick={setCurrent} onChanged={async (next) => { await refresh(); list.reload(); setCurrent(next); }} channelName={channelName} />
         ) : (
           <Card as="section" aria-labelledby="q-list" className={SPAN["6/4"]}>
-            <CardHeader id="q-list" title={tab === "ready" ? "Ready to review" : tab === "posted" ? "Approved and posted" : "Rejected"} actions={<QueueTabs tab={tab} onTab={pick} />} />
-            {list.loading && !items.length ? <div aria-busy="true" className="h-[320px] rounded-ds-lg bg-ds-sunken" />
-              : tab === "ready" ? <EmptyState icon="film" title="Nothing to review" action={<LinkButton href="#/create" variant="primary">Make something now</LinkButton>}>Everything made so far is posted or rejected. New videos appear here {nightComes(status) ? "after tonight's run" : "when you make them"}</EmptyState>
-              : <ListView items={items} tab={tab} onResume={(id) => { setTab("ready"); setCurrent(id); location.hash = `#/?id=${encodeURIComponent(id)}`; }} channelName={channelName} />}
+            <CardHeader id="q-list" title={tab === "ready" ? "Ready to review" : tab === "posted" ? "Approved and posted" : "Rejected"} actions={<QueueTabs tab={tab} onTab={pick} counts={counts} />} />
+            {list.error && !items.length ? <LoadFailure what="the videos" load={list} />
+              : list.loading && !items.length ? <div aria-busy="true" className="h-[320px] rounded-ds-lg bg-ds-sunken" />
+              : tab === "ready" ? <EmptyState icon="film" title={channel ? `Nothing to review for ${channelLabel}` : "Nothing to review"} action={<><LinkButton href="#/create" variant="primary">Make something now</LinkButton>{backToAll}</>}>{channel ? `${channelLabel} has no video waiting. Other channels may have some. ` : "Everything made so far is posted or rejected. "}New videos appear here {nightComes(status) ? "after tonight's run" : "when you make them"}</EmptyState>
+              : <ListView items={items} tab={tab} onResume={(id) => show("ready", id)} channelName={channelName} channel={channel} backToAll={backToAll} />}
           </Card>
         )}
 
         <LastNight className={SPAN["6/4"]} pending={pending} onReview={() => pick("ready")} channelName={channelName} />
-        <JobEvents jobs={jobs.data} loading={jobs.loading} channelName={channelName} className={SPAN["2/2"]} onReview={() => pick("ready")} />
+        <JobEvents jobs={shownJobs} load={jobs} channelName={channelName} className={SPAN["2/2"]} onReview={() => pick("ready")} />
         <TonightPlan chans={chans} status={status} className={SPAN["2/2"]} />
-        <PostingCalendar chans={chans} ready={tab === "ready" ? items : []} className={SPAN["2/2"]} onOpen={(id) => { setTab("ready"); setCurrent(id); }} />
+        <PostingCalendar chans={chans} ready={tab === "ready" ? items : []} publishAt={publishAt} className={SPAN["2/2"]} onOpen={(id) => show("ready", id)} />
         <MachineMeters className={cx("self-stretch @min-[1020px]:order-last", SPAN["2/2"])} />
-        <RenderJobs jobs={jobs.data} chans={chans} channelName={channelName} className={cx("self-stretch", SPAN["3/2"])} />
+        <RenderJobs jobs={shownJobs} load={jobs} chans={chans} channelName={channelName} className={cx("self-stretch", SPAN["3/2"])} />
         <PromoCard className={cx("self-stretch", SPAN["1/2"])} illustration={<VoiceIllustration />} title="Train a voice" description="Design a narrator from a few words, or clone one from a short sample" ctaLabel="Open Voices" onCta={() => go("#/library?tab=voices")} />
       </DashGrid>
     </div>
   );
 }
 
-function QueueTabs({ tab, onTab }: { tab: Tab; onTab: (t: Tab) => void }) {
-  const { status } = useApp(); const c = status?.outbox;
+function QueueTabs({ tab, onTab, counts: c }: { tab: Tab; onTab: (t: Tab) => void; counts?: { pending: number; approved: number; rejected: number; uploaded?: number } }) {
   const n = (v?: number) => (v ? ` ${v}` : "");
   return <SegmentedControl label="Queue" size="sm" value={tab} onChange={onTab} options={[{ value: "ready", label: `Ready${n(c?.pending)}` }, { value: "posted", label: `Approved and posted${n(c?.approved)}` }, { value: "rejected", label: `Rejected${n(c?.rejected)}` }]} />;
 }
 
-function ListView({ items, tab, onResume, channelName }: { items: Output[]; tab: Tab; onResume: (id: string) => void; channelName: (s?: string | null) => string }) {
-  if (!items.length) return <EmptyState icon="film" title="Nothing here yet">{tab === "posted" ? "Approved videos show up here until you paste their YouTube link" : "Rejected videos and your reasons show up here"}</EmptyState>;
+function ListView({ items, tab, onResume, channelName, channel, backToAll }: { items: Output[]; tab: Tab; onResume: (id: string) => void; channelName: (s?: string | null) => string; channel: string; backToAll?: ReactNode }) {
+  if (!items.length) return <EmptyState icon="film" title={channel ? `Nothing here for ${channelName(channel)}` : "Nothing here yet"} action={backToAll}>{channel ? "Other channels may have some. " : ""}{tab === "posted" ? "Approved videos show up here until you paste their YouTube link" : "Rejected videos and your reasons show up here"}</EmptyState>;
   return (
     <div className="@container">
       <ul className="grid grid-cols-1 gap-4 @min-[640px]:grid-cols-2 @min-[960px]:grid-cols-3">
@@ -142,10 +159,11 @@ function ListView({ items, tab, onResume, channelName }: { items: Output[]; tab:
 }
 
 type Prog = Record<string, boolean>;
-function Review({ o, items, tab, onTab, onPick, onChanged, channelName }: { o: Output; items: Output[]; tab: Tab; onTab: (t: Tab) => void; onPick: (id: string) => void; onChanged: (nextId: string | null) => Promise<void>; channelName: (s?: string | null) => string }) {
+function Review({ o, items, tab, counts, onPublishAt, onTab, onPick, onChanged, channelName }: { o: Output; items: Output[]; tab: Tab; counts?: { pending: number; approved: number; rejected: number; uploaded?: number }; onPublishAt: (id: string, at: string | null) => void; onTab: (t: Tab) => void; onPick: (id: string) => void; onChanged: (nextId: string | null) => Promise<void>; channelName: (s?: string | null) => string }) {
   const { toast, confirm, ask, demo } = useApp();
   const detail = useLoad<OutputDetail | null>(() => api.get(`/outputs/${api.enc(o.output_id)}`), [o.output_id], null);
   const d = detail.data;
+  useEffect(() => { if (d) onPublishAt(o.output_id, d.publish_after ?? null); }, [d]); // eslint-disable-line react-hooks/exhaustive-deps
   const [prog, setProg] = useState<Prog>(() => store.get<Prog>("ns-post-" + o.output_id, {}));
   const [url, setUrl] = useState("");
   const [open, setOpen] = useState(false);
@@ -218,7 +236,7 @@ function Review({ o, items, tab, onTab, onPick, onChanged, channelName }: { o: O
   return (
     <>
       <Card as="section" aria-labelledby="q-review" className={cx("flex flex-col gap-5", SPAN["4/4"])}>
-        <CardHeader id="q-review" title={o.status === "approved" ? "Finish posting" : "Ready to review"} className="!mb-0" adornment={<Badge tone="accent" className="ds-num">{idx + 1} of {items.length}</Badge>} actions={<QueueTabs tab={tab} onTab={onTab} />} />
+        <CardHeader id="q-review" title={o.status === "approved" ? "Finish posting" : "Ready to review"} className="!mb-0" adornment={<Badge tone="accent" className="ds-num">{idx + 1} of {items.length}</Badge>} actions={<QueueTabs tab={tab} onTab={onTab} counts={counts} />} />
         {/* the player: the one rich surface on the page */}
         <div className="relative overflow-hidden rounded-ds-lg bg-ds-media">
           <div className={cx("relative", portrait ? "aspect-[16/10]" : "aspect-video")}>
@@ -291,6 +309,7 @@ function Review({ o, items, tab, onTab, onPick, onChanged, channelName }: { o: O
       {/* posting checklist, in YouTube's upload order */}
       <Card ref={aside} as="aside" aria-labelledby="q-post" padding="md" className={cx("scroll-thin @min-[1020px]:sticky @min-[1020px]:top-4 @min-[1020px]:max-h-[calc(100dvh-40px)] @min-[1020px]:overflow-y-auto", SPAN["2/4"])}>
         <CardHeader id="q-post" title="Post it" className="!mb-3" actions={<span className="mr-2 text-ds-2xs text-ds-muted ds-num">{doneCount} of {total} done</span>} />
+        <LoadFailure what="this video's title, description and tags" load={detail} className="mb-3" />
         {d?.youtube_notes?.length ? (
           <ul aria-label="Changed for YouTube" className="mb-3 flex flex-col gap-1.5 rounded-ds-md bg-ds-sunken px-3 py-2">
             {d.youtube_notes.map((n) => <li key={n} className="flex gap-2 text-ds-xs leading-ds-snug text-ds-text-2"><Icon name="info" size={14} className="mt-0.5 shrink-0 text-ds-muted" />{n}</li>)}
@@ -323,15 +342,16 @@ function Review({ o, items, tab, onTab, onPick, onChanged, channelName }: { o: O
 
 /* ---------------------------------------------------------------- job events */
 
-function JobEvents({ jobs, loading, channelName, className, onReview }: { jobs: Job[]; loading: boolean; channelName: (s?: string | null) => string; className?: string; onReview: () => void }) {
+function JobEvents({ jobs, load, channelName, className, onReview }: { jobs: Job[]; load: { error: string | null; loading: boolean; reload: () => void }; channelName: (s?: string | null) => string; className?: string; onReview: () => void }) {
   const { ask, go, toast } = useApp();
-  // Dismissed events are hidden in this browser only (there is no server-side dismiss).
-  const [hidden, setHidden] = useState<string[]>(() => store.get<string[]>("ns-dismissed-events", []));
-  const dismiss = (id: string) => setHidden((h) => { const n = [...h, id].slice(-50); store.set("ns-dismissed-events", n); return n; });
-  const events = jobs.filter((j) => !["queued", "running"].includes(j.status) && !hidden.includes(j.job_id)).slice(0, 3);
+  // Dismissing is the server's (`dismissed_at`), the same as Create's Hide and the bell. What this browser hid before that stays hidden.
+  const [legacy] = useState<string[]>(() => store.get<string[]>("ns-dismissed-events", []));
+  const dismiss = async (id: string) => { try { await api.post(`/jobs/${encodeURIComponent(id)}/dismiss`); load.reload(); } catch (e: any) { toast(e.message, "bad"); } };
+  const { shown: events, more: eventsMore } = capList(visibleEvents(jobs, legacy), 3);
   return (
     <Card as="section" aria-labelledby="q-events" className={cx("self-stretch overflow-visible", className)}>
       <CardHeader id="q-events" title="Job events" actions={<Button variant="ghost" size="sm" leadingIcon="scenes" onClick={() => go("#/create")}>All jobs</Button>} />
+      <LoadFailure what="the jobs" load={load} kept={jobs.length > 0} className="mb-3" />
       {events.length ? (
         <ul className="flex flex-col gap-3">
           {events.map((j) => {
@@ -354,16 +374,15 @@ function JobEvents({ jobs, loading, channelName, className, onReview }: { jobs: 
               </li>
             );
           })}
+          {eventsMore > 0 && <li className="text-ds-2xs text-ds-muted">{moreWords(eventsMore)}. All jobs lists them</li>}
         </ul>
-      ) : <EmptyState icon="bell" title={loading ? "Loading jobs" : "No job events yet"}>Finished and stopped jobs show up here with their reasons</EmptyState>}
+      ) : load.error ? null : <EmptyState icon="bell" title={load.loading ? "Loading jobs" : "No job events yet"}>Finished and stopped jobs show up here with their reasons</EmptyState>}
     </Card>
   );
 }
 
 /* ---------------------------------------------------------------- tonight's plan */
 
-/** "dashboard:preview-12" -> "a voice sample", "studio:..." -> "a video job", "code" -> "Nightshift Code". */
-const ownerWords = (o: string) => (o.startsWith("studio:") ? "a video job" : o.startsWith("dashboard:preview") || o.startsWith("dashboard:voice") ? "a voice sample" : o.startsWith("dashboard") ? "the dashboard" : /code/i.test(o) ? "Nightshift Code" : o);
 function TonightPlan({ chans, status, className }: { chans: ChannelSummary[]; status: ReturnType<typeof useApp>["status"]; className?: string }) {
   const { go, confirm, toast, refresh } = useApp();
   const pause = async (c: ChannelSummary) => {
@@ -377,7 +396,7 @@ function TonightPlan({ chans, status, className }: { chans: ChannelSummary[]; st
     if (ok !== true) return;
     try { const r = await api.post<{ note?: string }>("/engine/release_gpu", { owner }); toast(r?.note || "The graphics card is free", "ok"); refresh(); } catch (e: any) { toast(e.message, "bad"); }
   };
-  const plan = chans.filter((c) => c.status === "active" && c.tonight !== false).slice(0, 2);
+  const plan = chans.filter((c) => c.status === "active" && c.tonight !== false);
   const at = fmtClock(status?.next_run) || ""; // no time beside a plan that will not run by itself
   const voice = (c: ChannelSummary) => (typeof c.voice === "string" ? c.voice : c.voice?.name || c.voice?.speaker || "Built-in voice");
   return (
@@ -400,7 +419,7 @@ function TonightPlan({ chans, status, className }: { chans: ChannelSummary[]; st
 
 const isoDay = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
-function PostingCalendar({ chans, ready, className, onOpen }: { chans: ChannelSummary[]; ready: Output[]; className?: string; onOpen: (id: string) => void }) {
+function PostingCalendar({ chans, ready, publishAt, className, onOpen }: { chans: ChannelSummary[]; ready: Output[]; publishAt: Record<string, string | null>; className?: string; onOpen: (id: string) => void }) {
   const { go, ask } = useApp();
   const [offset, setOffset] = useState(0);
   const today = new Date(); today.setHours(12, 0, 0, 0);
@@ -410,14 +429,16 @@ function PostingCalendar({ chans, ready, className, onOpen }: { chans: ChannelSu
   });
   const [sel, setSel] = useState(isoDay(today));
   const selected = days.find((d) => d.iso === sel) ? sel : days[0]!.iso;
-  const isToday = selected === isoDay(today);
   const month = new Date(selected + "T12:00:00").toLocaleDateString("en-GB", { month: "long", year: "numeric" });
-  const slots: AgendaSlot[] = chans.filter((c) => c.status === "active" && c.publish_window).slice(0, 2).map((c) => {
-    const mine = isToday ? ready.filter((o) => o.channel === c.slug).slice(0, 2) : [];
+  const slots: AgendaSlot[] = chans.filter((c) => c.status === "active" && c.publish_window).map((c) => {
+    // a video sits on the day its publish_after allows; one whose time this page has not read yet sits on today and says so
+    const place = (o: Output) => placement(o.publish_after !== undefined ? o.publish_after : publishAt[o.output_id], today);
+    const mine = ready.filter((o) => o.channel === c.slug && place(o).day === selected);
     return {
+      id: c.slug,
       time: (c.publish_window || "").replace("-", " – "),
       events: mine.length
-        ? mine.map((o) => ({ id: o.output_id, icon: kindIcon(o.kind), title: o.title, time: `${kindLabel(o.kind)} · ${fmtDur(o.duration_s)}${o.profile ? " · Test output, cannot be posted" : ""}`, tag: c.display_name, menu: [{ icon: "play" as const, label: "Open in the review card", onSelect: () => onOpen(o.output_id) }, { icon: "chat" as const, label: "Ask about it", onSelect: () => ask({ page: "queue", output_id: o.output_id }, `Tell me about "${o.title}"`) }] }))
+        ? mine.map((o) => ({ id: o.output_id, icon: kindIcon(o.kind), title: o.title, time: `${kindLabel(o.kind)} · ${fmtDur(o.duration_s)}${place(o).time ? ` · publish after ${place(o).time}` : place(o).known ? "" : " · open it to see when it may be posted"}${o.profile ? " · Test output, cannot be posted" : ""}`, tag: c.display_name, menu: [{ icon: "play" as const, label: "Open in the review card", onSelect: () => onOpen(o.output_id) }, { icon: "chat" as const, label: "Ask about it", onSelect: () => ask({ page: "queue", output_id: o.output_id }, `Tell me about "${o.title}"`) }] }))
         : [{ id: "window-" + c.slug, icon: "calendar" as IconName, title: "Posting window", time: `${c.masters_per_week ?? 1} full video${(c.masters_per_week ?? 1) === 1 ? "" : "s"} a week`, tag: c.display_name, tagTone: "success" as const, menu: [{ icon: "edit" as const, label: "Change the posting window", onSelect: () => go(`#/channels?edit=${encodeURIComponent(c.slug)}`) }] }],
     };
   });
@@ -430,13 +451,13 @@ function PostingCalendar({ chans, ready, className, onOpen }: { chans: ChannelSu
 
 /* ---------------------------------------------------------------- render jobs */
 
-function RenderJobs({ jobs, chans, channelName, className }: { jobs: Job[]; chans: ChannelSummary[]; channelName: (s?: string | null) => string; className?: string }) {
+function RenderJobs({ jobs, load, chans, channelName, className }: { jobs: Job[]; load: { error: string | null; loading: boolean; reload: () => void }; chans: ChannelSummary[]; channelName: (s?: string | null) => string; className?: string }) {
   const { go } = useApp();
   const live = jobs.filter((j) => ["queued", "running"].includes(j.status));
   // A scheduled job is queued with a future schedule_at: it shows its start time, not "Waiting", and sorts after the running ones.
   const held = (j: Job) => j.status === "queued" && !!j.schedule_at && new Date(j.schedule_at).getTime() > Date.now();
   const ordered = [...live.filter((j) => !held(j)), ...live.filter(held).sort((a, b) => +new Date(a.schedule_at!) - +new Date(b.schedule_at!))];
-  const rows = [...ordered, ...jobs.filter((j) => !live.includes(j))].slice(0, 4);
+  const { shown: rows, more: rowsMore } = capList([...ordered, ...jobs.filter((j) => !live.includes(j))], 4);
   const tasks: Task[] = rows.map((j) => {
     const running = j.status === "running" || j.status === "queued"; const failed = j.status === "failed"; const sched = held(j);
     // held by its channel's pause (P47): the server's own words, with the videos the request still owes
@@ -444,7 +465,7 @@ function RenderJobs({ jobs, chans, channelName, className }: { jobs: Job[]; chan
     const title = jobTitle(j, channelName);
     return {
       id: j.job_id, title, date: paused ? j.message.slice("Paused: ".length) : sched ? `Scheduled for ${fmtWhen(j.schedule_at)}` : running ? `Started ${fmtWhen(j.created_at)}` : fmtWhen(j.created_at),
-      metricLabel: sched && !paused ? "Starts" : "Stage", metric: paused ? "Paused" : sched ? fmtWhen(j.schedule_at) : j.status === "queued" ? "Waiting" : running ? stageWords(j.stage) : failed ? "Stopped" : j.status === "cancelled" ? "Cancelled" : "Done",
+      metricLabel: sched && !paused ? "Starts" : "Stage", metric: paused ? "Paused" : sched ? fmtWhen(j.schedule_at) : j.status === "queued" ? "Waiting" : running ? jobNow(j, null).label : failed ? "Stopped" : j.status === "cancelled" ? "Cancelled" : "Done",
       progress: j.progress ?? (j.status === "done" ? 100 : 0), progressLabel: `${title} progress`, tone: failed ? "danger" : j.status === "done" ? "success" : "accent",
       meta: [{ icon: "clock", value: j.step && j.steps ? `${j.step}/${j.steps}` : "–", label: "steps" }, { icon: "film", value: MAKES_VIDEO.includes(j.kind) ? (j.result?.output_ids?.length ?? 0) : "–", label: "videos" }],
     };
@@ -453,8 +474,9 @@ function RenderJobs({ jobs, chans, channelName, className }: { jobs: Job[]; chan
     <Card as="section" aria-labelledby="q-renders" className={className}>
       <CardHeader id="q-renders" title="Render jobs" adornment={chans.length ? <AvatarGroup people={chans.map((c) => ({ name: c.display_name }))} max={3} onAdd={() => go("#/channels?edit=new")} addLabel="Add a channel" /> : undefined}
         actions={<Button variant="ghost" size="sm" leadingIcon="scenes" onClick={() => go("#/create")}>Open Create</Button>} />
-      {tasks.length ? <TaskList tasks={tasks} selectedId={ordered[0]?.job_id} onSelect={() => go("#/create")} />
-        : <EmptyState icon="scenes" title="No jobs yet">Story videos and clips you start show their progress here</EmptyState>}
+      <LoadFailure what="the jobs" load={load} kept={jobs.length > 0} className="mb-3" />
+      {tasks.length ? <><TaskList tasks={tasks} selectedId={ordered[0]?.job_id} onSelect={() => go("#/create")} />{rowsMore > 0 && <p className="mt-3 text-ds-2xs text-ds-muted">{moreWords(rowsMore)}. Open Create lists them</p>}</>
+        : load.error ? null : <EmptyState icon="scenes" title="No jobs yet">Story videos and clips you start show their progress here</EmptyState>}
     </Card>
   );
 }
@@ -528,6 +550,7 @@ function LastNight({ className, pending, onReview, channelName }: { className?: 
   const runs = useLoad<Run[]>(() => api.get("/runs?limit=1"), [], []);
   const notes = useLoad<MorningNote[]>(() => api.get("/notes"), [], []);
   const r = runs.data[0];
+  if (!r && runs.error) return <Card as="section" aria-labelledby="q-last" className={className}><CardHeader id="q-last" title="Last night" /><LoadFailure what="last night's run" load={runs} /></Card>;
   if (!r) return null;
   const made = r.summary?.jobs?.length ?? 0; const ideaNotes = (r.summary?.jobs ?? []).filter((j) => j.idea_note); const failed = r.summary?.failures ?? []; const skipped = r.summary?.skipped ?? [];
   // jobs the night did not start because the drive had no room for them (nothing was made half way): the sentence is the server's own, "needs about N MB; D: has M MB free"
@@ -545,6 +568,8 @@ function LastNight({ className, pending, onReview, channelName }: { className?: 
     <Card as="section" aria-labelledby="q-last" className={className}>
       <CardHeader id="q-last" title={when} adornment={failed.length ? <StatusDot tone="danger" label="Something stopped" /> : noRoom.length && !made ? <StatusDot tone="danger" label="Not started" /> : interrupted ? <StatusDot tone="attention" label="Interrupted" /> : live ? <StatusDot tone="accent" label="Running" /> : <StatusDot tone="online" label="Finished" />}
         actions={pending > 0 ? <Button size="sm" variant="soft" onClick={onReview}>Review {pending}</Button> : undefined} />
+      {runs.error && <LoadFailure what="last night's run" load={runs} kept className="mb-3" />}
+      {notes.error && <LoadFailure what="the notes left for you" load={notes} kept={notes.data.length > 0} className="mb-3" />}
       <p className="text-ds-md leading-ds-normal">
         {made ? `${plural(made, "video")} made` : "Nothing was made"}{took ? `, in ${took}` : ""}, {fmtDay(r.started_at).toLowerCase()} at <span className="ds-num">{fmtClock(r.started_at)}</span>.
         {failed.length ? ` ${plural(failed.length, "job")} stopped.` : ""}
@@ -562,7 +587,7 @@ function LastNight({ className, pending, onReview, channelName }: { className?: 
       {held.length > 0 && <ul className="mt-2 flex flex-col gap-1 text-ds-xs text-ds-text-2">{held.map((x, i) => <li key={i}>{x.job_id ? `${channelName(x.channel)} is paused: its half-made job waits for the resume` : `${plural(x.jobs, "job")} not started: ${channelName(x.channel)} is paused`}</li>)}</ul>}
       {left.length > 0 && <ul className="mt-2 flex flex-col gap-1 text-ds-xs text-ds-text-2">{left.map((x, i) => <li key={i}>{leftWords(x, channelName, status)}</li>)}</ul>}
       {skipped.length > 0 && <ul className="mt-2 flex flex-col gap-1 text-ds-xs text-ds-text-2">{skipped.map((x) => <li key={x.channel}>{channelName(x.channel)}: {plural(x.jobs, "job")} skipped because {x.reason === "vram" ? "other programs held the graphics card's memory (NS-E208)" : "an earlier one stopped"}</li>)}</ul>}
-      {failed.length > 0 && <ul className="mt-2 flex flex-col gap-1 text-ds-xs text-ds-danger">{failed.slice(0, 3).map((f) => <li key={f.job_id}>{channelName(f.channel)}: {f.code ? `${f.code}. ` : ""}{f.error || "stopped"}</li>)}</ul>}
+      {failed.length > 0 && <ul className="mt-2 flex flex-col gap-1 text-ds-xs text-ds-danger">{failed.slice(0, 3).map((f) => <li key={f.job_id}>{channelName(f.channel)}: {f.code ? `${f.code}. ` : ""}{f.error || "stopped"}</li>)}{failed.length > 3 && <li>{moreWords(failed.length - 3)} that stopped, in Create under Earlier</li>}</ul>}
     </Card>
   );
 }

@@ -176,7 +176,8 @@ def mark_used(paths: Paths, source_id: str) -> None:
 def has_original(paths: Paths, video: Path, info: dict[str, Any]) -> bool:
     """True when the file `video` was copied from is still on this PC, outside the imports, and the same."""
     origin = Path(str(info.get("origin") or ""))
-    if not origin.is_file() or origin.resolve().is_relative_to((paths.home / "imports" / "clipper").resolve()):
+    imports = (paths.home / "imports" / "clipper").resolve()
+    if not origin.is_file() or origin.resolve().is_relative_to(imports):
         return False
     return origin.stat().st_size == video.stat().st_size and sha256_file(origin) == info.get("sha256")
 
