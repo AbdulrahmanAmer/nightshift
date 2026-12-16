@@ -390,16 +390,16 @@ def test_a_model_that_writes_less_than_the_tiny_scale_still_fails_with_e303(
     assert f"length: {word_count(little)} words, allowed {b.min_words}-{b.max_words}" in ei.value.detail
 
 
-def test_a_reading_level_under_the_tiny_floor_still_fails_with_e303(
+def test_a_reading_level_under_the_tiny_floor_is_noted_and_ends_nothing(
     tmp_home: Path, monkeypatch: pytest.MonkeyPatch
 ):
     fragments = " ".join([f"Go {w}. Go {w}. Go {w}." for w in ("home", "now", "back", "down")] * 3)
     text = "\n\n".join([fragments] * 3)  # long enough, but grade under -2
     assert word_count(text) >= 90 and fk_grade(text) < -2.0
     ctx = master_ctx(monkeypatch, tmp_home, tiny=True, texts={2: text})
-    with pytest.raises(NsError) as ei:
-        run_job(ctx)
-    assert ei.value.code == "NS-E303" and "reading_level" in ei.value.detail
+    run_job(ctx)
+    logged = "".join(p.read_text(encoding="utf-8") for p in ctx.paths.logs.glob("studio-*.jsonl"))
+    assert '"style_note"' in logged and "reading_level" in logged
 
 
 def test_the_same_model_with_the_switch_off_fails_the_normal_thresholds(

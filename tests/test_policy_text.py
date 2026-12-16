@@ -87,8 +87,7 @@ def test_real_entities_blocklist_and_fallback_ner(tmp_home: Path):
     res = tc.RealEntities().run(ctx)
     assert not res.passed and "taylor swift" in res.detail
     ctx.write_json("story.json", {"text": STORY + " Sarah Miller opened the door."})
-    res2 = tc.RealEntities().run(ctx)
-    assert not res2.passed and "Sarah Miller" in res2.detail
+    assert tc.RealEntities().run(ctx).passed  # an invented full name
     ctx.write_json("story.json", {"text": STORY + " Sarah opened the door on Maple Street."})
     assert tc.RealEntities().run(ctx).passed
 
@@ -96,7 +95,7 @@ def test_real_entities_blocklist_and_fallback_ner(tmp_home: Path):
 def test_real_entities_with_injected_ner(tmp_home: Path):
     ctx = make_ctx(tmp_home)
     _job(ctx)
-    assert not tc.RealEntities(ner=lambda t: [("John Smith", "PERSON")]).run(ctx).passed
+    assert tc.RealEntities(ner=lambda t: [("John Smith", "PERSON")]).run(ctx).passed
     assert tc.RealEntities(ner=lambda t: [("Maple Street", "GPE"), ("Sarah", "PERSON")]).run(ctx).passed
     block = policy_list("real_entities_block.txt")[0]
     res = tc.RealEntities(ner=lambda t: [(block.title(), "ORG")]).run(ctx)

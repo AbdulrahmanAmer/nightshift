@@ -387,7 +387,7 @@ YouTube's spam policy names this pattern as a violation example: channels using 
 ## 9. SEO rules (WP-D, enforced in code)
 
 ### 9.1 Long-form (master)
-- **Title:** ≤ 70 chars target, 100 max. Primary keyword in the first 40 chars. Formula from the combo. Must match the content (§18.4). No "Part X" unless `series_compilation`.
+- **Title:** ≤ 70 chars target, 100 max. The channel's keyword early when it fits the story, else not at all (never added by code). Formula from the combo. Must match the content (§18.4). No "Part X" unless `series_compilation`.
 - **Description:** 2–3 honest summary lines (no spoilers past chapter 1) · blank line · chapter list `00:00 Title` (first entry must be `00:00`, ≥ 3 chapters, each ≥ 10 s) · "Original fiction." line when `fiction_label` · optional creator note · 3–5 hashtags (**no `#Shorts`**).
 - **Tags:** 10–20 relevant tags, ≤ 500 chars total. No unrelated trending tags, no competitor channel names.
 
@@ -765,7 +765,7 @@ Hook · Clarity (understood on one listen) · Pacing (no filler) · Payoff (earn
 **Pass (default):** average ≥ 8 and no score < 6, **adjusted by calibration (§16.5)**. Max 2 revisions; otherwise discard and draw a new idea (max 3 ideas per job, else `NS-E304`).
 
 ### 16.3 Hard validators (code)
-Words per part/chapter within budget ±20 % · banned phrases · no opening line with embedding similarity ≥ 0.9 to the channel's last 50 openings (the story's first line: chapter 1 of a master, the story of a Short-only job; the check is skipped in dev mode, D35) · SEO limits (§9) · reading level grade 5–8 (Flesch-Kincaid via `textstats.py`, configurable) · no sentence > 35 words (spoken rhythm) · no two consecutive chapters ending on the same cliff device.
+Words per part/chapter within budget ±20 % · banned phrases · no opening line with embedding similarity ≥ 0.9 to the channel's last 50 openings (the story's first line: chapter 1 of a master, the story of a Short-only job; the check is skipped in dev mode, D35) · SEO limits (§9) · reading level grade 5–8 (Flesch-Kincaid via `textstats.py`, configurable) · no sentence > 35 words (spoken rhythm) · no two consecutive chapters ending on the same cliff device. Only a wrong length fails a story. The other rules are matters of style: the text gets one rewrite for them, kept when it still meets the critic's bar, and what remains is a `style_note` in the log.
 
 ### 16.4 Exemplars
 3 original exemplars per default niche (horror, mystery, revenge, wholesome twist), written by WP-D, in `studio/exemplars/<niche>/`, each 600–900 words with a `meta.yaml` (structure, pov_tone, why it works).
@@ -882,7 +882,7 @@ Horror and dark themes are allowed **as fiction** with implied, not graphic, vio
 | Check | Gate | Fails when | Code |
 |---|---|---|---|
 | `unsafe_topics` | text | LLM classifier flags any §18.3 item | E601 |
-| `real_entities` | text | spaCy `PERSON`/`ORG`/`GPE`/`EVENT` entity matches `real_entities_block.txt` or is a multi-token PERSON not in `real_entities_allow.txt` (common first names) | E602 |
+| `real_entities` | text | spaCy `PERSON`/`ORG`/`GPE`/`EVENT` entity, or the text itself, matches `real_entities_block.txt` (real people and tragedies). Any other name is invented and allowed | E602 |
 | `misleading_claims` | text | Any `misleading_claims.txt` phrase ("true story", "real footage", "caught on camera"…) in title/description/tags/hooks | E603 |
 | `hook_title_honesty` | text | Judge says the hook or title promises something the story doesn't deliver | E604 |
 | `self_similarity` | text | Embedding similarity > 0.85 to any of the channel's past stories, or > 0.80 to another channel's | E605 |
