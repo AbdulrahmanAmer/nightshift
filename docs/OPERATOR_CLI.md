@@ -28,6 +28,7 @@ variable that names an empty folder is never refused, and `ns update --home <fol
 | `studio channel validate [SLUG]` | Check pool minimums and cross-channel distinctness. |
 | `studio voice list` | List the voices known to the TTS service. |
 | `studio voice preview NAME` | Synthesize a short sample (`--text`, `--out`, `--speed`) into a WAV file. |
+| `studio voice heard WAV...` | Write down what recordings say; with `--text "..."`, fail when they do not say it. |
 | `studio voice design NAME --description "..."` | Design a voice from a description (`--language`); needs the VoiceDesign model. Stored in `models\tts\voices\NAME\`. |
 | `studio voice clone NAME --audio WAV --text "..." --rights-confirmed` | Clone a voice from a 3-30 s recording and the words said in it; `NS-E313` without `--rights-confirmed`, `NS-E312` for a bad recording. |
 | `studio voice apply-pending` | Create the voice chosen in setup (queued in `config\pending_voice.json`). A real `studio run` does this first by itself. |

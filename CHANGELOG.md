@@ -8,6 +8,7 @@ All notable changes to Nightshift are recorded here. The format follows
 ## [Unreleased]
 
 ### Added
+- `studio voice heard` writes down what a recording says.
 - `ns verify --voices` makes, hears and removes one voice of each kind; setup and the full `ns verify` do it too.
 - A failed clip job can be tried again from the same video or link.
 - The number of clips follows the length of the video (up to 40) unless a limit is set, and a finished clip job says how

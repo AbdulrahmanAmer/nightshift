@@ -12,6 +12,7 @@ import json
 from typing import Any
 
 from ns_common.atomic import read_text_retry, write_text_atomic
+from ns_common.errors import NsError
 from ns_studio.clipper.models import ClipParams
 from ns_studio.context import JobContext
 from ns_studio.media.dropped import dropped_items
@@ -52,8 +53,12 @@ def build_report(ctx: JobContext, *, cut: bool = True) -> dict[str, Any]:
         else:
             unused.append(row)
     used = {str(r["k"]) for r in kept}
+    try:
+        target = ClipParams.load(ctx.job_dir).target(duration)
+    except NsError:  # a job folder that lost its options: the report never costs finished clips
+        target = len(plan)
     return {
-        "target": ClipParams.load(ctx.job_dir).target(duration),
+        "target": target,
         "duration_s": duration,
         "kept": kept,
         "dropped": dropped,

@@ -99,6 +99,7 @@ COMMANDS: dict[str, Rule] = {
     "studio channel validate": _R,
     "studio voice list": _W,                # starts that install's voice service
     "studio voice preview": _W,
+    "studio voice heard": _W,               # takes the graphics card for speech recognition
     "studio voice design": _W,
     "studio voice clone": _W,
     "studio voice apply-pending": _W,
