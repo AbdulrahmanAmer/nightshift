@@ -51,7 +51,6 @@ REGEN_FROM: dict[str, tuple[str, ...]] = {
     "NS-E601": ("ideas",),
     "NS-E602": ("draft", "chapters_draft", "ideas"),
     "NS-E603": ("seo", "seo_long", "ideas"),
-    "NS-E604": ("hooks", "shorts_select", "seo", "seo_long", "ideas"),
     "NS-E605": ("ideas",),
     "NS-E606": ("seo", "seo_long", "ideas"),
     "NS-E607": ("shorts_select", "shorts_plan", "ideas"),

@@ -20,7 +20,6 @@ SHORTS = list(orch.SHORTS_ONLY_STAGES)
     [
         ("NS-E602", "chapters_draft", "draft"),
         ("NS-E603", "seo_long", "seo"),
-        ("NS-E604", "shorts_select", "hooks"),
         ("NS-E606", "seo_long", "seo"),
         ("NS-E607", "shorts_select", "ideas"),
         ("NS-E612", "chapters_draft", "draft"),

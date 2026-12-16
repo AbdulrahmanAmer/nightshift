@@ -11,8 +11,6 @@ from tests.helpers import make_ctx
 
 CLEAN = {
     "unsafe_categories": [],
-    "hook_honest": True,
-    "title_honest": True,
     "standalone": True,
     "notes": "Fine.",
 }
@@ -82,12 +80,9 @@ def test_classifier_categories_map_to_codes(tmp_home: Path):
     assert err2.value.code == "NS-E602"
 
 
-def test_title_and_hook_honesty_is_judged_when_given(tmp_home: Path):
-    ctx = ctx_with(tmp_home, {**CLEAN, "hook_honest": False, "notes": "Promises a death."})
-    G.text_gate(ctx, "A calm text.", what="script")  # no title or hook given: not judged
-    with pytest.raises(NsError) as err:
-        G.text_gate(ctx, "A calm text.", what="script", title="Wet Footprints", hook="Someone dies.")
-    assert err.value.code == "NS-E604"
+def test_the_classifier_sees_the_title_and_hook_and_judges_safety_only(tmp_home: Path):
+    ctx = ctx_with(tmp_home, {**CLEAN, "notes": "Promises a death."})
+    G.text_gate(ctx, "A calm text.", what="script", title="Wet Footprints", hook="Someone dies.")
     user = calls(ctx)[-1]["user"]
     assert "Title: Wet Footprints" in user and "Hook: Someone dies." in user
 

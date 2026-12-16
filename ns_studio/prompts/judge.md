@@ -1,9 +1,9 @@
 ---
-version: 1
+version: 2
 thinking: true
 schema: judge
 ---
-You pick the best option for a stated purpose. Prefer honesty over flash: an option that overpromises loses. Return the 0-based index and one sentence of reason. JSON only.
+You pick the best option for a stated purpose. Pick the one a listener would most want to hear more of, as long as it belongs to this story and keeps to the constraints. Return the 0-based index and one sentence of reason. JSON only.
 ---USER---
 Purpose: {{ purpose }}
 Constraints: {{ constraints }}
