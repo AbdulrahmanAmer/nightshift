@@ -392,7 +392,8 @@ def build_context(args: argparse.Namespace, ui: Ui | None = None) -> StepContext
         runner = FakeRunner(paths.home / "_simulated_desktop")
         store = MemoryStore()
     else:
-        runner = SubprocessRunner(bridge=bridge)
+        # Stop ends the tool that runs (`ns tune`, `ns verify`) and its children, not only the wizard (10a-13)
+        runner = SubprocessRunner(bridge=bridge, stop=ui.stop if isinstance(ui, BridgeUi) else None)
         say = ui  # the window (or console) the setup is shown in
 
         def warn(line: str) -> None:
