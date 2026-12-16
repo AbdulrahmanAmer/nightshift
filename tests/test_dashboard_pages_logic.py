@@ -429,3 +429,24 @@ def test_the_calendar_uses_the_slot_key_and_the_known_publish_time():
     queue = (SRC / "pages" / "Queue.tsx").read_text(encoding="utf-8")
     assert "key={s.time}" not in cal and "slotKey(" in cal
     assert "placement(" in queue
+
+
+# ---------------------------------------------------------------- 09-24 the views chart with one day
+
+def test_chart_positions_are_numbers_for_one_day_and_none_and_many(tmp_path: Path):
+    got = run_ts(tmp_path, 'import { chartX, hoverIndex } from "@/visuals/chartMath";' + """
+const L = 44, W = 828;
+console.log(JSON.stringify({
+  one: chartX(0, 1, L, W), none: chartX(0, 0, L, W),
+  two: [chartX(0, 2, L, W), chartX(1, 2, L, W)],
+  many: [chartX(0, 14, L, W), chartX(13, 14, L, W), chartX(7, 15, L, W)],
+  hoverOne: [hoverIndex(10, 1, L, W), hoverIndex(900, 1, L, W)],
+  hoverMany: [hoverIndex(0, 14, L, W), hoverIndex(10000, 14, L, W), hoverIndex(L + W / 2, 15, L, W)],
+}));
+""")
+    assert got["one"] == 44 + 828 / 2, "one day sits in the middle, not at NaN"
+    assert got["none"] == 44 + 828 / 2
+    assert got["two"] == [44, 872]
+    assert got["many"][0] == 44 and got["many"][1] == 872 and got["many"][2] == 44 + 828 / 2
+    assert got["hoverOne"] == [0, 0]
+    assert got["hoverMany"] == [0, 13, 7]
