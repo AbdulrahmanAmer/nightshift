@@ -10,6 +10,7 @@ import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -51,6 +52,12 @@ SOUTH: dict[str, Any] = {
         "sha256": sha(content("south-eyes")), "bytes": SIZE,
     },
 }  # fmt: skip
+
+
+@pytest.fixture(autouse=True)
+def _roomy_drive(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The swap asks how much room the drive has: the answer of the PC the tests run on must not decide them."""
+    monkeypatch.setattr(modelswap.shutil, "disk_usage", lambda p: SimpleNamespace(free=10**12))
 
 
 def entry(base: dict[str, Any], **extra: Any) -> dict[str, Any]:
