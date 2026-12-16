@@ -256,7 +256,7 @@ def test_a_rejected_video_does_not_count_in_the_channel_stats(tmp_home: Path):
     dash, state = make(tmp_home)
     paths = state.paths
     seed_channel(state.db, paths)
-    job_id = "after-dark-20261101-ffff"
+    job_id = f"after-dark-{datetime.now(UTC):%Y%m%d}-ffff"  # the pass rate counts recent jobs only
     a = seed_output(state.db, paths, kind="short", k=1, job_id=job_id)
     b = seed_output(state.db, paths, kind="short", k=2, job_id=job_id)
     old = (datetime.now(UTC) - timedelta(hours=3)).isoformat()
