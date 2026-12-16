@@ -14,6 +14,7 @@ import time
 import zlib
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -42,6 +43,8 @@ FACE_WORDS = frozenset({"person", "people", "portrait", "face", "faces", "selfie
 #: site's limit (E504), an answer not understood (E505). The key codes say nothing about the site's state.
 _API_ERRORS = {"NS-E501", "NS-E502", "NS-E503", "NS-E504", "NS-E505"}
 _SITE_DOWN = {"NS-E503", "NS-E504", "NS-E505"}
+#: Seconds before a source that was down is asked again: a short outage does not switch it off for the stage.
+SITE_REST_S = 300.0
 # Titles and tags that mark stock footage with a burnt-in mark (spec 7.4 bullet 6); a word match on either.
 WATERMARK_WORDS = frozenset({"watermark", "watermarked", "watermarks", "logo", "logos"})
 WATERMARK_PHRASES = ("text overlay", "text overlays", "overlay text")
@@ -155,6 +158,8 @@ class ClipCache:
         #: Clips that could not be fetched or are black or unreadable in every window, over all parts of the
         #: stage (f5): `assign_clips` never picks them again, so a dead link costs its waits once.
         self.excluded: set[tuple[str, str]] = set()
+        #: Those of them that an outage kept away: a later try of the stage asks for them again (T04).
+        self.unreachable: set[tuple[str, str]] = set()
         self._clock = clock
         self._said = clock()
         self._hooked: set[str] = set()
@@ -368,7 +373,10 @@ class Searcher:
         give_log(self.sources, log)
         self.lemma = lemma  # spaCy lemmatizer for keyword dedupe; None = the trailing-s rule
         self._memo: dict[tuple[str, str, str], list[ClipCandidate]] = {}
-        self._down: set[str] = set()  # sources that gave NS-E503/E504/E505 once: not asked again this job
+        #: When a source that gave NS-E503/E504/E505 may be asked again (`SITE_REST_S` later, T04).
+        self._down: dict[str, float] = {}
+        self._said: dict[str, NsError] = {}  # the last error of each source
+        self.clock: Callable[[], float] = time.monotonic
         self.errors: list[NsError] = []
 
     def search(self, keyword: str, orientation: Orientation) -> list[ClipCandidate]:
@@ -376,8 +384,9 @@ class Searcher:
         per_source: list[list[ClipCandidate]] = []
         for src in self.sources:
             key = (src.name, orientation, keyword)
-            if key not in self._memo and src.name in self._down:
-                self._memo[key] = []
+            if key not in self._memo and self.is_down(src.name):
+                per_source.append([])  # not remembered: the same words are asked again when the rest is over
+                continue
             if key not in self._memo:
                 try:
                     self._memo[key] = src.search(keyword, orientation=orientation, per_page=self.per_page)
@@ -385,16 +394,33 @@ class Searcher:
                     if e.code not in _API_ERRORS:
                         raise
                     self.errors.append(e)
+                    self._said[src.name] = e
                     if e.code in _SITE_DOWN:  # its retries and waits are spent; do not pay them per keyword
-                        self._down.add(src.name)
+                        self._down[src.name] = self.clock() + SITE_REST_S
+                    else:
+                        self._memo[key] = []
                     if self.log:
                         self.log.warn("clip_search_failed", source=src.name, keyword=keyword, code=e.code)
-                    self._memo[key] = []
+                    per_source.append([])
+                    continue
             per_source.append(self._memo[key])
         merged: list[ClipCandidate] = []
         for i in range(max((len(p) for p in per_source), default=0)):
             merged += [p[i] for p in per_source if i < len(p)]
         return merged
+
+    def is_down(self, source: str) -> bool:
+        """True while `source` rests after it could not be asked."""
+        return self.clock() < self._down.get(source, float("-inf"))
+
+    def outage(self) -> NsError | None:
+        """The error of an outage that leaves no source to ask (the others refuse their key): what is missing
+        is the line, not the footage."""
+        resting = [self._said[s.name] for s in self.sources if self.is_down(s.name)]
+        asked = [s.name for s in self.sources
+                 if not self.is_down(s.name)
+                 and (s.name not in self._said or self._said[s.name].code in _SITE_DOWN)]
+        return None if asked else next((e for e in resting if e.code in _OUTAGE_CODES), None)
 
     def first_error(self) -> NsError | None:
         """The error to report when no source found anything: Pixabay's before Pexels'.
@@ -539,6 +565,9 @@ def select_for_beat(
         if picks is not None:
             kw_of = {(c.source, c.id): k for c, k in pool}
             return [(c, kw_of[(c.source, c.id)]) for c in picks]
+    outage = searcher.outage()
+    if outage is not None:  # an outage, not a shortage: the stage waits and tries again (T04)
+        raise outage
     if not pool and searcher.errors:
         raise searcher.first_error() or searcher.errors[0]
     if pool:
@@ -759,6 +788,8 @@ def assign_clips(
                             f"stopped at {_slot_name(label, slots, slot)}.",
                         ) from e
                     excluded.add(key)
+                    if e.code in _OUTAGE_CODES:
+                        cache.unreachable.add(key)
                     last_failure = e
                     break  # the rest of the beat's slots are chosen again, without this clip
                 ss = round(rng.uniform(0.0, max(0.0, cand.duration - slot.length - 0.2)), 2)
@@ -807,6 +838,7 @@ class ClipsStage:
     name: str = "clips"
     tenant: Tenant = None
     inputs: tuple[str, ...] = ("visual_plan.json", "captions/report.json", "story.json")
+    optional_inputs: tuple[str, ...] = ("parts.json",)
     outputs: tuple[str, ...] = ("clips/shots.json",)
 
     def run(self, ctx: JobContext) -> None:
@@ -816,6 +848,8 @@ class ClipsStage:
 
             run_clips_master(ctx)
             return
+        from ns_studio.media.footage_kept import KeptFootage
+
         parts = ctx.read_json("parts.json")
         plan = ctx.read_json("visual_plan.json")
         treatment = visual_treatment(ctx.combo.visual_treatment)
@@ -837,13 +871,17 @@ class ClipsStage:
         cache.total = sum(len(slots) for _n, _b, slots, _t in planned)
         cache.report(force=True)  # "0 of N clips": the owner sees the size of the job before the first file
         out: dict[str, Any] = {}
+        kept = KeptFootage(ctx, cache)
         try:
             for n, beats, slots, total_s in planned:
-                shots = assign_clips(
+                seed, used = clip_seed(ctx, f"s{n}"), set[tuple[str, str]]()
+                choose = partial(
+                    assign_clips,
                     beats=beats, slots=slots, searcher=searcher, cache=cache, blocked=blocked,
-                    seed=clip_seed(ctx, f"s{n}"), wanted=footage_orientation(fmt),
+                    seed=seed, wanted=footage_orientation(fmt), used=used,
                     extra_keywords=ctx.channel.seed_keywords, probe=probe, label=f"s{n}",
                 )
+                shots = kept.part(f"s{n}", [seed, treatment.name, beats, slots], blocked, used, choose)
                 out[f"s{n}"] = {
                     "total_s": total_s,
                     "treatment": treatment.name,
