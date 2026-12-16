@@ -42,7 +42,7 @@ from ns_common.models import InstallState, Runtime
 from ns_common.paths import Paths, repo_root
 from ns_common.runtime_read import read_runtime
 from ns_common.uv import find_uv
-from ns_supervisor import launch_reach, procs, schedule, schedule_cfg
+from ns_supervisor import launch_reach, modelswap, procs, schedule, schedule_cfg
 from ns_supervisor.childenv import child_env, window_flags
 from ns_supervisor.client import SupervisorClient
 from ns_supervisor.gpu import simulated_mark, smi_source
@@ -438,6 +438,8 @@ def stock_key_rows(
 
 #: The row that says when the model files were last read by hash (card model-file-damaged, M2).
 HASH_ROW = "model files last checked by hash"
+#: The row of an install that still uses the story model of the version before (T09).
+SWAP_ROW = "story model of this version"
 
 
 def model_rows(paths: Paths, app: Path) -> list[tuple[str, bool, str]]:
@@ -479,6 +481,9 @@ def model_rows(paths: Paths, app: Path) -> list[tuple[str, bool, str]]:
             size += row.size or 0
         ok = f"{present} file{'s' if present != 1 else ''} present, {human_bytes(size)}, sizes as downloaded"
         rows.append((label, not bad, " ".join(bad) or "; ".join([ok, *notes])))
+    owed = modelswap.owed_sentence(paths, app)
+    if owed:
+        rows.append((SWAP_ROW, True, f"{WARN}{owed}"))
     rows.append(hash_row(paths, items))
     return rows
 

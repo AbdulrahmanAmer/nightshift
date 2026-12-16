@@ -3,7 +3,8 @@
 What an install of 0.1.15-rc7 or older stored: `n_gpu_layers` 99 (setup's and `ns tune`'s "every layer"),
 `ctx` 32768 or 16384, `kv_type` f16 or q8_0, `n_cpu_moe` 0, 8 or 12 (setup's tier values, or tune's). Under
 the rule those are: layers placed by llama.cpp (`services.AUTO_LAYERS`), a 16384-token context (every use
-fits: `tune.min_ctx_for`), q8_0 KV, no fixed expert count. The MTP draft and the threads stay as tuned.
+fits: `tune.min_ctx_for`), q8_0 KV (or what the manifest says of the model in use: `ModelProfile.fit_ctx`,
+`fit_kv`), no fixed expert count. The MTP draft and the threads stay as tuned.
 
 How a layer count set on purpose is told from one Nightshift wrote: 99 is what setup and tune write for "every
 layer" and stays 99 (now meaning "llama.cpp places them"). A smaller count is Nightshift's only when it is the
@@ -36,8 +37,6 @@ from ns_supervisor import services
 
 #: The version that brought the move: the marker's name, fixed (a later version never moves again).
 MIGRATION = "0.1.15-fit"
-FIT_CTX = 16384
-FIT_KV = "q8_0"
 
 
 def marker(paths: Paths) -> Path:
@@ -66,12 +65,13 @@ def moved(paths: Paths, rt: Runtime) -> tuple[Runtime, list[str]]:
     if fl.n_gpu_layers != services.AUTO_LAYERS and fl.n_gpu_layers == _tune_winner_layers(paths):
         said.append(f"n_gpu_layers {fl.n_gpu_layers} (ns tune's) -> automatic")
         fl.n_gpu_layers = services.AUTO_LAYERS
-    if fl.ctx != FIT_CTX:
-        said.append(f"ctx {fl.ctx} -> {FIT_CTX}")
-        fl.ctx = FIT_CTX
-    if fl.kv_type != FIT_KV:
-        said.append(f"kv_type {fl.kv_type} -> {FIT_KV}")
-        fl.kv_type = FIT_KV
+    facts = new.llama.profile   # 16384 and q8_0 unless the manifest says otherwise of this model (06-07)
+    if facts.fit_ctx is not None and fl.ctx != facts.fit_ctx:
+        said.append(f"ctx {fl.ctx} -> {facts.fit_ctx}")
+        fl.ctx = facts.fit_ctx
+    if facts.fit_kv is not None and fl.kv_type != facts.fit_kv:
+        said.append(f"kv_type {fl.kv_type} -> {facts.fit_kv}")
+        fl.kv_type = facts.fit_kv
     if fl.n_cpu_moe != 0:
         said.append(f"n_cpu_moe {fl.n_cpu_moe} -> 0 (llama.cpp moves experts itself)")
         fl.n_cpu_moe = 0

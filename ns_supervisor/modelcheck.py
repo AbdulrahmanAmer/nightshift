@@ -118,10 +118,13 @@ def night_files(paths: Paths, items: list[DownloadItem]) -> list[DownloadItem]:
     ``runtime.json`` cannot be read or names no planned file, every file of ``models\\llm`` (and of
     ``models\\embed``) counts."""
     from ns_common.config import load_runtime
+    from ns_supervisor.services import projector
 
     try:
         rt = load_runtime(paths)
-        cmd = [x for p in (rt.llama.model_path, rt.llama.story_model_path) if p for x in ("-m", str(p))]
+        llama = rt.llama
+        loads = (llama.model_path, llama.story_model_path, projector(rt))
+        cmd = [x for p in loads if p for x in ("-m", str(p))]
         language = files_for("llama", cmd, items)
         embed = files_for("embed", ["-m", str(rt.embed.model_path)] if rt.embed.model_path else [], items)
     except Exception:  # noqa: BLE001 - no usable runtime.json: the folder decides
@@ -135,13 +138,15 @@ def night_files(paths: Paths, items: list[DownloadItem]) -> list[DownloadItem]:
 
 
 def files_for(service: str, cmd: list[str], items: list[DownloadItem]) -> list[DownloadItem]:
-    """The planned model files a service loads: the ``-m`` file of llama-server (llama, embed), the voice
+    """The planned model files a service loads: the ``-m`` file of llama-server (llama, embed; with the
+    ``--mmproj`` file of a story model that reads pictures), the voice
     models a start and a synthesis of the qwentts engine use (tts: not the design talker, ``design_only``;
     none for the fake engine or the PyTorch fallback, ``reference_voice``), whisper's files (whisper). A file
     outside the plan is not checked."""
     if service in ("llama", "embed"):
         # runtime.json may spell the path with forward slashes or another case: compare normalised paths
-        wanted = {os.path.normcase(str(Path(cmd[i + 1]))) for i, a in enumerate(cmd[:-1]) if a == "-m"}
+        wanted = {os.path.normcase(str(Path(cmd[i + 1]))) for i, a in enumerate(cmd[:-1])
+                  if a in ("-m", "--mmproj")}
         return [i for i in items if os.path.normcase(str(Path(i.dest))) in wanted]
     if service == "tts":
         if "--engine" in cmd and cmd[cmd.index("--engine") + 1:][:1] == ["fake"]:
@@ -268,6 +273,7 @@ def precheck(
     from installer.stage2.downloader import hashed_at, marker_digest
     from installer.stage2.web import modelmarks
     from ns_common.config import load_install_state
+    from ns_supervisor import modelswap
 
     step = load_install_state(paths).steps.get("s03_download_models")
     if step is None or step.status != "done":
@@ -285,6 +291,9 @@ def precheck(
     out: list[str] = []
     aside: list[str] = [] if others is None else others
     kept: list[str] = [] if intact is None else intact
+    owed = modelswap.owed_sentence(paths, app)
+    if owed:    # an update brought another story model that is not here yet: the night uses the former
+        kept.append(owed)
     for item in items:
         row = vd.check_item(item, quick=True)
         found = damaged.get(modelmarks.key_of(paths.home, Path(item.dest)))

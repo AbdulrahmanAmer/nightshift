@@ -583,7 +583,7 @@ def test_the_windows_plan_of_model_files_is_the_models_steps_plan(tmp_path: Path
     from installer.stage2.web import modelmarks, plan
     from ns_common.models import LlmCustom
 
-    assert modelmarks.WHISPER_REQUIRED == dl.WHISPER_REQUIRED and modelmarks.TIER_KEYS == plan.TIER_KEYS
+    assert modelmarks.WHISPER_REQUIRED == dl.WHISPER_REQUIRED and modelmarks.story_model is plan.story_model
     raw = json.loads((repo_root() / "manifest.json").read_text(encoding="utf-8"))
     man = load_manifest(repo_root() / "manifest.json")
     paths = Paths(tmp_path / "home")

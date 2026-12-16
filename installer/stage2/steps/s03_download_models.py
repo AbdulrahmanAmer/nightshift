@@ -26,7 +26,12 @@ from installer.stage2.downloader import (
 )
 from installer.stage2.errors import make_error
 from installer.stage2.fallback import fallback_items
-from installer.stage2.runtime_cfg import existing_runtime, update_runtime
+from installer.stage2.runtime_cfg import (
+    PENDING_FLAG,
+    existing_runtime,
+    former_model,
+    update_runtime,
+)
 from installer.stage2.verify_downloads import story_item
 
 
@@ -67,6 +72,8 @@ class S03DownloadModels(Step):
         if not ctx.dev_mode:
             for gone in remove_stubs(ctx.paths.home / "models"):      # left by an earlier `--dev` install
                 ctx.log.info("dev_stub_removed", file=str(gone))
+        if former_model(ctx) is not None:   # another model for this tier: s06 switches once it is here
+            ctx.set_flag(PENDING_FLAG, {**dict(ctx.flag(PENDING_FLAG) or {}), "llama": True})
         items = self._items(ctx)
         damaged = repair.check_models(ctx, items)     # a Repair: every model by hash, a damaged one set aside
         todo = self._outstanding(ctx, items)

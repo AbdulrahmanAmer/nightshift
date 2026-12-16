@@ -36,6 +36,7 @@ no route past s01 can make an answer be ignored.
 
 from __future__ import annotations
 
+import contextlib
 import os
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -43,13 +44,15 @@ from pathlib import Path
 
 from installer.stage2.context import StepContext
 from installer.stage2.devmode import OTHER_FLAG
-from ns_common import first_start, runtime_read
+from installer.stage2.web import modelmarks
+from ns_common import first_start, runtime_read, story_model
 from ns_common.atomic import read_bytes_retry
 from ns_common.config import load_runtime, save_runtime
 from ns_common.errors import NsError
-from ns_common.models import HfFile, Runtime, WhisperCfg
+from ns_common.models import LlmFile, Runtime, WhisperCfg
 from ns_common.paths import Paths
 from ns_common.runtime_read import Found
+from ns_supervisor import modelswap
 
 #: Where a runtime.json that cannot be read is kept: ``runtime.json.bad``, then ``.bad.1``, ``.bad.2`` ...
 BAD_NAME = ".bad"
@@ -62,18 +65,26 @@ _rename = os.rename     # a seam for the tests: on Windows it refuses to replace
 PENDING_FLAG = "runtime_pending"
 
 
-def llm_file(ctx: StepContext) -> HfFile:
+def llm_file(ctx: StepContext) -> LlmFile:
     """The manifest LLM entry for the chosen profile and tier, or the owner's custom GGUF (no pinned hash)."""
     custom = ctx.llm_custom
     if custom is not None:
-        return HfFile(repo=custom.repo, file=custom.file, sha256=None, bytes=custom.size)
-    pm = ctx.manifest.profiles[ctx.profile]
-    if ctx.profile == "gpu":
-        if ctx.tier == "balanced" and pm.llm_balanced is not None:
-            return pm.llm_balanced
-        if ctx.tier == "best" and pm.llm_best is not None:
-            return pm.llm_best
-    return pm.llm
+        return LlmFile(repo=custom.repo, file=custom.file, sha256=None, bytes=custom.size)
+    return story_model.entry(ctx.manifest.profiles[ctx.profile], ctx.profile, ctx.tier)
+
+
+def use_model(rt: Runtime, entry: LlmFile, models_llm: Path, *, known: bool = True) -> None:
+    """Point ``rt`` at a manifest story model: its file, its projector, its starting flags (the plain ones of
+    this kind of install when the entry names none) and the copy of its facts that tells the engine what it
+    runs (``LlamaCfg.model``). The one place that writes them, for setup and for the updater. ``known`` False:
+    the owner's own GGUF, of which nothing is recorded."""
+    name = story_model.file_name(entry)
+    projector = story_model.projector_name(entry)
+    rt.llama.model_path = str(models_llm / name)
+    rt.llama.projector_path = str(models_llm / projector) if projector else None
+    flags = entry.model.flags or Runtime.default(rt.profile).llama.flags
+    rt.llama.flags = flags.model_copy(deep=True)
+    rt.llama.model = entry.model.model_copy(update={"file": name}, deep=True) if known else None
 
 
 def build_runtime(ctx: StepContext) -> Runtime:
@@ -81,20 +92,12 @@ def build_runtime(ctx: StepContext) -> Runtime:
     profile = "cpu-dev" if ctx.profile == "cpu-dev" else "gpu"
     rt = Runtime.default(profile)
     pm = ctx.manifest.profiles[profile]
-    rt.llama.model_path = str(ctx.paths.models_llm / Path(llm_file(ctx).file).name)
+    use_model(rt, llm_file(ctx), ctx.paths.models_llm, known=ctx.llm_custom is None)
     rt.embed.model_path = str(ctx.paths.models_embed / Path(pm.embed.file).name)
     rt.tts.model_dir = str(ctx.paths.models_tts)
     wdir = str(ctx.paths.models_whisper / pm.whisper_model)
     if profile == "gpu":
         rt.whisper = WhisperCfg(model=wdir, device="cuda", compute_type="int8")
-        tier = "small" if ctx.llm_custom is not None else ctx.tier      # a custom GGUF: plain dense flags
-        if tier in ("balanced", "best"):
-            rt.llama.flags.kv_type = "q8_0"
-            rt.llama.flags.n_cpu_moe = 8 if tier == "balanced" else 12
-            rt.llama.flags.spec_type = "draft-mtp"
-            rt.llama.flags.spec_draft_n_max = 3
-        if tier == "best":
-            rt.llama.flags.ctx = 32768
     else:
         rt.whisper = WhisperCfg(model=wdir, device="cpu", compute_type="int8")
     # The voice engine. qwentts.cpp whenever s02 found its binary, on both profiles: Runtime.default of
@@ -147,6 +150,16 @@ def install_kind(ctx: StepContext) -> tuple[str, bool]:
     return ("cpu-dev" if ctx.profile == "cpu-dev" else "gpu"), ctx.dev_mode
 
 
+def former_model(ctx: StepContext) -> Path | None:
+    """The model runtime.json still uses although this version's manifest names another one for the tier
+    (10a-02: ``INSTALL.cmd`` from a newer version over an existing install), else None."""
+    if ctx.dev_mode:
+        return None
+    custom = {"file": ctx.llm_custom.file} if ctx.llm_custom is not None else None
+    return modelmarks.former_model(
+        ctx.paths.home, ctx.manifest, profile=ctx.profile, tier=ctx.tier, custom=custom)
+
+
 def runtime_settled(ctx: StepContext) -> bool:
     """For the tuning step's ``check``: True when runtime.json needs nothing more from setup. It loads as it
     is, it was made for this kind of install (real or dev, GPU or not), and nothing that the answers changed
@@ -156,6 +169,7 @@ def runtime_settled(ctx: StepContext) -> bool:
         found.state == "ok" and found.runtime is not None
         and _kind(found.runtime) == install_kind(ctx)
         and not ctx.flag(PENDING_FLAG)
+        and former_model(ctx) is None
     )
 
 
@@ -359,7 +373,8 @@ def _follow(ctx: StepContext, rt: Runtime) -> _Follow:
     flag = ctx.flag(PENDING_FLAG)
     owed: dict[str, bool] = dict(flag) if isinstance(flag, dict) else {}
     whole = bool(owed.get("whole")) or _kind(rt) != install_kind(ctx)
-    llama, engine = bool(owed.get("llama")), bool(owed.get("engine"))
+    llama = bool(owed.get("llama")) or former_model(ctx) is not None
+    engine = bool(owed.get("engine"))
     if not (whole or llama or engine):
         return _Follow(rt)
     fresh = build_runtime(ctx)
@@ -385,6 +400,7 @@ def _follow(ctx: StepContext, rt: Runtime) -> _Follow:
     if llama:
         # always the flags too: s03 already pointed model_path at a custom file, with the old tier's flags
         out.llama.model_path, out.llama.flags = fresh.llama.model_path, fresh.llama.flags
+        out.llama.model, out.llama.projector_path = fresh.llama.model, fresh.llama.projector_path
         had = f" (it had {was})" if was != wanted.name else ""
         lines.append(
             f"Language model: config\\runtime.json now uses {wanted.name}{had} with that model's "
@@ -467,6 +483,10 @@ def ensure_baseline(ctx: StepContext, *, follow_answers: bool = False) -> Runtim
         ctx.note_step(sentence)
     for line in follow.lines:
         ctx.ui.say(line)
+    was, now = Path(kept_rt.llama.model_path).name, Path(follow.runtime.llama.model_path).name
+    if follow.applied and was and was != now:   # the times measured so far were the former model's
+        with contextlib.suppress(OSError):
+            modelswap.write_record(ctx.paths, modelswap.Swap(modelswap.MOVED), was, now)
     new_settings = found.state == "newer" or follow.applied     # a plain re-encoding changes none
     write_runtime(ctx, follow.runtime, clears=FRESH_CLEARS if new_settings else ())
     if follow.settled:

@@ -20,7 +20,7 @@ named (closing them is no advice). Programs are named by process name only, neve
 What a model needs: the largest of the last `KEEP` measured loads of the same service, variant, model file,
 context and flags (`run/vram-need.json`: total used after `ready` minus total used just before the spawn,
 which works under WDDM too), or the lower bound a failed load left (`min_mb`), else the estimate
-`model file MiB + ctx / 1024 x KV_MB_PER_1K_CTX + LOAD_OVERHEAD_MB`, which ignores what `-ngl` and
+`model file MiB + ctx / 1024 x kv_mb_per_1k_ctx + LOAD_OVERHEAD_MB`, which ignores what `-ngl` and
 `--n-cpu-moe` keep off the card and so NEVER refuses a load: a never-measured model is tried, and measured.
 
 The rule since card vram-spill (plan 2026-11-12, `judge`, `choose`, `spilled`): others are everything in use
@@ -73,9 +73,6 @@ RAM_SPARE_MB = 2048
 #: What llama-server's private bytes grow by after `ready` (GPU PC evidence 15: 15.8 GB at ready, 18.35 GB
 #: after twelve requests: the prompt cache and its checkpoints), added to the measured commit at ready.
 COMMIT_GROWTH_MB = 2560
-#: The MTP draft's card memory, measured on the story model (16k q8_0: +14136 with, +12956 without). Used only
-#: to estimate the MTP-off step from a MEASURED tuned need before the MTP-off step itself was measured.
-MTP_DRAFT_MB = 1180
 #: The ladder's step names (`choose`), as `/status` and the log say them.
 STEP_WORDS = {
     "tuned": "as tuned, the whole model on the graphics card",
@@ -90,10 +87,6 @@ VRAM_WAIT_S = 1800
 #: A proof's shorter wait (`devmode.test_install` installs only), in whole seconds, both ends taken.
 WAIT_ENV = "NS_TEST_VRAM_WAIT_S"
 WAIT_MIN_S, WAIT_MAX_S = 60, 1800
-#: The KV cache per 1024 tokens of context before a measurement exists. llama.cpp's own number depends on
-#: the model's layers and heads, which the engine does not read from the GGUF; 64 MB is the card's default
-#: (16 GB at 256K, 1 GB at the story model's 16K). The GPU kit's first night replaces it by a measurement.
-KV_MB_PER_1K_CTX = 64
 #: Compute buffers and the CUDA context of a load, beyond the weights and the KV cache.
 LOAD_OVERHEAD_MB = 700
 #: What an idle card of this PC keeps in use (Windows' desktop, the driver) before Nightshift has read its own
@@ -252,11 +245,15 @@ def _mib(path: Path) -> int:
 
 
 def estimate_mb(d: ServiceDef, model_dir: str | None = None) -> int:
-    """The need before any measurement: model file MiB + ctx / 1024 x `KV_MB_PER_1K_CTX` + 700 (the voice
-    service: its model folder + 700)."""
+    """The need before any measurement: model file MiB (and its projector's) + ctx / 1024 x the model's
+    `kv_mb_per_1k_ctx` (`ModelProfile`: llama.cpp's own number depends on layers and heads, which the engine
+    does not read from the GGUF; 64 unless the manifest says) + 700 (the voice service: its model folder +
+    700)."""
     key = need_key(d)
     weights = _mib(Path(key["model"])) if key["model"] else (_mib(Path(model_dir)) if model_dir else 0)
-    kv = math.ceil((key["ctx"] or 0) * KV_MB_PER_1K_CTX / 1024)
+    sees = _arg(d.cmd, "--mmproj")
+    weights += _mib(Path(sees)) if sees else 0
+    kv = math.ceil((key["ctx"] or 0) * d.kv_mb_per_1k_ctx / 1024)
     return weights + kv + LOAD_OVERHEAD_MB
 
 
@@ -708,7 +705,8 @@ def choose(
 
     (a) as tuned, when its need is not measured yet (tried, measured; fit keeps it safe) or it fits the card
         with the fit target free;
-    (b) the MTP draft off, when that fits (its own measured need, else the tuned need less `MTP_DRAFT_MB`);
+    (b) the MTP draft off, when that fits (its own measured need, else the tuned need less the
+        model's `mtp_draft_mb`);
     (c) as tuned with llama.cpp keeping experts in RAM, unless card + RAM cannot hold it (rule 3); then (c)
         with the MTP draft off when that is held; else the refusal (the tuned setting's verdict)."""
 
@@ -727,7 +725,7 @@ def choose(
     second = options[1]
     nb = need(paths, second, model_dir, v.mark)
     if not nb.measured and mtp_on(first) and not mtp_on(second):
-        nb = dataclasses.replace(nb, mb=max(1, va.need.mb - MTP_DRAFT_MB), measured=False,
+        nb = dataclasses.replace(nb, mb=max(1, va.need.mb - first.mtp_draft_mb), measured=False,
                                  floor_mb=nb.floor_mb or va.need.floor_mb,
                                  commit_mb=nb.commit_mb or va.need.commit_mb)  # fmt: skip
     vb = verdict(second, nb, f"{v.what} (with the MTP draft off)")
