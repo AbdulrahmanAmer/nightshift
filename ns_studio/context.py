@@ -60,10 +60,9 @@ def build_services(
     key exists: the nightly planner, `studio run` and the dashboard refuse a story job without one up front.
     `runtime.fake_footage` (the engine test) counts as fake footage: the fake source, and a key is not needed.
 
-    `acquirer` defaults to the supervisor-backed `StudioAcquirer` when no model service is faked (it connects
-    on first use, so building the bundle never contacts anything) and to `DevAcquirer` when any of llm, tts,
-    whisper or embed is faked: the in-process fakes need no process, and the dev acquirer only hands out the
-    configured ports.
+    `acquirer` defaults to the supervisor-backed `StudioAcquirer` while any of llm, tts, whisper and embed is
+    real (it connects on first use, so building the bundle never contacts anything, and it never asks the
+    engine for a faked one), and to `DevAcquirer` when all four are faked: those need no process.
     """
     from ns_studio.media.clip_sources import FakeClipSource, PexelsSource, PixabaySource
     from ns_studio.media.transcribe import FakeTranscriber, WhisperTranscriber
@@ -99,7 +98,11 @@ def build_services(
         footage_key=footage_key,
         acquirer=acquirer
         if acquirer is not None
-        else (StudioAcquirer(runtime, paths) if wants_supervisor(set(fake)) else DevAcquirer(runtime)),
+        else (
+            StudioAcquirer(runtime, paths, fake=set(fake))
+            if wants_supervisor(set(fake))
+            else DevAcquirer(runtime)
+        ),
     )
 
 
