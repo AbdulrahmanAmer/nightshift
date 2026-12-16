@@ -5,7 +5,7 @@ are kept between runs and maintained by the verification loop (docs/VERIFICATION
 starts as `U`; `tests/test_verification_inventory.py` fails when the code has an item this
 file does not list.
 
-Items: 276 (V-dev 151, V-ci 52, V-gpu 0, U 73).
+Items: 277 (V-dev 151, V-ci 52, V-gpu 0, U 74).
 
 | kind | id | status | evidence |
 |---|---|---|---|
