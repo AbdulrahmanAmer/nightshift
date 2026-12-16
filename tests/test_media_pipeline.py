@@ -62,7 +62,9 @@ def test_media_stages_produce_a_valid_outbox_short(tmp_home: Path, monkeypatch: 
     meta = json.loads(Path(man["json"]).read_text(encoding="utf-8"))
     schema = json.loads((contracts_dir() / "schemas" / "metadata.schema.json").read_text(encoding="utf-8"))
     jsonschema.validate(meta, schema)
-    assert len(meta["clips"]) >= 6 and meta["kind"] == "short" and meta["k"] == 1
+    # the sheet credits each clip once; a clip fills several shots now (T12), so there are fewer than shots
+    assert 3 <= len(meta["clips"]) < len(ctx.read_json("clips/shots.json")["s1"]["shots"])
+    assert meta["kind"] == "short" and meta["k"] == 1
     assert ctx.db.one("select count(*) c from outputs")["c"] == 1
     assert ctx.db.one("select count(*) c from clip_usage")["c"] == len(meta["clips"])
 
