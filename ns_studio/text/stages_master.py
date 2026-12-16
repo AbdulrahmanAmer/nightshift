@@ -40,6 +40,7 @@ from ns_studio.text.stages_shorts import (
     CLOSING_MAX_WORDS,
     HOOK_MAX_WORDS,
     MAX_LENGTH_REPAIRS,
+    Scored,
     closing_is_clean,
     critic_numbers,
     in_window,
@@ -48,6 +49,7 @@ from ns_studio.text.stages_shorts import (
     now_iso,
     repair_beats,
     repair_length,
+    story_brief,
     window_vars,
 )
 from ns_studio.text.story_profile import profile_of
@@ -260,6 +262,7 @@ class ChaptersCriticStage:
             budget = chapter_budget(budgets.get(ch["n"], plan.target_words // total), wpm, profile)
             revisions = repairs = attempt = 0
             critique: dict[str, Any] = {}
+            best: Scored | None = None
             avg = low = 0.0
             # Bounded: every pass breaks, raises, or spends a revision (at most 2) or a repair (at most 2).
             while True:
@@ -288,11 +291,18 @@ class ChaptersCriticStage:
                         beats=beats_of.get(ch["n"], []), log_fields={"chapter": ch["n"]},
                     )  # fmt: skip
                     continue
+                this = Scored(text, critique, avg, low)
+                if this.better_than(best):
+                    best = this
+                assert best is not None
                 if revisions >= 2:
-                    detail = f"chapter {ch['n']}: critic avg {avg:.1f}, low {low:.0f}, {revisions} revisions"
-                    raise NsError("NS-E304", detail)
+                    scores = f"critic avg {best.avg:.1f}, low {best.low:.0f}"
+                    raise NsError("NS-E304", f"chapter {ch['n']}: {scores}, {revisions} revisions")
+                # a rewrite that scored worse is dropped: the next one starts from the best version again
                 text = call_text(
-                    ctx, "revise", story=text, fixes=critique["fixes"], **window_vars(text, budget)
+                    ctx, "revise", story=best.text, fixes=best.critique["fixes"],
+                    brief={**story_brief(ctx), "beats": beats_of.get(ch["n"], []), "ending": ""},
+                    **window_vars(best.text, budget),
                 ).strip()
                 revisions += 1
             raise_if(
