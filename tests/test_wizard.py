@@ -35,8 +35,9 @@ class Probe(Step):
 
     def __init__(self, step_id: str, *, fail_times: int = 0, error: Exception | None = None,
                  satisfied: bool = False, optional: bool = False, kill: bool = False,
-                 skip: str | None = None) -> None:
+                 skip: str | None = None, warning_codes: tuple[str, ...] = ()) -> None:
         self.id = step_id
+        self.warning_codes = warning_codes
         self.title = f"Title {step_id}"
         self.optional = optional
         self.fail_times = fail_times
@@ -62,6 +63,17 @@ class Probe(Step):
 
     def verify(self, ctx) -> None:
         self.verifies += 1
+
+
+class StatusUi(FakeUi):
+    """FakeUi that keeps the step rows the window would show."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.rows: list[tuple[str, str]] = []
+
+    def step_status(self, step_id: str, status: str, title: str, detail: str | None = None) -> None:
+        self.rows.append((step_id, status))
 
 
 def status(ctx) -> dict[str, str]:
@@ -154,12 +166,38 @@ def test_keyboard_interrupt_exits_130(tmp_path: Path):
     assert "INSTALL.cmd" in ctx.ui.text
 
 
-def test_warning_codes_never_abort(tmp_path: Path):
-    ctx = make_test_context(tmp_path)
-    step = Probe("a", fail_times=1, error=make_error("NS-W106", "D: is a hard disk"))
+def test_a_listed_warning_is_shown_as_a_warning_and_the_step_stays_repeatable(tmp_path: Path):
+    """10a-05: the step ends with a warning: setup goes on, but the step is not "done" and runs again."""
+    ui = StatusUi()
+    ctx = make_test_context(tmp_path, ui=ui)
+    error = make_error("NS-W106", "D: is a hard disk")
+    step = Probe("a", fail_times=1, error=error, warning_codes=("NS-W106",))
     assert Wizard(ctx, [step, Probe("b")]).run() == 0
     assert ("NS-W106", "D: is a hard disk") in ctx.warnings
-    assert status(ctx) == {"a": "done", "b": "done"}
+    assert status(ctx) == {"a": "pending", "b": "done"}
+    assert ("a", "warning") in ui.rows and ("a", "done") not in ui.rows
+    again = Probe("a")
+    assert Wizard(ctx, [again]).run() == 0
+    assert again.runs == 1 and status(ctx)["a"] == "done"
+
+
+def test_a_warning_the_step_does_not_list_is_a_failure_with_retry(tmp_path: Path):
+    """10a-05: s04 raises NS-W210 when the repair record is left; the step is not done, Retry is offered."""
+    ui = FakeUi({"What now": ["r"]})
+    ctx = make_test_context(tmp_path, ui=ui, unattended=False)
+    step = Probe("a", fail_times=1, error=make_error("NS-W210", "the record is left"))
+    assert Wizard(ctx, [step]).run() == 0
+    assert step.runs == 2 and status(ctx) == {"a": "done"}
+    ctx2 = make_test_context(tmp_path / "second", ui=FakeUi({"What now": ["q"]}), unattended=False)
+    blocked = Probe("b", fail_times=9, error=make_error("NS-W210", "the record is left"))
+    assert Wizard(ctx2, [blocked, Probe("c")]).run() == EXIT_QUIT
+    assert status(ctx2) == {"b": "failed"} and ("NS-W210", "the record is left") not in ctx2.warnings
+
+
+def test_only_the_samples_step_may_end_with_a_warning():
+    from installer.stage2.steps.v01_samples import V01Samples
+    assert [s.id for s in default_steps() if s.warning_codes] == []     # s04's NS-W210 is a failure (Retry)
+    assert V01Samples().warning_codes == ("NS-W403",)
 
 
 def test_stage_start_and_end_are_logged(tmp_path: Path):

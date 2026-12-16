@@ -212,3 +212,11 @@ def _network_is_up(monkeypatch: pytest.MonkeyPatch) -> None:
     from installer.stage2 import downloader
 
     monkeypatch.setattr(downloader, "network_is_up", lambda url, timeout=5.0: True)
+
+
+@pytest.fixture(autouse=True)
+def _no_wait_before_a_stage_is_tried_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`ns_studio.retry` waits minutes before it tries a stage again; tests do not (the tries stay)."""
+    from ns_studio import retry
+
+    monkeypatch.setattr(retry, "_sleep", lambda _s: None)

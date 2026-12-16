@@ -194,9 +194,11 @@ class Wizard:
                 ctx.log.error(
                     "stage_error", failure.message, step=step.id, code=failure.code, detail=failure.detail
                 )
-                if isinstance(exc, NsError) and exc.code.startswith("NS-W"):
+                if isinstance(exc, NsError) and exc.code in step.warning_codes:
+                    # a warning the step names as one it may end with (10a-05): said as a warning, setup
+                    # goes on, and the step is not "done": the next run does it again
                     ctx.warn(exc.code, exc.detail)
-                    ctx.state.mark(step.id, "done")
+                    ctx.state.mark(step.id, "pending", error=f"{exc.code}: {exc.detail}")
                     ui.step_status(step.id, "warning", step.title, exc.code)
                     self._current = None
                     return None
@@ -390,7 +392,8 @@ def build_context(args: argparse.Namespace, ui: Ui | None = None) -> StepContext
         runner = FakeRunner(paths.home / "_simulated_desktop")
         store = MemoryStore()
     else:
-        runner = SubprocessRunner(bridge=bridge)
+        # Stop ends the tool that runs (`ns tune`, `ns verify`) and its children, not only the wizard (10a-13)
+        runner = SubprocessRunner(bridge=bridge, stop=ui.stop if isinstance(ui, BridgeUi) else None)
         say = ui  # the window (or console) the setup is shown in
 
         def warn(line: str) -> None:

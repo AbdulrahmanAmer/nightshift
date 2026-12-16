@@ -17,6 +17,7 @@ from ns_common.errors import describe
 from ns_common.models import PolicyAdvice, PolicyCheck
 from ns_studio.context import JobContext
 from ns_studio.media import youtube_rules
+from ns_studio.media.dropped import dropped_items
 from ns_studio.policy import phash
 from ns_studio.policy.base import Check, fail, ok
 from ns_studio.policy.judge import JudgeFn, default_judge, record_notes, verdict_failed
@@ -56,7 +57,7 @@ _FACTUAL_CLAIMS = ("this really happened", "this actually happened", "this is re
 
 
 def find_renders(ctx: JobContext) -> list[tuple[str, Path]]:
-    """Rendered videos of the job as `(item, path)`: the master and every Short."""
+    """Rendered videos of the job as `(item, path)`: the master and every Short that was not left out."""
     out: list[tuple[str, Path]] = []
     master = ctx.file("long/master.mp4")
     if master.exists():
@@ -70,7 +71,8 @@ def find_renders(ctx: JobContext) -> list[tuple[str, Path]]:
     if not out:
         for p in sorted(ctx.job_dir.glob("*.mp4")):
             out.append(("s1", p))
-    return out
+    gone = dropped_items(ctx)
+    return [(item, path) for item, path in out if item not in gone]
 
 
 def _is_fake_footage(ctx: JobContext) -> bool:
@@ -212,8 +214,11 @@ def picked_clip_uses(ctx: JobContext) -> list[ClipUse] | None:
     if not found:
         return None
     uses: list[ClipUse] = []
+    gone = dropped_items(ctx)
     for name in found:
         for item, entry in ctx.read_json(name).items():
+            if item in gone:
+                continue
             for shot in entry.get("shots", []):
                 uses.append((str(shot["source"]), str(shot["clip_id"]), str(item), bool(shot.get("relaxed"))))
     return uses
@@ -228,10 +233,13 @@ def repeated_clips(ctx: JobContext) -> set[tuple[str, str, str]]:
     parts of the file. One long clip may fill several shots, each with a part of its own (T12). A shot that
     does not say which part it takes counts as taking the whole clip."""
     parts: dict[tuple[str, str, str], list[tuple[float, float]]] = {}
+    gone = dropped_items(ctx)  # a Short that was left out is not published
     for name in SHOT_FILES:
         if not ctx.file(name).exists():
             continue
         for item, entry in ctx.read_json(name).items():
+            if item in gone:
+                continue
             for shot in entry.get("shots", []):
                 try:
                     ss = float(shot["ss"])
@@ -535,7 +543,8 @@ class ShortHookPresent(Check):
 
     def run(self, ctx: JobContext) -> PolicyCheck:
         """Fail when a planned hook is missing from the opening words of its Short."""
-        moments = [m for m in short_moments(ctx) if str(m["hook"]).strip()]
+        gone = dropped_items(ctx)
+        moments = [m for m in short_moments(ctx) if str(m["hook"]).strip() and f"s{m['k']}" not in gone]
         if not moments:
             return ok("no derived Shorts with a hook")
         problems: list[str] = []

@@ -1,6 +1,8 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
 import { api } from "./api";
 import { store } from "./format";
+import { parseHash } from "./route";
+import { errorWords, loadReduce, type LoadEvent, type LoadState } from "./loadState";
 import type { Status } from "./types";
 
 export type Theme = "light" | "dark" | "soft";
@@ -21,15 +23,14 @@ interface AppCtx {
 const Ctx = createContext<AppCtx>(null as unknown as AppCtx);
 export const useApp = () => useContext(Ctx);
 
-const ROUTES: Record<string, string> = { "": "queue", queue: "queue", create: "create", library: "library", assistant: "assistant", channels: "channels", results: "results", settings: "settings", design: "design", "design/ref12": "design-ref12" };
-const parseHash = () => { const [n, q] = location.hash.replace(/^#\/?/, "").split("?"); return { name: ROUTES[n] ?? "queue", query: new URLSearchParams(q || "") }; };
+const parseCurrent = () => parseHash(location.hash);
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<Status | null>(null);
   const [demo, setDemo] = useState(false);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [confirmReq, setConfirmReq] = useState<ConfirmReq | null>(null);
-  const [route, setRoute] = useState(parseHash);
+  const [route, setRoute] = useState(parseCurrent);
   const [askOpen, setAskOpen] = useState(false);
   const [askContext, setAskContext] = useState<Record<string, unknown>>({});
   const [askPrompt, setAskPrompt] = useState<string | null>(null);
@@ -76,7 +77,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }).catch(() => { /* demo data or no settings yet */ });
   }, [setTheme]);
   useEffect(() => { document.documentElement.dataset.theme = theme; }, [theme]);
-  useEffect(() => { const on = () => setRoute(parseHash()); addEventListener("hashchange", on); return () => removeEventListener("hashchange", on); }, []);
+  useEffect(() => { const on = () => setRoute(parseCurrent()); addEventListener("hashchange", on); return () => removeEventListener("hashchange", on); }, []);
   useEffect(() => {
     let es: EventSource | null = null; let timer = 0; let stopped = false; let fails = 0;
     // Poll every 10 s (1.5 s for the demo); after a failure retry with backoff (2, 4, 8 ... up to 30 s) instead of giving up.
@@ -101,17 +102,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
 
-/** Fetch helper for pages: loads on mount and whenever deps change; reload() re-runs it. */
-export function useLoad<T>(fn: () => Promise<T>, deps: unknown[], fallback: T) {
-  const [data, setData] = useState<T>(fallback);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+/** Fetch helper for pages: loads on mount and whenever deps change; reload() re-runs it. A failed load keeps the last good data and sets `error`
+ *  (plain words, with the server's hint); pages show it with <LoadFailure/> and never as an empty list. `scope` names what the data is for
+ *  (a tab, a search): when it changes the old data is dropped, so a failed load never shows another tab's list. */
+export function useLoad<T>(fn: () => Promise<T>, deps: unknown[], fallback: T, scope = "") {
+  const [s, dispatch] = useReducer(loadReduce as (s: LoadState<T>, e: LoadEvent<T>) => LoadState<T>, { data: fallback, error: null, loading: true, scope });
   const [n, setN] = useState(0);
   useEffect(() => {
-    let live = true; setLoading(true);
-    fn().then((d) => { if (live) { setData(d); setError(null); } }).catch((e) => { if (live) setError(e.message); }).finally(() => { if (live) setLoading(false); });
+    let live = true; dispatch({ type: "start", scope, fallback });
+    fn().then((d) => { if (live) dispatch({ type: "ok", data: d }); }).catch((e) => { if (live) dispatch({ type: "fail", error: errorWords(e) }); });
     return () => { live = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [...deps, n]);
-  return { data, setData, loading, error, reload: () => setN((x) => x + 1) };
+  }, [...deps, n, scope]);
+  const setData = useCallback((data: T | ((d: T) => T)) => dispatch({ type: "set", data }), []);
+  return { data: s.data, setData, loading: s.loading, error: s.error, reload: () => setN((x) => x + 1) };
 }

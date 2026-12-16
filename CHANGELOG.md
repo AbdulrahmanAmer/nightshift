@@ -38,6 +38,25 @@ All notable changes to Nightshift are recorded here. The format follows
 - A script the owner wrote gets no invented twist, setting or "Part N".
 - A long video reaches its shortest allowed length whatever the length of its chapters.
 - The GPU kit's story step checks the story itself.
+- Setup marks a step done only when it was checked: a warning keeps the step open, any failing check stops the smoke
+  test, the nightly task is "unchecked" when Windows gave no answer, and the last page lists only files that arrived.
+- Stopping setup, or a time limit, ends `ns tune` and `ns verify` with everything they started.
+- Setup's sample video is called what it is, an encoder check; the demo never stands in for a real server; a key that
+  could not be checked does not block Install.
+- Uninstall deletes the same folders from the window and from the console, and always keeps the written stories.
+- A list the dashboard could not load says so, with Try again, instead of looking empty; the last good list stays.
+- Create keeps what was typed and chosen through a reload or a page change, until the job starts or it is cleared.
+- A cancelled job says it is stopping, and a job waiting for the graphics card says so and who holds it.
+- A failed job shows its code and what to do, and self-checks, results files and series parts have their own titles.
+- A dismissed job event stays dismissed in every browser, and the Library and Queue tabs follow the address.
+- Shortened lists say how many more there are, and the Library fetches 1 to 5 clips, portrait or landscape.
+- The results chart can draw a single day.
+- A short network or engine outage no longer ends a video: the step is tried again and goes on from what it saved.
+  Finished footage, chapters and Shorts are kept.
+- A job such an outage did stop is continued by the next night, on at most three nights, then it waits for Retry.
+- One Short that cannot be made or fails a check is left out; the full video and the other Shorts are kept.
+- `studio run` goes on with the other jobs after one fails, and still ends with an error.
+- A channel can no longer take the series compilation, which cannot be made yet and failed every night.
 - A story that is too long or too short is fixed one scene at a time in a saved working file, instead of being typed
   again as a whole; a short chapter gains an event, not filler.
 - A finished Short is kept when its length misses the one planned but is still sensible (half to twice of it).

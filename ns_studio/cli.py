@@ -26,7 +26,7 @@ from ns_studio.channels import cadence, crud
 from ns_studio.clipper import cli as clipper_cli
 from ns_studio.context import CALIBRATION_FILE, JobContext
 from ns_studio.daily import _paused_now as paused_now
-from ns_studio.daily import nothing_due_message, run_daily
+from ns_studio.daily import nothing_due_message, run_daily, stops_the_rest
 from ns_studio.diskroom import require_story_room
 from ns_studio.errors import PAUSED, UNEXPECTED, StudioError, describe_unexpected, hint_of
 from ns_studio.footage_keys import precheck
@@ -132,19 +132,20 @@ def guarded() -> Iterator[None]:
     """Turn `NsError` / `StudioError` into a one-line message and exit code 1."""
     try:
         yield
-    except (NsError, StudioError) as e:
-        hint = hint_of(e) if isinstance(e, NsError) else e.hint
-        echo(f"error {e}", err=True)
-        if hint:
-            echo(f"hint: {hint}", err=True)
-        raise typer.Exit(1) from e
-    except Exception as e:  # an uncoded bug or corrupt file: coded, logged, no traceback wall
+    except Exception as e:
         if type(e).__module__.split(".")[0] in ("click", "typer"):
             raise  # usage errors and Exit keep their own message and exit code
-        err = StudioError(UNEXPECTED, describe_unexpected(e))
-        echo(f"error {err}", err=True)
-        echo(f"hint: {err.hint}", err=True)
+        say_error(e)
         raise typer.Exit(1) from e
+
+
+def say_error(e: Exception) -> None:
+    """Print an error and its hint. An uncoded bug or corrupt file gets a code and no traceback wall."""
+    err = e if isinstance(e, NsError | StudioError) else StudioError(UNEXPECTED, describe_unexpected(e))
+    hint = hint_of(err) if isinstance(err, NsError) else err.hint
+    echo(f"error {err}", err=True)
+    if hint:
+        echo(f"hint: {hint}", err=True)
 
 
 def fake_set(value: str | None) -> frozenset[str]:
@@ -315,6 +316,18 @@ def _run_jobs(
     channels = jobs.resolve_channels(env, channel)
     if script is not None and len(channels) != 1:
         raise typer.BadParameter("--script makes one video: name the channel with --channel")
+    failed = 0
+
+    def go_on(e: Exception) -> None:
+        """One job's error (T04): raised when it is the only job, or when it is about the PC and every other
+        job would meet it too (the card, a damaged model or database); else said, and the others are made."""
+        nonlocal failed
+        if len(channels) * count == 1 or stops_the_rest(e):
+            raise e
+        failed += 1
+        say_error(e)
+        env.log.error("run_job_failed", str(e), code=getattr(e, "code", UNEXPECTED), channel=ch.slug)
+
     for ch in channels:
         job_fmt = fmt or ch.format
         job_policy = jobs.prepare_plan(job_fmt, policy)
@@ -329,17 +342,27 @@ def _run_jobs(
                     raise StudioError(PAUSED, f"{ch.display_name} ({ch.slug}): {made}")
                 echo(f"channel {ch.slug} was paused: {count - n} job(s) not started")
                 break
-            # before any GPU work: `clips` would fail an hour in (no key, or every stored key refused)
-            precheck(env.services, env.paths, env.log, fmt=job_fmt)
-            # and before the job exists: a drive with less room than the job needs writes nothing (D-33)
-            require_story_room(env.paths, env.log, ch, job_fmt, fake=env.fake)
-            if script is not None:
-                ctx = jobs.make_script_job(env, ch, job_fmt, script, title, rng=rng, policy=job_policy)
-            else:
-                ctx = jobs.make_job(env, ch, job_fmt, rng=rng, policy=job_policy)
-            with _say_how_to_continue(ctx):
-                ran = run_job_guarded(ctx)
-            echo(f"job {ctx.job_id} done: {len(ran)} stages ({ch.slug}, {ctx.fmt})")
+            try:
+                # before any GPU work: `clips` would fail an hour in (no key, or every stored key refused)
+                precheck(env.services, env.paths, env.log, fmt=job_fmt)
+                # and before the job exists: a drive with less room than the job needs writes nothing (D-33)
+                require_story_room(env.paths, env.log, ch, job_fmt, fake=env.fake)
+                if script is not None:
+                    ctx = jobs.make_script_job(env, ch, job_fmt, script, title, rng=rng, policy=job_policy)
+                else:
+                    ctx = jobs.make_job(env, ch, job_fmt, rng=rng, policy=job_policy)
+                with _say_how_to_continue(ctx):
+                    ran = run_job_guarded(ctx)
+                echo(f"job {ctx.job_id} done: {len(ran)} stages ({ch.slug}, {ctx.fmt})")
+            except (NsError, StudioError) as e:
+                if e.code == PAUSED and channel is not None:
+                    raise  # the channel this run was asked for: nothing is left to do
+                go_on(e)
+            except Exception as e:  # noqa: BLE001 - an uncoded bug ends this job, never the others
+                go_on(e)
+    if failed:
+        echo(f"{failed} of {len(channels) * count} jobs failed (the errors are above)", err=True)
+        raise typer.Exit(1)
 
 
 @contextmanager

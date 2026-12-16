@@ -9,6 +9,7 @@ from ns_common.errors import NsError
 from ns_common.models import QcResult
 from ns_common.paths import contracts_dir
 from ns_studio.media.audio import Loudness, loudnorm
+from ns_studio.media.dropped import kept_items
 from ns_studio.media.qc import (
     QcStage,
     drift_check,
@@ -197,5 +198,6 @@ def test_qc_stage_drops_a_failing_short_and_keeps_the_rest(tmp_home: Path, tmp_p
                                             "s2": {"drift_ms": 500.0, "first_caption_s": 0.0}})
     QcStage().run(ctx)                                               # no NS-E404
     assert ctx.read_json("qc/report.json")["s2"]["passed"] is False
-    assert list(ctx.read_json("render/report.json")) == ["s1"]     # the Outbox will publish s1 only
+    assert list(ctx.read_json("render/report.json")) == ["s1", "s2"]  # what was rendered stays (03-07)
+    assert list(kept_items(ctx, ctx.read_json("render/report.json"))) == ["s1"]  # published: s1 only
     assert ctx.read_json("qc/dropped.json") == {"s2": "caption_drift_ms"}
