@@ -21,6 +21,7 @@ from ns_common import ffmpeg, homeguard
 from ns_common.atomic import write_text_atomic
 from ns_common.config import load_runtime
 from ns_common.db import claim_dir, claim_job_id, open_studio_db
+from ns_common.embed_client import approx_tokens
 from ns_common.errors import NsError
 from ns_common.logging import NsLogger
 from ns_common.models import (
@@ -66,7 +67,7 @@ from ns_studio.notifications import db_note
 from ns_studio.orchestrator import FORMAT_STAGES
 from ns_studio.retry import passes
 from ns_studio.stages import Stage, Tenant, register
-from ns_studio.text.prompts import call_json, load_prompt
+from ns_studio.text.prompts import MAX_WINDOW_CLIPS, call_json, load_prompt
 
 CAPTION_STYLE_FALLBACK = "clean_white"
 
@@ -345,19 +346,26 @@ def prompt_video_kind(p: ClipParams, an: Analysis) -> str:
 
 
 CAPTION_WORDS_FILE = "clip_caption_words.json"  # per clip: the model's cleaned spelling of each ASR word
-# The answer now holds the spoken text of every candidate besides the thinking, so it needs more room than the
-# 4096 tokens `complete_json` allows by default (a cut-off answer is NS-E302 and loses the whole window). The
-# prompt of a 720 s window at 4 words a second is about 5,500 tokens, so one request needs about 13,700 of
-# context: `ns_supervisor.tune.CONTEXT_USES` declares it ("clip selection") and the tune's floor, 16384 on
-# both profiles, holds it (`tests/test_llm_context_budget.py` renders the prompt and checks both).
+# The answer itself is short (at most ten moments, about 1,200 tokens), but a model that thinks first needs
+# the room: 4096 tokens, what `complete_json` allows by default, were cut off. The prompt of a 720 s window
+# at 4 words a second is about 5,500 tokens, so one request needs about 13,700 of context:
+# `ns_supervisor.tune.CONTEXT_USES` declares it ("clip selection") and the tune's floor, 16384 on both
+# profiles, holds it (`tests/test_llm_context_budget.py` renders the prompt and checks both).
 CLIP_SELECT_MAX_TOKENS = 8192
-# `complete_json` repairs a cut answer once by sending it back, so that request holds the prompt, the cut
-# answer and a new one. For a window of nonstop fast speech (4 words a second, every word in some candidate's
-# caption text) that is about 17,000 tokens, more than the 16384 floor: the repair is cut too (NS-E302). The
-# window is then asked once more as two halves that overlap by `select.OVERLAP_S` (`split_window`); each
-# half's request, repair included, is about half as large, so the window is not lost. A half that is cut
-# again fails the stage as before.
+# A window whose answer is cut all the same (NS-E302 after `complete_json`'s own repair) is asked once more as
+# two halves that overlap by `select.OVERLAP_S` (`split_window`): half the text to think about. A half that is
+# cut again is lost, the rest of the video is not.
 SPLIT_MIN_S = 2 * select.OVERLAP_S
+PROMPT_ROOM = 1500  # tokens of a window's request beside the transcript and the answer
+
+
+def window_seconds(tr: Transcript, ctx_tokens: int) -> float:
+    """The longest window whose transcript fits the context the story model runs with, beside the answer:
+    `select.WINDOW_S`, less for a small context or a script that takes many tokens."""
+    said = " ".join(f"[{s.i}] {s.start:.1f} - {s.end:.1f}: {s.text}" for s in tr.segments)
+    per_s = 1.1 * approx_tokens(said) / max(tr.duration_s, 1.0)
+    room = ctx_tokens - CLIP_SELECT_MAX_TOKENS - PROMPT_ROOM
+    return max(SPLIT_MIN_S, min(select.WINDOW_S, room / max(per_s, 1e-6)))
 
 
 def split_window(ws: float, we: float) -> list[tuple[float, float]]:
@@ -403,9 +411,6 @@ class SelectStage:
     name: str = "clip_select"
     tenant: Tenant = "llama"
     inputs: tuple[str, ...] = ("transcript.json", "analysis.json", "clip_params.json")
-    # `clip_caption_words.json` is written beside the plan but is not listed: an older job has no such file,
-    # and a listed output that is missing would make `--resume` ask the model for the whole selection again.
-    # A missing sidecar is harmless, the captions then show the recogniser's words.
     outputs: tuple[str, ...] = ("clip_plan.json",)
 
     def run(self, ctx: JobContext) -> None:
@@ -422,20 +427,25 @@ class SelectStage:
         def save() -> None:
             ctx.write_json("clip_candidates.json", cache)
 
+        def about_window(ws: float, we: float) -> dict[str, Any]:
+            return {
+                "segments": select.window_segments(tr, ws, we),
+                "window_start_s": round(ws, 1),
+                "window_end_s": round(we, 1),
+                "clip_min_s": p.min_s,
+                "clip_max_s": p.max_s,
+                "max_candidates": MAX_WINDOW_CLIPS,
+                "video_kind": prompt_video_kind(p, an),
+                "analysis": analyze.prompt_view(an, ws, we),
+            }
+
+        def window_key(ws: float, we: float) -> str:
+            return question_key(ctx, "clip_select", **about_window(ws, we))
+
         def ask(ws: float, we: float, *, split: bool = True) -> dict[str, Any]:
             try:
                 raw = call_json(
-                    ctx,
-                    "clip_select",
-                    segments=select.window_segments(tr, ws, we),
-                    window_start_s=round(ws, 1),
-                    window_end_s=round(we, 1),
-                    clip_min_s=p.min_s,
-                    clip_max_s=p.max_s,
-                    max_candidates=10,
-                    video_kind=prompt_video_kind(p, an),
-                    analysis=analyze.prompt_view(an, ws, we),
-                    max_tokens=CLIP_SELECT_MAX_TOKENS,
+                    ctx, "clip_select", max_tokens=CLIP_SELECT_MAX_TOKENS, **about_window(ws, we)
                 )
             except NsError as e:
                 window = [round(ws, 1), round(we, 1)]
@@ -455,11 +465,12 @@ class SelectStage:
             patience.answered()
             return raw
 
-        def judge(c: select.Cand) -> tuple[bool, list[str]]:
+        def judge(c: select.Cand) -> tuple[bool, list[str], float | None]:
             words = select.words_in(tr.words, c.start, c.end)
             first, last = edge_sentences(words)
             about: dict[str, Any] = {
                 "clip": {
+                    "k": 1,  # the shipped prompt names no number; an owner's own copy may
                     "title": c.title,
                     "start_s": round(c.start, 1),
                     "end_s": round(c.end, 1),
@@ -468,28 +479,32 @@ class SelectStage:
                 "clip_min_s": p.min_s,
                 "clip_max_s": p.max_s,
                 "words_per_s": round(len(words) / max(c.duration, 1e-6), 2),
-                "snapped": True,
+                "snapped": c.snapped,
                 "first_sentence": first,
                 "last_sentence": last,
-                "clip_text": " ".join(w.w for w in words)[:3000],
+                "clip_text": " ".join(w.w for w in words),  # a clip is at most 179 s: never cut
             }
             key = question_key(ctx, "clip_judge", **about)
             if key not in cache:
                 try:
                     cache[key] = call_json(ctx, "clip_judge", **about)
                 except NsError as e:
-                    return False, [patience.lose(key, e)]
+                    return False, [patience.lose(key, e)], None
                 patience.answered()
                 save()
             raw = cache[key]
-            return bool(raw.get("ok")), [str(r) for r in raw.get("reasons", [])]
+            score = raw.get("score")
+            return (bool(raw.get("ok")), [str(r) for r in raw.get("reasons", [])],
+                    float(score) if isinstance(score, int | float) else None)
 
         spares = select.spares_for(p.target(tr.duration_s))
         try:
-            items, cleaned = select.select_plan_and_captions(tr, p, ask, cache, judge, spares=spares)
+            items = select.select_plan(
+                tr, p, ask, cache, judge, spares=spares, key=window_key,
+                window_s=window_seconds(tr, ctx.runtime.llama.flags.ctx),
+            )
         finally:
             save()
-        ctx.write_json(CAPTION_WORDS_FILE, cleaned)
         ctx.write_json("clip_plan.json", [c.model_dump(mode="json") for c in items])
         ctx.write_json(report.SELECTION, {"lost_windows": lost})
         report.write_report(ctx, cut=False)
@@ -844,11 +859,14 @@ def _check_clip(ctx: JobContext, item: str, video: Path, cap: dict[str, Any]) ->
 
 # ---------- C8 seo ----------
 class SeoStage:
-    """Clip titles, descriptions and tags (`seo_clips.json`) with metadata-only policy checks."""
+    """Clip titles, descriptions and tags (`seo_clips.json`) with metadata-only policy checks, and the cleaned
+    caption words of each clip (`CAPTION_WORDS_FILE`, beside the plan, which has no field for them)."""
 
     name: str = "clip_seo"
     tenant: Tenant = "llama"
     inputs: tuple[str, ...] = ("clip_plan.json", "transcript.json", "source.json")
+    # The caption words are not listed: a job made before them has no such file, and a listed output that is
+    # missing would run this stage again. Without it the captions show the recogniser's words.
     outputs: tuple[str, ...] = ("seo_clips.json", "policy_text.json")
 
     def run(self, ctx: JobContext) -> None:
@@ -860,25 +878,26 @@ class SeoStage:
         progress = ItemProgress(ctx, "seo_progress.json")
         patience = Patience(progress.items)
         model = Path(ctx.runtime.llama.model_path).name
+        cleaned: dict[str, list[str]] = {}
         for clip in plan:
             words = select.words_in(tr.words, clip.start_s, clip.end_s)
-            excerpt = " ".join(w.w for w in words)[:1500]
+            excerpt = " ".join(w.w for w in words)
             item = f"c{clip.k}"
             key = key_of(load_prompt("clip_seo").version, model, clip.model_dump(exclude={"status"}), excerpt,
                          info["title"], ctx.channel.creator_note, ctx.channel.seed_keywords)  # fmt: skip
             done = progress.get(item, key)
             try:
                 if done is not None:
-                    result = Seo.model_validate(done["seo"])
-                    policy = PolicyResult.model_validate(done["policy"])
+                    sheet = seo.ClipSheet(Seo.model_validate(done["seo"]),
+                                          PolicyResult.model_validate(done["policy"]), done["caption_text"])
                 else:
-                    result, policy = seo.generate_seo(
+                    sheet = seo.generate_seo(
                         ctx, clip, excerpt=excerpt, source_title=str(info["title"]),
                         creator_note=ctx.channel.creator_note,
                     )
                     patience.answered()
-                    progress.put(item, key, seo=result.model_dump(mode="json"),
-                                 policy=policy.model_dump(mode="json"))  # fmt: skip
+                    progress.put(item, key, seo=sheet.seo.model_dump(mode="json"),
+                                 policy=sheet.policy.model_dump(mode="json"), caption_text=sheet.caption_text)
             except NsError as e:  # one clip's metadata must not cost the owner the others
                 if e.code in ("NS-E301", "NS-E302"):  # but an engine that is down stops the stage
                     try:
@@ -890,8 +909,11 @@ class SeoStage:
                 ctx.log.warn("clip_skipped", job_id=ctx.job_id, k=clip.k, code=e.code, detail=detail)
                 sheets.append({"k": clip.k, "skipped": f"{e.code}: {e.detail}"})
                 continue
-            sheets.append({"k": clip.k, **result.model_dump(mode="json")})
-            for name, chk in policy.checks.items():
+            sheets.append({"k": clip.k, **sheet.seo.model_dump(mode="json")})
+            shown = select.align_caption_text(words, sheet.caption_text)
+            if shown is not None:
+                cleaned[str(clip.k)] = shown
+            for name, chk in sheet.policy.checks.items():
                 detail = f"c{clip.k}: {chk.detail}" if chk.detail else ""
                 merged.setdefault(name, []).append((chk.passed, detail))
         if last_error is not None and all("skipped" in s for s in sheets):
@@ -906,6 +928,7 @@ class SeoStage:
             checks=checks,
             advice=PolicyAdvice(ai_disclosure="no", made_for_kids=ctx.channel.made_for_kids),
         )
+        ctx.write_json(CAPTION_WORDS_FILE, cleaned)
         ctx.write_json("seo_clips.json", sheets)
         ctx.write_json("policy_text.json", policy_all.model_dump(mode="json"))
 

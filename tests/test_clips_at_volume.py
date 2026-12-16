@@ -79,6 +79,7 @@ class Model(FakeLlm):
 
 def job(tmp_home: Path, llm: FakeLlm, seconds: float = 720.0, **params: Any) -> JobContext:
     ctx = make_ctx(tmp_home, fmt="clip")
+    ctx.runtime.llama.flags.ctx = 16384  # what a tuned PC has (`ns_supervisor.tune`)
     ctx.write_json("transcript.json", transcript(seconds))
     base = {"width": 1920, "height": 1080, "aspect": 1.778, "duration_s": seconds, "fps": 30.0}
     ctx.write_json("analysis.json", Analysis.model_validate(base).model_dump(mode="json"))
@@ -361,3 +362,140 @@ def test_the_layout_file_still_loads(tmp_home: Path) -> None:
     to_captions(ctx)
     lay = ClipLayout.model_validate(ctx.read_json("clip_layout.json"))
     assert set(lay.per_clip) == {str(c["k"]) for c in [*plan(ctx), *plan(ctx, "spare")]}
+
+
+# ---------- 02-03: "nothing here" is an answer, and code ranks the scores ----------
+def test_the_model_may_say_that_a_window_holds_nothing() -> None:
+    from ns_studio.text.prompts import PROMPT_SCHEMAS, load_prompt
+
+    clips = PROMPT_SCHEMAS["clip_plan"]["properties"]["clips"]
+    assert clips.get("minItems", 0) == 0 and clips["maxItems"] == 10
+    assert "caption_text" not in clips["items"]["properties"]  # the spoken text is never sent back
+    assert "empty list" in load_prompt("clip_select").system
+
+
+def test_a_moment_the_model_itself_scores_low_is_not_used_as_filler(tmp_home: Path) -> None:
+    ctx = job(tmp_home, Model())
+    real = ctx.services.llm.complete_json
+
+    def low(**kw: Any) -> dict[str, Any]:
+        out = real(**kw)
+        for c in out.get("clips", [])[1:]:
+            c["score"] = 0.2
+        return out
+
+    ctx.services.llm.complete_json = low  # type: ignore[method-assign]
+    sc.SelectStage().run(ctx)
+    assert [c["title"] for c in plan(ctx)] == ["Moment at 12"]
+    assert all("score" in c["reasons"][0] for c in plan(ctx, "dropped"))
+
+
+def test_the_judges_score_ranks_the_clips_and_a_weak_one_is_dropped(tmp_home: Path) -> None:
+    scores = {"Moment at 12": 6, "Moment at 90": 9, "Moment at 168": 3}
+    ctx = job(tmp_home, Model(per_window=3, judge=lambda t: {"ok": True, "score": scores[t], "reasons": []}))
+    sc.SelectStage().run(ctx)
+    assert [(c["title"], c["score"]) for c in plan(ctx)] == [("Moment at 90", 0.9), ("Moment at 12", 0.6)]
+    assert "3 of 10" in plan(ctx, "dropped")[0]["reasons"][0]
+
+
+def test_the_judge_stays_cool_and_answers_without_thinking(tmp_home: Path) -> None:
+    ctx = job(tmp_home, FakeLlm(LLM_FIXTURES))
+    sc.SelectStage().run(ctx)
+    call = next(c for c in ctx.services.llm.calls if c["prompt_name"] == "clip_judge")  # type: ignore[attr-defined]
+    assert call["temperature"] == 0.2 and call["thinking"] is False
+
+
+def test_the_cleaned_words_come_with_the_title_of_a_chosen_clip(tmp_home: Path) -> None:
+    ctx = job(tmp_home, Model(per_window=1))
+    real = ctx.services.llm.complete_json
+
+    def shouting(**kw: Any) -> dict[str, Any]:
+        out = real(**kw)
+        if kw["prompt_name"] == "clip_seo":
+            out["caption_text"] = " ".join([SPEECH.upper()] * 6)
+        return out
+
+    ctx.services.llm.complete_json = shouting  # type: ignore[method-assign]
+    sc.SelectStage().run(ctx)
+    sc.SeoStage().run(ctx)
+    shown = ctx.read_json(sc.CAPTION_WORDS_FILE)["1"]
+    assert shown[:3] == ["WE", "TOOK", "THE"]
+
+
+# ---------- 02-07: slow speech is speech ----------
+def slow(tr: dict[str, Any], factor: float) -> dict[str, Any]:
+    for row in (*tr["segments"], *tr["words"]):
+        row["start"], row["end"] = row["start"] * factor, row["end"] * factor
+    return {**tr, "duration_s": tr["duration_s"] * factor}
+
+
+@pytest.mark.parametrize(("factor", "rate"), [(1.25, 2.0), (1.8, 1.4)])
+def test_a_calm_speaker_gives_clips_too(tmp_home: Path, factor: float, rate: float) -> None:
+    ctx = job(tmp_home, Model())
+    tr = slow(transcript(720.0), factor)
+    assert len(tr["words"]) / tr["duration_s"] == pytest.approx(rate * 15 / 15, abs=0.15)
+    ctx.write_json("transcript.json", tr)
+    sc.SelectStage().run(ctx)
+    assert len(plan(ctx)) == 6
+
+
+def test_a_mostly_silent_moment_of_a_fast_talker_is_still_dropped(tmp_home: Path) -> None:
+    ctx = job(tmp_home, Model(per_window=2))
+    tr = transcript(720.0)
+    tr["words"] = [w for w in tr["words"] if not 10 < w["start"] < 50 or w["seg"] in (2, 7)]
+    ctx.write_json("transcript.json", tr)
+    sc.SelectStage().run(ctx)
+    assert [c["title"] for c in plan(ctx)] == ["Moment at 90"]
+    assert "words per second" in plan(ctx, "dropped")[0]["reasons"][0]
+
+
+# ---------- 02-11: a saved answer belongs to its question and its model ----------
+def test_another_model_or_prompt_is_asked_again_and_the_same_one_is_not(
+    tmp_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    llm = Model()
+    ctx = job(tmp_home, llm)
+    sc.SelectStage().run(ctx)
+    llm.asked.clear()
+    sc.SelectStage().run(ctx)
+    assert llm.asked == []
+    ctx.runtime.llama.model_path = "C:/models/another-model.gguf"
+    sc.SelectStage().run(ctx)
+    assert "clip_select" in llm.asked and "clip_judge" in llm.asked
+    llm.asked.clear()
+    own = ctx.paths.prompt_overrides
+    own.mkdir(parents=True, exist_ok=True)
+    text = (Path(sc.__file__).parents[1] / "prompts" / "clip_select.md").read_text(encoding="utf-8")
+    (own / "clip_select.md").write_text(text.replace("You choose", "You, a friend, choose"), encoding="utf-8")
+    sc.SelectStage().run(ctx)
+    assert "clip_select" in llm.asked
+
+
+def test_the_judge_is_told_the_truth_about_the_edges_and_reads_the_whole_clip(tmp_home: Path) -> None:
+    ctx = job(tmp_home, FakeLlm(LLM_FIXTURES, overrides={
+        "clip_select": {"clips": [{"start_s": 12.0, "end_s": 185.0, "title": "Long", "score": 0.9}]}
+    }), max_s=179.0)  # fmt: skip
+    tr = transcript(720.0)
+    ctx.write_json("transcript.json", tr)
+    sc.SelectStage().run(ctx)
+    asked = [c["user"] for c in ctx.services.llm.calls if c["prompt_name"] == "clip_judge"]  # type: ignore[attr-defined]
+    assert asked[0].count(SPEECH) >= 28  # 29 sentences, about 2,000 characters a minute
+    assert "on sentence boundaries: yes" in asked[0]
+    words = [w for w in tr["words"]]
+    for w in words:
+        w["w"] = w["w"].rstrip(".")  # no sentence ends anywhere: the cut stays where the model put it
+    ctx.write_json("transcript.json", {**tr, "words": words})
+    sc.SelectStage().run(ctx)
+    asked = [c["user"] for c in ctx.services.llm.calls if c["prompt_name"] == "clip_judge"]  # type: ignore[attr-defined]
+    assert "on sentence boundaries: no" in asked[-1]
+
+
+def test_the_windows_shrink_when_the_models_context_cannot_hold_the_speech(tmp_home: Path) -> None:
+    seen: list[float] = []
+    ctx = job(tmp_home, Model(window=lambda a, b: seen.append(b - a)), seconds=1440.0)
+    sc.SelectStage().run(ctx)
+    assert max(seen) == 720.0
+    seen.clear()
+    ctx.runtime.llama.flags.ctx = 12288
+    sc.SelectStage().run(ctx)
+    assert seen and 240.0 <= max(seen) < 720.0

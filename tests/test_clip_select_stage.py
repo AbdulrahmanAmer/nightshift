@@ -89,29 +89,6 @@ def test_the_clip_plan_title_is_at_most_70_characters(tmp_home: Path) -> None:
     assert LONG_TITLE.startswith(titles[0])
 
 
-def test_cleaned_caption_words_are_written_beside_the_plan(tmp_home: Path) -> None:
-    tr = Transcript.model_validate(build_transcript())
-    heard = select.words_in(tr.words, 0.5, 50.0)
-    cleaned = " ".join(w.w.upper() for w in heard)
-    ctx = _job(
-        tmp_home,
-        [_clip(caption_text=cleaned), _clip(k=2, start_s=64.0, end_s=118.0, title="No text", score=0.8)],
-    )
-    sc.SelectStage().run(ctx)
-    plan = {c["title"]: c for c in ctx.read_json("clip_plan.json")}
-    sidecar = ctx.read_json(sc.CAPTION_WORDS_FILE)
-    assert list(sidecar) == [str(plan["Mountain route"]["k"])]
-    words = select.words_in(tr.words, plan["Mountain route"]["start_s"], plan["Mountain route"]["end_s"])
-    assert len(sidecar[str(plan["Mountain route"]["k"])]) == len(words)
-    assert any(s != w.w for s, w in zip(sidecar[str(plan["Mountain route"]["k"])], words, strict=True))
-
-
-def test_a_model_without_caption_text_leaves_an_empty_sidecar(tmp_home: Path) -> None:
-    ctx = _job(tmp_home, [_clip()])
-    sc.SelectStage().run(ctx)
-    assert ctx.read_json(sc.CAPTION_WORDS_FILE) == {}
-
-
 # ---------- break-it round ----------
 class _RecordingLlm(FakeLlm):
     """A FakeLlm that also keeps the `max_tokens` each call asked for."""
@@ -125,7 +102,7 @@ class _RecordingLlm(FakeLlm):
         return super().complete_json(**kw)
 
 
-def test_the_selection_call_asks_for_room_for_the_spoken_text_of_every_candidate(tmp_home: Path) -> None:
+def test_the_selection_call_asks_for_room_to_think(tmp_home: Path) -> None:
     ctx = _job(tmp_home, [_clip()])
     llm = _RecordingLlm(
         LLM_FIXTURES,
@@ -142,13 +119,11 @@ def test_cleaned_words_go_from_the_model_answer_through_both_stages_to_the_ass_f
     tr = Transcript.model_validate(build_transcript())
     heard = select.words_in(tr.words, 0.5, 50.0)
     text = " ".join(f"{w.w.capitalize()}\u2026" for w in heard)  # an ellipsis marks the cleaned words
-    ctx = _job(
-        tmp_home, [_clip(caption_text=text), _clip(k=2, start_s=64.0, end_s=118.0, title="Plain", score=0.8)]
-    )
-    sc.SelectStage().run(ctx)
-    plan = {c["title"]: c for c in ctx.read_json("clip_plan.json")}
-    k = plan["Mountain route"]["k"]
-    k_plain = plan["Plain"]["k"]
+    ctx = _job(tmp_home, [_clip(), _clip(k=2, start_s=64.0, end_s=118.0, title="Plain", score=0.8)])
+    sheet = json.loads((LLM_FIXTURES / "clip_seo.json").read_text(encoding="utf-8"))
+    llm = ctx.services.llm
+    assert isinstance(llm, FakeLlm)
+    llm.overrides["clip_seo"] = [{**sheet, "caption_text": text}, sheet]
     ctx.write_json(
         "source.json",
         {
@@ -158,8 +133,16 @@ def test_cleaned_words_go_from_the_model_answer_through_both_stages_to_the_ass_f
             "duration_s": 90.0,
             "fps": 30.0,
             "source_id": "src-test",
+            "title": "sample",
         },
     )
+    sc.SelectStage().run(ctx)
+    sc.SeoStage().run(ctx)
+    plan = {c["title"]: c for c in ctx.read_json("clip_plan.json")}
+    k = plan["Mountain route"]["k"]
+    k_plain = plan["Plain"]["k"]
+    sidecar = ctx.read_json(sc.CAPTION_WORDS_FILE)
+    assert list(sidecar) == [str(k)]  # only the clip whose text changed something
     base = ClipLayout(template="center_crop")
     crops = plan_layout("center_crop", 1280, 720, base, t_start=0.0, t_end=90.0)
     ctx.write_json(
@@ -176,23 +159,6 @@ def test_cleaned_words_go_from_the_model_answer_through_both_stages_to_the_ass_f
     assert "\u2026" in marked and "\u2026" not in unmarked  # the sidecar key is the clip's k in the plan
     assert ctx.read_json("captions/report.json")[f"c{k}"]["cleaned"] is True
     assert "cleaned" not in ctx.read_json("captions/report.json")[f"c{k_plain}"]
-
-
-def test_the_fixture_answer_carries_caption_text_and_the_stage_cleans_with_it(tmp_home: Path) -> None:
-    """The fake model's fixture (prompt v4) holds `caption_text`, so the fake path cleans like a real run."""
-    ctx = _job(tmp_home, [])
-    ctx.services.llm = FakeLlm(LLM_FIXTURES, overrides={"clip_judge": {"ok": True, "reasons": []}})
-    sc.SelectStage().run(ctx)
-    plan = {c["title"]: c for c in ctx.read_json("clip_plan.json")}
-    boss = plan["Beat the boss with four laps"]
-    cleaned = ctx.read_json(sc.CAPTION_WORDS_FILE)
-    assert list(cleaned) == [str(boss["k"])]  # the other fixture moments have no text: they are not listed
-    tr = Transcript.model_validate(build_transcript())
-    heard = select.words_in(tr.words, boss["start_s"], boss["end_s"])
-    shown = cleaned[str(boss["k"])]
-    assert len(shown) == len(heard)  # one string per ASR word
-    assert shown != [w.w for w in heard]  # "circles!" and "laps," differ from what the recogniser wrote
-    assert "circles!" in shown and "laps," in shown
 
 
 # ---------- D-44: a window whose answer is cut is asked again as two halves ----------
@@ -239,6 +205,7 @@ class _CutsLongWindows(FakeLlm):
 
 def _long_job(tmp_home: Path, llm: FakeLlm, seconds: float = 720.0) -> JobContext:
     ctx = make_ctx(tmp_home, fmt="clip")
+    ctx.runtime.llama.flags.ctx = 16384  # what a tuned PC has (`ns_supervisor.tune`); windows are 12 min
     ctx.write_json("transcript.json", _long_transcript(seconds))
     base = {"width": 1280, "height": 720, "aspect": 1.778, "duration_s": seconds, "fps": 30.0}
     ctx.write_json("analysis.json", Analysis.model_validate(base).model_dump(mode="json"))

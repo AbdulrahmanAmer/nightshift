@@ -1,9 +1,9 @@
 """The report of a clip job: which clips were made, which were left out and why (T13).
 
-`clip_report.json` is for programs, `clip_report.txt` for the owner; both are in the job folder, and the text
-lies beside the finished clips in the Outbox too. They are put together from what the stages saved, again after
-each stage that decides something, so a job that stopped has a report. Only this module knows where each reason
-is kept.
+`clip_report.json` is for programs, `clip_report.txt` for the owner; both are in the job folder, and the
+text lies beside the finished clips in the Outbox too. They are put together from what the stages saved, again
+after each stage that decides something, so a job that stopped has a report. Only this module knows where each
+reason is kept.
 """
 
 from __future__ import annotations
