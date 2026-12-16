@@ -681,10 +681,7 @@ def test_the_builders_import_the_one_function() -> None:
 
 
 
-# --------------------------------------------------------------------------- the one .ps1 that builds a command
-DEV_SCRIPT = ROOT / "dev" / "run_services_dev.ps1"
-
-
+# --------------------------------------------------------------------------- no .ps1 builds a command by hand
 def test_no_powershell_script_builds_a_command_string_with_hand_made_quotes() -> None:
     offenders = []
     for path in sorted(ROOT.rglob("*.ps1")):
@@ -696,36 +693,6 @@ def test_no_powershell_script_builds_a_command_string_with_hand_made_quotes() ->
             if re.search(r"\.Replace\(\"'\"|-c?replace \"'\"", line):
                 offenders.append(f"{_rel(path)}:{n}: doubles a quote by hand: {line.strip()[:100]}")
     assert offenders == [], "\n".join(offenders)
-
-
-@needs_powershell
-def test_the_dev_services_script_quotes_through_one_function_that_round_trips(tmp_path: Path) -> None:
-    text = DEV_SCRIPT.read_text(encoding="ascii")
-    assert "ConvertTo-NsPsLiteral" in text
-    extract = (
-        "$ast = [System.Management.Automation.Language.Parser]::ParseFile($env:NS_DEV_SCRIPT, [ref]$null, [ref]$null)\n"
-        "$fn = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] "
-        "-and $n.Name -eq 'ConvertTo-NsPsLiteral' }, $true)\n"
-        "if (@($fn).Count -ne 1) { throw 'the script must define ConvertTo-NsPsLiteral once' }\n"
-        "Invoke-Expression $fn[0].Extent.Text\n"
-    )
-    values = _values()
-    lines = ["$ErrorActionPreference = 'Stop'", extract]
-    for i, v in enumerate(values):
-        lines += [f"$src{i} = {_ps_text(v)}", f"$lit{i} = ConvertTo-NsPsLiteral $src{i}",
-                  f"$back{i} = Invoke-Expression $lit{i}",
-                  "Write-Output ('V:' + " + ECHO.format(var=f"$back{i}") + ")"]
-    r = pwsh.run_powershell("\n".join(lines), env_extra={"NS_DEV_SCRIPT": str(DEV_SCRIPT)}, timeout_s=180)
-    assert r.returncode == 0, r.stdout + r.stderr
-    got = [base64.b64decode(ln.strip()[2:]).decode("utf-8") for ln in r.stdout.splitlines() if ln.startswith("V:")]
-    assert got == values
-
-
-def _ps_text(value: str) -> str:
-    """A value as a PowerShell expression WITHOUT the function under test (base64, decoded in PowerShell), so
-    the test of the .ps1 function does not lean on the Python one."""
-    b64 = base64.b64encode(value.encode("utf-8")).decode("ascii")
-    return f"[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{b64}'))"
 
 
 # --------------------------------------------- the commands shown to the owner (FN-3's texts), in both languages

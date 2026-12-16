@@ -1128,3 +1128,23 @@ def test_page_on_a_stopped_proof_opens_no_window(env):
     ctx.abort()
     with pytest.raises(ProofFailed, match="stopped by the runner"):
         ctx.page()
+
+
+def test_without_the_authoring_folders_the_kits_tools_and_a_lock_in_the_install_are_used(
+    env, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    monkeypatch.delenv("NS_TOOLS_DIR", raising=False)
+    monkeypatch.delenv("NS_LAPTOP_LOCK_FILE", raising=False)
+    monkeypatch.setattr(prove, "AUTHORING", tmp_path / "no-such-folder")
+    args = prove.build_parser().parse_args(["--home", str(env.home), "--all"])
+    assert prove.default_tools() == prove.ROOT / "dev" / "kit" / "tools"
+    assert (prove.default_tools() / "nsup.ps1").is_file()
+    assert args.lock_file is None and prove.default_lock(env.home) == env.home / "run" / "prove.lock"
+    argv = ["--home", str(env.home), "--dept", "me", "--all", "--proofs-dir", str(env.pdir)]
+    prove.main(argv)
+    assert f"take {env.home / 'run' / 'prove.lock'} first" not in capsys.readouterr().err
+    assert not (env.home / "run" / "prove.lock").exists()  # its own lock, gone with the run
+    (env.home / "run").mkdir(exist_ok=True)
+    (env.home / "run" / "prove.lock").write_text("other | x | 1", encoding="utf-8")
+    env.pdir.mkdir(exist_ok=True)
+    assert prove.take_lock(env.home / "run" / "prove.lock", "me") is False  # never takes another's

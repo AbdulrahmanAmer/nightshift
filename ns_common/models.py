@@ -893,6 +893,13 @@ class StatusChannel(Strict):
     tonight: str | None = None
 
 
+class StatusTestMode(Strict):
+    """Sent only when something here is not real (`devmode.test_mode`): the header shows `label`."""
+
+    label: str
+    detail: str
+
+
 class StatusLastError(Strict):
     job_id: str
     message: str | None = None
@@ -919,6 +926,7 @@ class Status(Strict):
     incidents: list[dict[str, Any]] = []
     last_error: StatusLastError | None = None
     gpu: GpuStatus | None = None         # optional live GPU readout (CR-C3-UI-4)
+    test_mode: StatusTestMode | None = None  # None: everything is real
 
 
 # `POST /api/jobs/run`: queue a story for one channel (Create wizard, "When" step).

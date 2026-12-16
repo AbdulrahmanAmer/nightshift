@@ -65,8 +65,8 @@ def test_build_services_uses_the_supervisor_acquirer_unless_a_model_service_is_f
     assert isinstance(real.acquirer, StudioAcquirer)  # building it contacts nothing (lazy)
     only_clips = build_services(rt, fake={"clips"}, paths=paths)
     assert isinstance(only_clips.acquirer, StudioAcquirer)
-    for faked in ("llm", "tts", "whisper", "embed"):
-        assert isinstance(build_services(rt, fake={faked}, paths=paths).acquirer, DevAcquirer), faked
+    for faked in ("llm", "tts", "whisper", "embed"):  # the services that are real still change hands for real
+        assert isinstance(build_services(rt, fake={faked}, paths=paths).acquirer, StudioAcquirer), faked
     assert isinstance(build_services(rt, fake=set(FAKEABLE), paths=paths).acquirer, DevAcquirer)
     mine = DevAcquirer(rt)
     assert build_services(rt, fake=set(), paths=paths, acquirer=mine).acquirer is mine
@@ -74,7 +74,38 @@ def test_build_services_uses_the_supervisor_acquirer_unless_a_model_service_is_f
 
 def test_wants_supervisor():
     assert wants_supervisor(set()) and wants_supervisor({"clips"})
-    assert not wants_supervisor({"llm"}) and not wants_supervisor(set(FAKEABLE))
+    assert wants_supervisor({"llm"}) and wants_supervisor({"llm", "tts", "whisper"})
+    assert not wants_supervisor(set(FAKEABLE))
+
+
+def test_a_faked_service_is_never_asked_of_the_engine_and_the_real_ones_always_are(tmp_home: Path):
+    paths = Paths.from_env()
+    paths.ensure()
+    asked: list[tuple[str, str]] = []
+
+    class Client:
+        def acquire(self, service, owner, *, model_alias=None, timeout_s=7200, **night):
+            asked.append(("acquire", service))
+            return Endpoint("http://127.0.0.1:1", model_alias)
+
+        def release(self, service, owner):
+            asked.append(("release", service))
+
+        def warmup(self, service):
+            asked.append(("warmup", service))
+            return "starting"
+
+    rt = Runtime.default("cpu-dev")
+    acq = StudioAcquirer(rt, paths, client=Client(), ensure=lambda c: None, fake={"tts", "llm"})
+    assert acq.acquire("tts", "studio:a").base_url == rt.tts.base_url
+    assert acq.warmup("tts") == "ready"
+    acq.release("tts", "studio:a")
+    assert acq.acquire("llama", "studio:a", model_alias="story").model_alias == "story"
+    assert asked == []
+    acq.acquire("whisper", "studio:a")
+    acq.release("whisper", "studio:a")
+    acq.stop_beat()
+    assert asked == [("acquire", "whisper"), ("release", "whisper")]
 
 
 # ---------------------------------------------------------------- the acquirer

@@ -39,7 +39,7 @@ from ns_studio.policy import regen
 from ns_supervisor import notify
 from ns_tts.engine import FakeEngine
 from ns_tts.voices import PRESETS, VoiceLibrary
-from tests.helpers import make_channel, make_ctx
+from tests.helpers import make_channel, make_ctx, open_test_env
 from tests.test_dashboard_api import make_env
 from tests.test_pending_voice_run import NOT_TTS
 
@@ -125,7 +125,7 @@ def paths(tmp_home: Path) -> Paths:
 
 @pytest.fixture
 def env(paths: Paths) -> jobs.Env:
-    e = jobs.open_env(frozenset({"tts", "llm"}))
+    e = open_test_env(frozenset({"tts", "llm"}))
     assert e.paths.home == paths.home
     return e
 
@@ -425,7 +425,7 @@ def test_two_routes_at_once_make_one_voice_and_neither_fails(paths: Paths, env: 
     finished everything (the step is held open by running the whole first route inside it)."""
     f = queue(paths)
     channel_on(paths)
-    other = jobs.open_env(frozenset({"tts", "llm"}))
+    other = open_test_env(frozenset({"tts", "llm"}))
     first: list[object] = []
 
     def post(base_url: str, route: str, body: dict[str, Any]) -> dict[str, Any]:

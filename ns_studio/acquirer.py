@@ -21,7 +21,7 @@ import threading
 from collections.abc import Callable
 from typing import Any, Protocol
 
-from ns_common.acquire import Endpoint, Service
+from ns_common.acquire import DevAcquirer, Endpoint, Service
 from ns_common.errors import NsError
 from ns_common.logging import NsLogger
 from ns_common.models import Runtime
@@ -29,9 +29,10 @@ from ns_common.paths import Paths
 
 WAIT_CAP_S = 7200  # J7: the nightly run waits up to 2 h for a busy GPU
 BEAT_S = 30.0  # how often a held lease is renewed; the supervisor reclaims it after 10 minutes of silence
-# Services that dev/fake runs take in process; faking any of them means there is nothing for the supervisor
-# to start, so `build_services` keeps `DevAcquirer` for those runs.
-SUPERVISED: frozenset[str] = frozenset({"llm", "tts", "whisper", "embed"})
+# The model services by the name `--fake-services` gives them, and the engine's name for each. A faked one
+# runs in process, so the engine is never asked for it. Only when all four are faked is nothing left to
+# start, and `build_services` uses `DevAcquirer`.
+SUPERVISED: dict[str, Service] = {"llm": "llama", "tts": "tts", "whisper": "whisper", "embed": "embed"}
 
 
 class SupervisorApi(Protocol):
@@ -48,8 +49,8 @@ class SupervisorApi(Protocol):
 
 
 def wants_supervisor(fake: set[str] | frozenset[str]) -> bool:
-    """True when no model service is faked: only then is there a real service to start."""
-    return not (set(fake) & SUPERVISED)
+    """True while at least one model service is real: it is started and swapped on the card by the engine."""
+    return not set(SUPERVISED) <= set(fake)
 
 
 class StudioAcquirer:
@@ -66,8 +67,10 @@ class StudioAcquirer:
         beat_s: float = BEAT_S,
         log: NsLogger | None = None,
         on_owner: Callable[[str], None] | None = None,
+        fake: set[str] | frozenset[str] = frozenset(),
     ) -> None:
         self.runtime = runtime
+        self._faked = {SUPERVISED[name] for name in fake if name in SUPERVISED}
         self.paths = paths
         self.wait_cap_s = wait_cap_s
         self.beat_s = beat_s
@@ -125,7 +128,10 @@ class StudioAcquirer:
     def acquire(
         self, service: Service, owner: str, *, model_alias: str | None = None, timeout_s: int = WAIT_CAP_S
     ) -> Endpoint:
-        """Hand `owner` the service; GPU services wait for a busy GPU for at most `wait_cap_s` seconds."""
+        """Hand `owner` the service; GPU services wait for a busy GPU for at most `wait_cap_s` seconds.
+        A faked service is answered here: its stand-in runs in this process and needs no card."""
+        if service in self._faked:
+            return DevAcquirer(self.runtime).acquire(service, owner, model_alias=model_alias)
         self._announce(owner)
         client = self._connect()
         wait = max(1, min(int(timeout_s), self.wait_cap_s))
@@ -184,7 +190,7 @@ class StudioAcquirer:
 
     def release(self, service: Service, owner: str) -> None:
         """Give the service back. A supervisor that is gone must not hide the error that got us here."""
-        if not self._ready or self._client is None:
+        if service in self._faked or not self._ready or self._client is None:
             return
         self._drop(service, owner)
         try:
@@ -253,6 +259,8 @@ class StudioAcquirer:
 
     def warmup(self, service: str) -> str:
         """Start `service` ahead of time (`POST /warmup`); the state, or `unavailable` when it cannot."""
+        if service in self._faked:
+            return "ready"
         try:
             return self._connect().warmup(service)
         except NsError as e:

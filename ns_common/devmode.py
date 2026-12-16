@@ -154,6 +154,59 @@ def fake_gpu_lease_s(env: Mapping[str, str], default_s: float) -> tuple[float, s
     return float(value), None
 
 
-# pytest collects a function named test_* that a test module imports: these two are not tests
+#: A bench home (docs/DEV_MODE.md, "Real GPU bench"): the real engines, the real card and the real GPU
+#: hand-over on a data folder and ports of their own, made by `dev/bench.py`. This file in the home marks it.
+#: It is never an install: it must not touch the nightly task, the Desktop, the commands or the updater.
+BENCH_FILE = "nightshift-bench.json"
+BENCH_KIND = "nightshift bench"
+#: The port of a bench's dashboard when its marker names none that can be used.
+BENCH_DASHBOARD_PORT = 18100
+
+
+def is_bench(paths: Paths) -> bool:
+    """True when the marker is there, readable or not: a bench that cannot say so must not pass for an
+    install."""
+    return (paths.home / BENCH_FILE).exists()
+
+
+def dashboard_port(paths: Paths, default: int) -> int:
+    """The dashboard's port: `default` for every install; for a bench the one in its marker, and
+    `BENCH_DASHBOARD_PORT` when that is missing, no port, or the installs' own `default`."""
+    if not is_bench(paths):
+        return default
+    try:
+        data = json.loads(read_text_retry(paths.home / BENCH_FILE, "utf-8-sig"))
+    except (OSError, ValueError):
+        return BENCH_DASHBOARD_PORT
+    port = data.get("dashboard_port") if isinstance(data, dict) else None
+    if type(port) is not int or port == default or not 1024 <= port <= 65535:
+        return BENCH_DASHBOARD_PORT
+    return port
+
+
+def test_mode(paths: Paths, *, fake_services: bool) -> dict[str, str] | None:
+    """What the dashboard's header says when something here is not real: `label` (the chip) and `detail` (its
+    tooltip); None on a real install. The widest case wins: all engines fake, then a bench, then one part."""
+    data = _runtime_data(paths)
+    rt = data if isinstance(data, dict) else {}
+    tts = rt.get("tts")
+    voice = isinstance(tts, dict) and tts.get("engine") == "fake"
+    footage = rt.get("fake_footage") is True
+    if fake_services or rt.get("dev_mode") is True:
+        return {"label": "Fake engines", "detail": "No story model, voice or graphics card is used: every "
+                "answer and video here is made by stand-ins for testing"}
+    parts = [p for p, on in (("the voice is a fake", voice), ("the footage is placeholder", footage)) if on]
+    if is_bench(paths):
+        real = "A test copy with its own data. It uses the real models and the real graphics card"
+        return {"label": "Test copy", "detail": f"{real}; {' and '.join(parts)}" if parts else real}
+    if voice:
+        return {"label": "Fake voice", "detail": f"For testing: {' and '.join(parts)}"}
+    if footage:
+        return {"label": "Placeholder footage", "detail": f"For testing: {parts[0]}"}
+    return None
+
+
+# pytest collects a function named test_* that a test module imports: these are not tests
+test_mode.__test__ = False  # pyright: ignore[reportFunctionMemberAccess]
 test_settings.__test__ = False  # pyright: ignore[reportFunctionMemberAccess]
 test_install.__test__ = False  # pyright: ignore[reportFunctionMemberAccess]

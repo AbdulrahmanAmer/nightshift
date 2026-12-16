@@ -89,8 +89,32 @@ from dev.prove_ctx import (  # noqa: E402
 )
 
 DEFAULT_PROOFS = ROOT / "proofs"
-DEFAULT_TOOLS = Path(r"D:\NightShift\refs\tools")
-DEFAULT_LOCK = Path(r"D:\NightShift\refs\departments\LAPTOP.lock")
+AUTHORING = Path(r"D:\NightShift\refs")  # the authoring PC's tools and its one lock; no other PC has them
+
+
+def default_tools() -> Path:
+    tools = AUTHORING / "tools"
+    return tools if tools.is_dir() else ROOT / "dev" / "kit" / "tools"
+
+
+def default_lock(home: Path) -> Path:
+    """The authoring PC's LAPTOP.lock, which its departments take by hand; elsewhere a lock in the install,
+    which `main` takes and gives back by itself."""
+    laptop = AUTHORING / "departments" / "LAPTOP.lock"
+    return laptop if laptop.parent.is_dir() else home / "run" / "prove.lock"
+
+
+def take_lock(path: Path, dept: str) -> bool:
+    """Write the lock for this run; False when somebody holds it already (their file is left alone)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with path.open("x", encoding="utf-8") as f:
+            f.write(f"{dept} | dev/prove.py | {now_iso()}\n")
+    except FileExistsError:
+        return False
+    return True
+
+
 KINDS = ("dev", "engine", "gpu", "any")  # gpu: the owner's real install (prove_ctx.install_kind; the GPU kit)
 NEEDS = ("engine",)
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
@@ -368,8 +392,8 @@ class Runner:
         *,
         runs: Path,
         proofs_dir: Path = DEFAULT_PROOFS,
-        tools: Path = DEFAULT_TOOLS,
-        lock_path: Path = DEFAULT_LOCK,
+        tools: Path | None = None,
+        lock_path: Path | None = None,
         no_window: bool = False,
         commit: str | None = None,
         ps: Callable[[Path, list[str], float], tuple[int, str]] = _default_ps,
@@ -382,8 +406,8 @@ class Runner:
         self.home = Path(home)
         self.runs = Path(runs)
         self.proofs_dir = Path(proofs_dir)
-        self.tools = Path(tools)
-        self.lock_path = Path(lock_path)
+        self.tools = Path(tools or default_tools())
+        self.lock_path = Path(lock_path or default_lock(Path(home)))
         self.no_window = no_window
         self.commit = commit if commit is not None else _git_commit()
         self.info = read_install(self.home)
@@ -691,10 +715,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--no-window", action="store_true", help="skip proofs that drive a page or a window")
     ap.add_argument("--runs", type=Path, help="evidence root (default: <home>\\..\\..\\runs)")
     ap.add_argument("--proofs-dir", type=Path, default=DEFAULT_PROOFS, help=argparse.SUPPRESS)
-    ap.add_argument("--tools", type=Path, default=Path(os.environ.get("NS_TOOLS_DIR", DEFAULT_TOOLS)))
-    ap.add_argument(
-        "--lock-file", type=Path, default=Path(os.environ.get("NS_LAPTOP_LOCK_FILE", DEFAULT_LOCK))
-    )
+    tools, lock = os.environ.get("NS_TOOLS_DIR"), os.environ.get("NS_LAPTOP_LOCK_FILE")
+    ap.add_argument("--tools", type=Path, default=Path(tools) if tools else None)
+    ap.add_argument("--lock-file", type=Path, default=Path(lock) if lock else None)
     ap.add_argument("--dept", help="REQUIRED to run: the department that holds LAPTOP.lock, yours")
     return ap
 
@@ -724,7 +747,21 @@ def main(argv: list[str] | None = None, *, runner_options: dict[str, Any] | None
     if not args.home.is_dir():
         print(f"prove.py: {args.home} is not a folder", file=sys.stderr)
         return 2
-    problem = lock_problem(args.lock_file, args.dept)
+    lock = args.lock_file or default_lock(args.home)
+    # a lock in the install is this runner's to take and give back; a named or a shared one is the caller's
+    own = args.lock_file is None and lock.parent == args.home / "run" and take_lock(lock, args.dept)
+    try:
+        return _run(args, proofs, chosen, lock, runner_options)
+    finally:
+        if own:
+            lock.unlink(missing_ok=True)
+
+
+def _run(
+    args: argparse.Namespace, proofs: list[Proof], chosen: list[Proof], lock: Path,
+    runner_options: dict[str, Any] | None,
+) -> int:
+    problem = lock_problem(lock, args.dept)
     if problem:
         print(f"prove.py: {problem}", file=sys.stderr)
         return 2
@@ -735,7 +772,7 @@ def main(argv: list[str] | None = None, *, runner_options: dict[str, Any] | None
             runs=runs,
             proofs_dir=args.proofs_dir,
             tools=args.tools,
-            lock_path=args.lock_file,
+            lock_path=lock,
             no_window=args.no_window,
             **(runner_options or {}),
         )

@@ -22,7 +22,7 @@ from installer.stage2.steps.s03_download_models import S03DownloadModels
 from installer.stage2.steps.s04_venvs import S04Venvs
 from installer.stage2.steps.s05_opencode_prewarm import S05OpencodePrewarm
 from installer.stage2.steps.s06_tune import S06Tune
-from installer.stage2.steps.s07_configs import S07Configs
+from installer.stage2.steps.s07_configs import S07Configs, apply_engine_test
 from installer.stage2.steps.s08_smoke import S08Smoke
 from installer.stage2.steps.s09_shortcuts_scheduler import S09ShortcutsScheduler
 from installer.stage2.steps.s10_summary import S10Summary
@@ -549,7 +549,7 @@ def test_s07_applies_the_engine_test_answers_to_an_existing_runtime_json(tmp_pat
     S07Configs().run(ctx)
     rt = load_runtime(ctx.paths)
     assert rt.fake_footage is True and rt.tts.engine == "fake" and rt.dev_mode is False
-    # the answer removed again: the footage switch follows it, the voice engine is left as it is
+    # the answer removed again: the footage switch and the voice engine follow it
     ctx2 = make_test_context(
         tmp_path / "again", raw_answers=example_answers(allow_cpu=True), resolve=True, dev_mode=False,
         preflight={"profile": "cpu-dev"},
@@ -557,4 +557,19 @@ def test_s07_applies_the_engine_test_answers_to_an_existing_runtime_json(tmp_pat
     save_runtime(ctx2.paths, rt)
     S07Configs().run(ctx2)
     rt2 = load_runtime(ctx2.paths)
-    assert rt2.fake_footage is False and rt2.tts.engine == "fake"
+    assert rt2.fake_footage is False and rt2.tts.engine == "qwentts"
+
+
+def test_taking_the_fake_voice_answer_back_brings_the_real_voice_engine_back(tmp_path: Path):
+    ctx = make_test_context(
+        tmp_path / "r", raw_answers=example_answers(allow_cpu=True), resolve=True,
+        dev_mode=False, preflight={"profile": "cpu-dev"},
+    )
+    rt = build_runtime(ctx)
+    rt.tts.engine = "fake"                  # what an earlier engine test left in runtime.json
+    apply_engine_test(ctx, rt)
+    assert rt.tts.engine == "qwentts"
+    rt.tts.engine = "fake"
+    ctx.set_flag("tts_fallback", True)
+    apply_engine_test(ctx, rt)
+    assert rt.tts.engine == "reference"

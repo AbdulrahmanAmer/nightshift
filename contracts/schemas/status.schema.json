@@ -512,6 +512,26 @@
       },
       "title": "StatusService",
       "type": "object"
+    },
+    "StatusTestMode": {
+      "additionalProperties": false,
+      "description": "Sent only when something here is not real (`devmode.test_mode`): the header shows `label`.",
+      "properties": {
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "detail": {
+          "title": "Detail",
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "detail"
+      ],
+      "title": "StatusTestMode",
+      "type": "object"
     }
   },
   "additionalProperties": false,
@@ -689,6 +709,17 @@
       "anyOf": [
         {
           "$ref": "#/$defs/GpuStatus"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "test_mode": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/StatusTestMode"
         },
         {
           "type": "null"

@@ -748,7 +748,8 @@ def test_the_settings_page_follows_an_update_to_the_new_version_and_gives_up_aft
 def test_demo_mode_starts_only_when_there_is_no_backend():
     src = (SRC / "lib" / "api.ts").read_text(encoding="utf-8")
     assert "if (this.answered || !noBackend(e)) throw e;" in src
-    assert "e instanceof TypeError" in src and "e.status === 404" in src  # nothing listens; the static demo server says 404
+    assert "e.status === 404" in src  # the static demo server says 404
+    assert "e instanceof TypeError" not in src  # a call that does not get through is an engine starting: asked again
     assert 'throw new Error(String(res.status))' not in src  # a 500/503 while the service restarts is no reason for sample data
 
 

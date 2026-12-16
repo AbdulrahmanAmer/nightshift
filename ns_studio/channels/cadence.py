@@ -311,7 +311,7 @@ def _kit_night_job(paths: Paths, db: Db, now: datetime) -> DailyJob | None:
         return any(
             line.get("channel") == KIT_CHANNEL and line.get("kind") in ("job_end", "stage", "acquire")
             and lo <= _aware(str(line.get("at"))) < hi
-            for line in ledger.read(paths, months=1)
+            for line in ledger.read(paths, months=None)  # the window may lie in an older month's file
         )  # fmt: skip
 
     try:

@@ -47,7 +47,7 @@ from typing import Any
 
 from ns_common import first_start
 from ns_common.atomic import read_text_retry, write_text_atomic
-from ns_common.devmode import is_dev
+from ns_common.devmode import is_bench, is_dev
 from ns_common.logging import NsLogger
 from ns_common.paths import Paths
 from ns_common.singleton import AlreadyRunning, FileLock
@@ -291,6 +291,9 @@ def start(
     say = log or NsLogger("launch_reach", paths.logs)
 
     def work() -> None:
+        if is_bench(paths):  # no shortcut, task or command of this PC is a bench's
+            say.info("launch_reach_skipped", "a bench home")
+            return
         try:
             run(paths, app, log=say)
         except RealMachineUnderTest as e:

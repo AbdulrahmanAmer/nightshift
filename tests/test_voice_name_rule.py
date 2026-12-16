@@ -14,7 +14,8 @@ from installer.stage2.steps.s01_questions import S01Questions
 from installer.stage2.steps.s07_configs import channel_from_answers, pending_voice_file, queue_voice
 from installer.stage2.testing import FakeUi, example_answers, make_test_context
 from ns_common import models as m
-from ns_studio import jobs, voice_setup
+from ns_studio import voice_setup
+from tests.helpers import open_test_env
 
 SPACED = {"mode": "design", "description": "a warm, slow baritone", "name": "Night Narrator", "speaker": None}
 
@@ -97,7 +98,7 @@ def test_the_suggested_name_gets_through_setup_and_the_voice_is_created(tmp_path
     home_cfg = tmp_home / "config"
     home_cfg.mkdir(parents=True, exist_ok=True)
     (home_cfg / "pending_voice.json").write_text(json.dumps(queued), encoding="utf-8")
-    env = jobs.open_env(frozenset({"llm"}))
+    env = open_test_env(frozenset({"llm"}))
     post = Recorder(env.paths.models_tts_voices)
     assert voice_setup.apply_pending(env, post=post) == "Night-Narrator"
     assert (env.paths.models_tts_voices / "Night-Narrator" / "voice.json").is_file()

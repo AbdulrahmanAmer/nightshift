@@ -5,11 +5,13 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from ns_common.acquire import DevAcquirer
 from ns_common.config import save_channel
 from ns_common.db import Db, new_job_id
 from ns_common.logging import NsLogger
 from ns_common.models import Channel, Combo, Runtime
 from ns_common.paths import Paths
+from ns_studio import jobs
 from ns_studio.context import FAKEABLE, JobContext, build_services
 
 
@@ -71,7 +73,9 @@ def make_ctx(
     paths.ensure()
     channel = channel or make_channel()
     runtime = Runtime.default("cpu-dev")
-    services = build_services(runtime, fake=set(FAKEABLE) if fake is None else fake, paths=paths)
+    services = build_services(
+        runtime, fake=set(FAKEABLE) if fake is None else fake, paths=paths, acquirer=DevAcquirer(runtime)
+    )  # no test starts the engine for the services it leaves real
     db = Db(paths.db_path)
     db.migrate()
     if channel_row:
@@ -190,3 +194,11 @@ class InProcessRunner:
         no_supervisor = {**args, "supervisor_url": None}  # fakes never acquire: no supervisor HTTP
         with mock.patch.object(studio_job, "emit", capture):
             return studio_job.HANDLERS[kind](no_supervisor)
+
+
+def open_test_env(fake: frozenset[str], **kw: Any) -> jobs.Env:
+    """`jobs.open_env` for a test that leaves some services real (their clients are replaced or recorded): no
+    engine is asked for them, the in-memory `DevAcquirer` hands out the ports."""
+    env = jobs.open_env(fake, **kw)
+    env.services.acquirer = DevAcquirer(env.runtime)
+    return env

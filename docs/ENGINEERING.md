@@ -370,6 +370,6 @@ The zip serves both a fresh install and `ns update`. The spec's `nightshift-app-
 
 **Continuing on the GPU machine after M0.** Once M0 is green the default stays zip-based. If the partner agrees, the codebase may also continue on the GPU PC:
 - Clone the GitHub repo into `D:\NightShift` over the extracted zip (`install_state.app_path` is unchanged); `uv sync` re-syncs the venvs; `ns update` keeps `.git`, `config\` and untracked data.
-- On that machine only, Claude Code may run `ns verify`, `ns tune`, real-model jobs, `dev\run_services_dev.ps1` and local pytest. This is the single exception to section 1 rule 13, and CI remains the merge authority.
+- On that machine only, Claude Code may run `ns verify`, `ns tune`, real-model jobs, the real GPU bench (`dev\bench.py`, docs/DEV_MODE.md) and local pytest. This is the single exception to section 1 rule 13, and CI remains the merge authority.
 - Hardware measurements, calibration CSVs and prompt experiments are committed as JSON or CSV under `docs/hardware/`; code changes still follow section 5.
 - A hardware-only question that stalls CI-based work may be answered there; the finding is then fed back into fakes and tests so CI covers it next time.

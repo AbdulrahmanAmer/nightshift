@@ -11,10 +11,11 @@ import pytest
 from typer.testing import CliRunner
 
 from ns_common.errors import NsError
-from ns_studio import jobs, voice_setup
+from ns_studio import voice_setup
 from ns_studio.cli import app
 from ns_tts.audio import write_wav
 from ns_tts.voices import VoiceLibrary
+from tests.helpers import open_test_env
 
 runner = CliRunner()
 SR = 24000
@@ -52,7 +53,7 @@ class Recorder:
 
 
 def test_design_goes_through_the_tts_tenant_and_the_design_route(tmp_home: Path):
-    env = jobs.open_env(frozenset({"llm"}))  # a dev acquirer, real TTS client settings
+    env = open_test_env(frozenset({"llm"}))  # a dev acquirer, real TTS client settings
     post = Recorder(env.paths.models_tts_voices)
     folder = voice_setup.design_voice(env, "night-voice", "warm, slow, older man", post=post)
     assert folder == env.paths.models_tts_voices / "night-voice"
@@ -64,7 +65,7 @@ def test_design_goes_through_the_tts_tenant_and_the_design_route(tmp_home: Path)
 
 
 def test_tts_is_released_when_the_service_refuses(tmp_home: Path):
-    env = jobs.open_env(frozenset({"llm"}))
+    env = open_test_env(frozenset({"llm"}))
 
     def refuse(base_url: str, route: str, body: dict[str, Any]) -> dict[str, Any]:
         raise NsError("NS-E310", "model missing")
@@ -75,7 +76,7 @@ def test_tts_is_released_when_the_service_refuses(tmp_home: Path):
 
 
 def test_clone_sends_the_checked_recording_its_words_and_the_consent(tmp_home: Path):
-    env = jobs.open_env(frozenset({"llm"}))
+    env = open_test_env(frozenset({"llm"}))
     post = Recorder(env.paths.models_tts_voices)
     voice_setup.clone_voice(
         env, "me", recording(tmp_home), " Hello there, this is me. ", rights_confirmed=True, post=post
@@ -87,7 +88,7 @@ def test_clone_sends_the_checked_recording_its_words_and_the_consent(tmp_home: P
 
 
 def test_clone_needs_consent_and_a_good_recording(tmp_home: Path):
-    env = jobs.open_env(frozenset({"llm"}))
+    env = open_test_env(frozenset({"llm"}))
     post = Recorder(env.paths.models_tts_voices)
     with pytest.raises(NsError) as e1:
         voice_setup.clone_voice(env, "me", recording(tmp_home), "hi there", rights_confirmed=False, post=post)
@@ -106,7 +107,7 @@ def test_clone_needs_consent_and_a_good_recording(tmp_home: Path):
 
 
 def test_bad_and_taken_names_are_refused(tmp_home: Path):
-    env = jobs.open_env(frozenset({"llm"}))
+    env = open_test_env(frozenset({"llm"}))
     post = Recorder(env.paths.models_tts_voices)
     with pytest.raises(NsError):
         voice_setup.design_voice(env, "bad name!", "calm", post=post)
@@ -140,7 +141,7 @@ def queue(home: Path, **req: Any) -> Path:
 
 
 def test_apply_pending_creates_the_designed_voice_and_forgets_the_request(tmp_home: Path):
-    env = jobs.open_env(frozenset({"llm"}))
+    env = open_test_env(frozenset({"llm"}))
     f = queue(tmp_home, channel="c", mode="design", name="c-voice", description="gentle narrator")
     post = Recorder(env.paths.models_tts_voices)
     assert voice_setup.apply_pending(env, post=post) == "c-voice"
@@ -149,7 +150,7 @@ def test_apply_pending_creates_the_designed_voice_and_forgets_the_request(tmp_ho
 
 
 def test_apply_pending_clone_and_failure_keeps_the_request(tmp_home: Path):
-    env = jobs.open_env(frozenset({"llm"}))
+    env = open_test_env(frozenset({"llm"}))
     f = queue(
         tmp_home, channel="c", mode="clone", name="c-voice", ref_audio_path=str(recording(tmp_home)),
         ref_text="hello there friend", rights_confirmed=True,
@@ -166,7 +167,7 @@ def test_apply_pending_clone_and_failure_keeps_the_request(tmp_home: Path):
 
 
 def test_apply_pending_drops_a_request_whose_voice_already_exists(tmp_home: Path):
-    env = jobs.open_env(frozenset({"llm"}))
+    env = open_test_env(frozenset({"llm"}))
     made = env.paths.models_tts_voices / "c-voice"
     made.mkdir(parents=True)
     (made / "voice.json").write_text("{}", encoding="utf-8")
@@ -176,7 +177,7 @@ def test_apply_pending_drops_a_request_whose_voice_already_exists(tmp_home: Path
 
 
 def test_a_cloned_request_without_consent_is_refused(tmp_home: Path):
-    env = jobs.open_env(frozenset({"llm"}))
+    env = open_test_env(frozenset({"llm"}))
     wav = str(recording(tmp_home))
     queue(tmp_home, mode="clone", name="c-voice", ref_audio_path=wav, ref_text="hi there")
     with pytest.raises(NsError) as ei:
@@ -221,7 +222,7 @@ def test_a_real_run_creates_the_queued_voice_first_and_only_warns_on_failure(
 ):
     from ns_studio import cli
 
-    env = jobs.open_env(frozenset({"llm"}), light=False)
+    env = open_test_env(frozenset({"llm"}), light=False)
     queue(tmp_home, mode="design", name="c-voice", description="soft")
     monkeypatch.setattr(voice_setup, "apply_pending_report", lambda e, **kw: voice_setup.Applied("c-voice"))
     env.fake = frozenset()  # as in a real run
@@ -246,7 +247,7 @@ def test_a_failing_voice_setup_leaves_one_note_on_a_dev_install_across_three_run
     from ns_studio import cli
     from ns_supervisor import notify
 
-    env = jobs.open_env(frozenset({"llm"}), light=False)
+    env = open_test_env(frozenset({"llm"}), light=False)
     runtime = tmp_home / "config" / "runtime.json"
     data = json.loads(runtime.read_text(encoding="utf-8")) if runtime.is_file() else {}
     runtime.write_text(json.dumps({**data, "dev_mode": True}), encoding="utf-8")

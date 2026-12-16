@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import NoReturn
 
 from installer.stage2 import shortcut_owner
-from ns_common.devmode import is_dev
+from ns_common.devmode import is_bench, is_dev
 from ns_common.errors import describe
 from ns_common.logging import NsLogger
 from ns_common.paths import Paths
@@ -511,7 +511,12 @@ def _locked(paths: Paths, wait_s: float | None = None) -> Iterator[None]:
     While it is held the file cannot vanish (the open handle keeps it); an error on release is swallowed,
     since the change is done and Windows drops the lock with the handle. An `OSError` from the body is
     `ScheduleFileError` too (`_own_files`).
+
+    A bench home is refused here, before the lock: every change to the task passes this one place, and the
+    PC has one task, which is never a bench's.
     """
+    if is_bench(paths):
+        raise ScheduleError("this is a bench home: it never changes this PC's nightly task")
     lock = FileLock(lock_file(paths))
     deadline = time.monotonic() + (LOCK_WAIT_S if wait_s is None else wait_s)
     while True:
@@ -1205,7 +1210,7 @@ def sync_record(
     `read` replaces the look itself (setup runs PowerShell through its own runner, before the programs that
     hold `ns` exist); it raises `ScheduleError` when Windows did not answer.
     """
-    if is_dev(paths) or read_schedule_mode(paths) == MODE_DISABLED:
+    if is_dev(paths) or is_bench(paths) or read_schedule_mode(paths) == MODE_DISABLED:
         return False
     f = schedule_file(paths)
 

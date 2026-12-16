@@ -544,7 +544,7 @@ def test_every_route_reads_the_one_record(tmp_home: Path, windows: FakeWindows):
             "settings": (settings["schedule_registered"], settings["schedule_mode"], settings["next_run"]),
             "engine": nxt.isoformat(timespec="minutes") if nxt else None,
             "plan": tonight_plan(state).get("automatic_runs", {}).get("on"),
-            "assistant": prompt.live_state(dash),
+            "assistant": prompt.live_state(dash).split(" | ", 1)[1],  # without its clock, which ticks
             "supervisor": read_run_time(paths),  # `Supervisor.run_due_soon` and 0.1.14's updater
         }
 

@@ -309,11 +309,14 @@ def _tts(rt: Runtime, paths: Paths) -> ServiceDef:
 
 def _dashboard(paths: Paths) -> ServiceDef:
     cmd = [venv_python(paths, "supervisor"), "-m", "ns_dashboard.server"]
+    port = devmode.dashboard_port(paths, DASHBOARD_PORT)
+    if port != DASHBOARD_PORT:  # a bench home runs beside an install
+        cmd += ["--port", str(port)]
     return ServiceDef(
         name="dashboard",
         cmd=cmd,
         host="127.0.0.1",
-        port=DASHBOARD_PORT,
+        port=port,
         health_path="/api/health",     # the dashboard's routes all live under /api (first dev-mode launch)
         gpu=False,
         persistent=True,
