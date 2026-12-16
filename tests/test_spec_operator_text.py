@@ -623,7 +623,8 @@ def test_retry_from_where_it_stopped_is_refused_for_a_paused_channel_and_the_tex
     cls = svc_jobs.JobsService
     err = tsx("ui/JobError.tsx")
     words = tsx("lib/jobWords.ts")  # what the card's button says and when it is there
-    assert "Retry from where it stopped" in words and 'j.kind === "run"' in words and "studio_job_ids" in words
+    assert "Retry from where it stopped" in words and "studio_job_ids" in words
+    assert 'j.kind === "run"' in words
     assert "retryView(j)" in err
     assert "<JobError" in tsx("pages/Create.tsx") and "<JobError" in tsx("pages/Queue.tsx")
     server = (ROOT / "ns_dashboard" / "server.py").read_text(encoding="utf-8")
