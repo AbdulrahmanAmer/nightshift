@@ -122,6 +122,7 @@
     }
   },
   "additionalProperties": false,
+  "description": "``ns_common`` Answers plus the installer-only fields (change request CR-C1-2).",
   "properties": {
     "channel": {
       "$ref": "#/$defs/AnswersChannel"
@@ -311,11 +312,68 @@
       ],
       "default": null,
       "title": "Nightly"
+    },
+    "include_voicedesign": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Include Voicedesign"
+    },
+    "fake_voice": {
+      "default": false,
+      "title": "Fake Voice",
+      "type": "boolean"
+    },
+    "fake_footage": {
+      "default": false,
+      "title": "Fake Footage",
+      "type": "boolean"
+    },
+    "tiny_story": {
+      "default": false,
+      "title": "Tiny Story",
+      "type": "boolean"
+    },
+    "fake_gpu": {
+      "default": false,
+      "title": "Fake Gpu",
+      "type": "boolean"
+    },
+    "nightly_seen": {
+      "anyOf": [
+        {
+          "pattern": "^(new|off|on@([01]\\d|2[0-3]):[0-5]\\d)$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Nightly Seen"
+    },
+    "shortcuts_here": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Shortcuts Here"
     }
   },
   "required": [
     "channel"
   ],
-  "title": "Answers",
+  "title": "InstallerAnswers",
   "type": "object"
 }

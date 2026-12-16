@@ -54,7 +54,10 @@ class LlmClient:
         except httpx.HTTPError as e:
             raise NsError("NS-E301", str(e), url=self.base_url) from e
         try:
-            return strip_thinking(r.json()["choices"][0]["message"]["content"])
+            choice = r.json()["choices"][0]
+            if schema is None and choice.get("finish_reason") == "length":
+                raise NsError("NS-E302", f"the model's text was cut at its limit of {max_tokens} tokens")
+            return strip_thinking(choice["message"]["content"])
         except (KeyError, IndexError, ValueError) as e:
             raise NsError("NS-E301", f"malformed response: {e}") from e
 

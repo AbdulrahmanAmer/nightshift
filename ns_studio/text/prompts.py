@@ -339,6 +339,10 @@ def _common_vars(ctx: JobContext) -> dict[str, Any]:
 
 
 BASE_TEMPERATURE = 0.8  # the LLM clients' default
+#: Prompts that judge instead of write. They stay cool on every pass, a regeneration too: at 0.8 the real
+#: model scored one unchanged story between 5.1 and 7.1 (GPU bench, 2026-12-16).
+JUDGE_TEMPERATURE = 0.2
+JUDGES = frozenset({"critic"})
 RETRY_TEMPERATURE_STEP = 0.15
 MAX_TEMPERATURE = 1.1
 
@@ -348,8 +352,11 @@ def attempt_temperature(attempt: int) -> float:
     return round(min(MAX_TEMPERATURE, BASE_TEMPERATURE + RETRY_TEMPERATURE_STEP * attempt), 2)
 
 
-def attempt_kwargs(ctx: JobContext) -> dict[str, Any]:
-    """Extra LLM arguments for a regenerated job; empty on the first pass so clients keep their defaults."""
+def attempt_kwargs(ctx: JobContext, name: str = "") -> dict[str, Any]:
+    """Extra LLM arguments of prompt `name`: a judge is always cool, a regenerated job writes hotter; empty
+    on a first pass so clients keep their defaults."""
+    if name in JUDGES:
+        return {"temperature": JUDGE_TEMPERATURE}
     return {"temperature": attempt_temperature(ctx.attempt)} if ctx.attempt else {}
 
 
@@ -384,7 +391,7 @@ def call_json(
             user=user,
             schema=PROMPT_SCHEMAS[schema_key],
             thinking=p.thinking,
-            **attempt_kwargs(ctx),
+            **attempt_kwargs(ctx, name),
             **({"max_tokens": max_tokens} if max_tokens else {}),
         ),
     )
@@ -404,7 +411,7 @@ def call_text(ctx: JobContext, name: str, *, fixture: str | None = None, **vars:
             system=system,
             user=user,
             thinking=p.thinking,
-            **attempt_kwargs(ctx),
+            **attempt_kwargs(ctx, name),
         ),
     )
 

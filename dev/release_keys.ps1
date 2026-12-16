@@ -8,6 +8,7 @@
 # What it does, in this order, and what is true when it stops at each point:
 #   1. checks (nothing changed when one fails): ns_common\release_keys.py pins no key yet; the backup folder
 #      exists, is not inside this checkout and holds no backup key file yet; Python and gh are there; gh is signed in
+#      and names the repository (gh repo view)
 #   2. makes two Ed25519 private keys in memory (32 random bytes each) and asks dev\sign_release.py
 #      --public-key for their public halves (the private key goes to it on stdin, never as an argument)
 #   3. gives the PRIMARY private key to `gh secret set NS_RELEASE_SIGNING_KEY` on stdin: it is never written
@@ -34,7 +35,6 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $OutputEncoding = New-Object System.Text.ASCIIEncoding
-$Repo = "AbdulrahmanAmer/nightshift"
 $SecretName = "NS_RELEASE_SIGNING_KEY"
 $BackupName = "nightshift-release-backup-key.txt"
 $Unchanged = "Nothing was changed."
@@ -146,6 +146,12 @@ if (-not (Get-Command $GhExe -ErrorAction SilentlyContinue)) {
 Invoke-Native { & $GhExe auth status } | Out-Null
 if ($LASTEXITCODE -ne 0) {
     Stop-Here "gh is not signed in to GitHub. Run 'gh auth login', then run this again. $Unchanged"
+}
+# The repository is the one gh names for this checkout (its git remote), so no account name is written here
+# and a fork or a moved repository gets its own secret.
+$Repo = (@(Invoke-Native { & $GhExe repo view --json nameWithOwner --jq .nameWithOwner }) -join "").Trim()
+if (($LASTEXITCODE -ne 0) -or ($Repo -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$')) {
+    Stop-Here "gh could not say which GitHub repository this checkout is ('gh repo view' failed). Run this from the Nightshift repository with a GitHub remote, then run it again. $Unchanged"
 }
 
 # ---- 2. two private keys, in memory only; their public halves from the shipped code

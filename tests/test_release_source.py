@@ -39,8 +39,8 @@ runner = CliRunner()
 VAR = "NS_RELEASE_SOURCE"
 ORIGIN = "http://127.0.0.1:8765"  # nothing listens there: `Net` answers in process
 SOURCE = f"{ORIGIN}/repos/x/releases/latest"
-GITHUB_LATEST = "https://api.github.com/repos/AbdulrahmanAmer/nightshift/releases/latest"
-GITHUB_ASSETS = "https://github.com/AbdulrahmanAmer/nightshift/releases/download"
+GITHUB_LATEST = f"https://api.github.com/repos/{releases.REPO}/releases/latest"
+GITHUB_ASSETS = f"https://github.com/{releases.REPO}/releases/download"
 FAKE_V, GITHUB_V = "99.1.0", "99.9.9"
 ZIP, GITHUB_ZIP = b"PK-the-candidate-the-fake-serves", b"PK-the-release-on-github"
 NOW = datetime(2026, 11, 20, 3, 0, tzinfo=UTC)
@@ -800,7 +800,7 @@ def test_the_fake_github_serves_a_folder_to_the_real_client(tmp_path: Path, monk
     thread.start()
     try:
         port = srv.server_address[1]
-        source = f"http://127.0.0.1:{port}/repos/AbdulrahmanAmer/nightshift/releases/latest"
+        source = f"http://127.0.0.1:{port}/repos/{releases.REPO}/releases/latest"
         install(tmp_path, monkeypatch, DEV, source=source)
         rel = releases.fetch_latest()  # the product's own client, over a real socket
         assert rel.version == FAKE_V and rel.digest == sha(ZIP)  # the newest zip of the folder, final over rc
@@ -822,7 +822,7 @@ def test_the_fake_github_serves_a_folder_to_the_real_client(tmp_path: Path, monk
             f.unlink()
         assert refusal(releases.fetch_latest) == "NS-E118"
         paths_seen = [p for _m, p in srv.seen]
-        assert paths_seen[0] == "/repos/AbdulrahmanAmer/nightshift/releases/latest"
+        assert paths_seen[0] == f"/repos/{releases.REPO}/releases/latest"
         assert f"/download/{name}" in paths_seen and f"/download/{name}.sha256" in paths_seen
         # on a normal install the same variable sends nothing to the fake
         install(tmp_path, monkeypatch, NORMAL, source=source, name="normal")

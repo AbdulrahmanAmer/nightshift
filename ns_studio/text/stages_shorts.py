@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import random
 import re
+from collections.abc import Callable
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -13,7 +15,7 @@ from ns_common.embed_client import cosine, embed_window, from_blob, to_blob
 from ns_common.errors import NsError
 from ns_common.models import Idea, Part, Seo, VisualBeat
 from ns_common.pacing import PAUSE_PER_WORD_S, SHORT_QC_MARGIN
-from ns_common.textstats import est_seconds, split_sentences, word_count
+from ns_common.textstats import est_seconds, fk_grade, split_sentences, word_count
 from ns_studio.context import JobContext
 from ns_studio.policy.meta import policy_list
 from ns_studio.stages import Tenant, register
@@ -31,8 +33,16 @@ from ns_studio.text.budget import (
 from ns_studio.text.idea_redraw import next_unused_idea
 from ns_studio.text.prompts import RUBRIC_KEYS, call_json, call_text, parse_model
 from ns_studio.text.seo import finalize_seo
-from ns_studio.text.story_profile import profile_of
-from ns_studio.text.validators import Violation, check_banned, load_banned, raise_if, validate_story
+from ns_studio.text.story_profile import NORMAL, profile_of
+from ns_studio.text.validators import (
+    STYLE_RULES,
+    Violation,
+    check_banned,
+    load_banned,
+    must_fix,
+    raise_if,
+    validate_story,
+)
 from ns_studio.voice_wpm import job_wpm
 
 __all__ = [
@@ -125,6 +135,19 @@ def pick_idea(ctx: JobContext, survivors: list[tuple[dict[str, Any], Any]]) -> t
     return staying[max(0, min(int(j["index"]), len(staying) - 1))]
 
 
+def told_ideas(ctx: JobContext) -> list[list[float]]:
+    """The embeddings a new idea must not repeat: the channel's last 50 ideas that became a video the owner
+    kept, belong to this job, or wait in the idea bank. An idea whose job ended early was never told."""
+    rows = ctx.db.query(
+        "select i.embedding from ideas i where i.channel=? and i.embedding is not null and "
+        "(i.job_id is null or i.job_id=? or exists "
+        "(select 1 from outputs o where o.job_id=i.job_id and o.status != 'rejected')) "
+        "order by i.idea_id desc limit 50",
+        (ctx.channel.slug, ctx.job_id),
+    )
+    return [from_blob(r["embedding"]) for r in rows]
+
+
 def now_iso() -> str:
     """Current UTC time as an ISO-8601 string (for DB rows)."""
     return datetime.now(UTC).isoformat()
@@ -137,6 +160,41 @@ def critic_numbers(critique: dict[str, Any]) -> tuple[float, float]:
     except (KeyError, TypeError, ValueError) as e:
         raise NsError("NS-E302", f"critic answer lacks rubric scores: {e}") from e
     return sum(scores) / len(scores), min(scores)
+
+
+@dataclass(frozen=True)
+class Scored:
+    """One version of a text with what the critic said about it."""
+
+    text: str
+    critique: dict[str, Any]
+    avg: float
+    low: float
+
+    def passes(self, bar: float) -> bool:
+        return self.avg >= bar and self.low >= 6
+
+    def better_than(self, other: Scored | None) -> bool:
+        return other is None or (self.avg, self.low) > (other.avg, other.low)
+
+
+def story_brief(ctx: JobContext) -> dict[str, Any]:
+    """What a rewrite must not lose: the premise, the twist, the beats and the ending (`revise.md`); a part
+    that cannot be read is left out."""
+    def read(name: str) -> dict[str, Any]:
+        try:
+            data = ctx.read_json(name)
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    idea, plan = read("idea.json"), read("plan.json")
+    return {
+        "premise": str(idea.get("premise") or "").strip(),
+        "twist": str(idea.get("twist") or "").strip(),
+        "beats": _plan_beats(ctx),
+        "ending": str(plan.get("ending_line_idea") or "").strip(),
+    }
 
 
 # --- length repair inside the critic loops (card story-robust S1, S2, S6) ---------------------------------
@@ -432,7 +490,7 @@ class IdeasStage:
         if aside:
             _tell_nightly(ctx, aside, "a new idea of its own")
         rows = ctx.db.query(
-            "select premise, embedding from ideas where channel=? order by idea_id desc limit 50",
+            "select premise from ideas where channel=? order by idea_id desc limit 50",
             (ctx.channel.slug,),
         )
         out = call_json(
@@ -441,7 +499,7 @@ class IdeasStage:
         ideas = [parse_model(Idea, i, "idea").model_dump() for i in out["ideas"]]
         ctx.write_json("ideas_all.json", ideas)
         vecs = ctx.services.embed.embed([i["premise"] for i in ideas])
-        past = [from_blob(r["embedding"]) for r in rows if r["embedding"]]
+        past = told_ideas(ctx)
         survivors = [
             (i, v)
             for i, v in zip(ideas, vecs, strict=True)
@@ -499,8 +557,113 @@ class DraftStage:
     def run(self, ctx: JobContext) -> None:
         """Write `story.json` = {text, word_count, revisions: 0}."""
         plan = ctx.read_json("plan.json")
-        text = call_text(ctx, "story_draft", plan=plan, budget=ideas_budget(ctx)).strip()
+        text = write_draft(ctx, plan, ideas_budget(ctx))
         ctx.write_json("story.json", {"text": text, "word_count": word_count(text), "revisions": 0})
+
+
+#: Measured on the real model (GPU bench, 2026-12-16, 20 drafts of four ideas): a draft takes 4 s and a score
+#: about 20 s; 19 of the 20 were too long, 6 scored 8 or more, and a rewrite rarely scored above its draft.
+MAX_SCORED_DRAFTS = 5
+MAX_DRAFTS = 12  # with the ones never scored because they break a rule, most often the length
+
+
+def style_fixes(text: str, violations: list[Violation]) -> list[str]:
+    """What a rewrite is asked to change for the style rules; nothing for a text that reads easily."""
+    asks = {
+        "sentence_length": "Split every sentence of more than 30 words. The first one: ",
+        "banned_phrase": "Replace these worn phrases with your own words: ",
+        "opening_similarity": "Open with a different first line; an earlier story opens almost the same: ",
+    }
+    if fk_grade(text) > NORMAL.grade_hi:
+        asks["reading_level"] = "Say it in simpler words and shorter sentences, for a listener: "
+    return [asks[v.rule] + v.detail for v in violations if v.rule in asks]
+
+
+def note_style(ctx: JobContext, violations: list[Violation], **where: Any) -> None:
+    """Log the style rules a kept text still breaks. They never end a job."""
+    said = [f"{v.rule}: {v.detail}" for v in violations if v.rule in STYLE_RULES]
+    if said:
+        ctx.log.info("style_note", "; ".join(said), job_id=ctx.job_id, **where)
+
+
+def polish_style(
+    ctx: JobContext,
+    now: Scored,
+    budget: Budget,
+    check: Callable[[str], list[Violation]],
+    *,
+    brief: dict[str, Any],
+    critic_vars: dict[str, Any],
+    **where: Any,
+) -> Scored:
+    """One rewrite of a passed text for the style rules it breaks; the old text stays unless the new one fits
+    its window, breaks fewer of them and still meets the critic's bar."""
+    found = check(now.text)
+    fixes = style_fixes(now.text, found)
+    if fixes:
+        text = call_text(
+            ctx, "revise", story=now.text, fixes=fixes, brief=brief, **window_vars(now.text, budget)
+        ).strip()
+        after = check(text) if text else found
+        if text and not must_fix(after) and len(style_fixes(text, after)) < len(fixes):
+            critique = call_json(ctx, "critic", story=text, banned=load_banned(), **critic_vars)
+            new = Scored(text, critique, *critic_numbers(critique))
+            if new.passes(ctx.channel.critic_bar):
+                now, found = new, after
+    note_style(ctx, found, **where)
+    return now
+
+
+def write_draft(ctx: JobContext, plan: dict[str, Any], budget: Budget, ask: float = 1.0) -> str:
+    """One draft from the beat sheet; `ask` scales the length the writer is asked for."""
+    if ask != 1.0:
+        budget = replace(
+            budget, words=round(budget.words * ask), min_words=round(budget.min_words * ask),
+            max_words=round(budget.max_words * ask),
+        )  # fmt: skip
+    return call_text(ctx, "story_draft", plan=plan, budget=budget).strip()
+
+
+def best_draft(
+    ctx: JobContext, text: str, budget: Budget, check: Callable[[str], list[Violation]]
+) -> Scored | None:
+    """Up to `MAX_SCORED_DRAFTS` drafts of the same plan, `text` first: the first that meets the bar, else the
+    best; None when none kept the rules (`check`), or when there is no plan to write another from.
+
+    A draft outside its window is not scored, and corrects what the next is asked for by how far it missed.
+    The style rules are settled later (`polish_style`). A writer that repeats itself word for word (the
+    stand-in) ends it."""
+    try:
+        plan = ctx.read_json("plan.json")
+    except (OSError, ValueError):
+        return None
+    best: Scored | None = None
+    seen: set[str] = set()
+    ask, scored = 1.0, 0
+    for n in range(1, MAX_DRAFTS + 1):
+        seen.add(text)
+        broken = check(text)
+        ctx.log.info(
+            "draft", n=n, words=word_count(text), asked=round(budget.words * ask),
+            kept=not must_fix(broken), broken=[str(v) for v in broken][:3], job_id=ctx.job_id,
+        )  # fmt: skip
+        if not must_fix(broken):
+            critique = call_json(ctx, "critic", story=text, banned=load_banned())
+            this = Scored(text, critique, *critic_numbers(critique))
+            ctx.log.info("critic", avg=this.avg, low=this.low, attempt=scored, job_id=ctx.job_id)
+            scored += 1
+            if this.better_than(best):
+                best = this
+            if this.passes(ctx.channel.critic_bar):
+                return this
+        elif not in_window(text, budget):
+            ask = min(1.5, max(0.5, ask * budget.words / max(1, word_count(text))))
+        if scored >= MAX_SCORED_DRAFTS or n == MAX_DRAFTS:
+            break
+        text = write_draft(ctx, plan, budget, ask)
+        if text in seen:
+            break
+    return best
 
 
 def _plan_beats(ctx: JobContext) -> list[str]:
@@ -524,7 +687,8 @@ class CriticReviseStage:
     outputs: tuple[str, ...] = ("story.json", "critic.json")
 
     def run(self, ctx: JobContext) -> None:
-        """Critique, revise up to twice, validate (NS-E303) and persist; NS-E304 if the bar is not met.
+        """Choose the best of several drafts, revise it up to twice if none meets the bar, validate (NS-E303)
+        and persist; NS-E304 if the bar is not met.
 
         Card story-robust S1, S2: every `revise` is told the story's window and its length now. A story that
         meets the bar but lies outside its window (a rewrite or the first draft) gets a length repair, at
@@ -539,6 +703,7 @@ class CriticReviseStage:
         budget = ideas_budget(ctx)
         revisions = repairs = attempt = 0
         critique: dict[str, Any] = {}
+        best: Scored | None = None
         past = [
             r["opening_line"]
             for r in ctx.db.query(
@@ -549,11 +714,23 @@ class CriticReviseStage:
         ]
         if is_dev(ctx.paths):
             past = []      # the fake LLM tells the same story every run; dev mode must not fail on that
+
+        def check(draft: str) -> list[Violation]:
+            return validate_story(
+                draft, budget, past_openings=past, embed=ctx.services.embed, profile=profile_of(ctx)
+            )
+
+        known = best_draft(ctx, text, budget, check)
+        if known is not None:
+            text = known.text
         # Bounded: every pass breaks, raises, or spends a revision (at most 2) or a repair (at most 2).
         while True:
-            critique = call_json(ctx, "critic", story=text, banned=load_banned())
-            avg, low = critic_numbers(critique)
-            ctx.log.info("critic", avg=avg, low=low, attempt=attempt, job_id=ctx.job_id)
+            if known is not None:  # the chosen draft has its score already
+                critique, avg, low, known = known.critique, known.avg, known.low, None
+            else:
+                critique = call_json(ctx, "critic", story=text, banned=load_banned())
+                avg, low = critic_numbers(critique)
+                ctx.log.info("critic", avg=avg, low=low, attempt=attempt, job_id=ctx.job_id)
             attempt += 1
             if avg >= bar and low >= 6:
                 if in_window(text, budget):
@@ -569,18 +746,25 @@ class CriticReviseStage:
                     beats=_plan_beats(ctx), log_fields={"chapter": None},
                 )  # fmt: skip
                 continue
+            this = Scored(text, critique, avg, low)
+            if this.better_than(best):
+                best = this
+            assert best is not None
             if revisions >= 2:
-                raise NsError("NS-E304", f"critic avg {avg:.1f} low {low:.0f} after {revisions} revisions")
+                raise NsError(
+                    "NS-E304", f"critic avg {best.avg:.1f} low {best.low:.0f} after {revisions} revisions"
+                )
+            # a rewrite that scored worse is dropped: the next one starts from the best version again
             text = call_text(
-                ctx, "revise", story=text, fixes=critique["fixes"], **window_vars(text, budget)
+                ctx, "revise", story=best.text, fixes=best.critique["fixes"], brief=story_brief(ctx),
+                **window_vars(best.text, budget),
             ).strip()
             revisions += 1
-        raise_if(
-            validate_story(
-                text, budget, past_openings=past, embed=ctx.services.embed, profile=profile_of(ctx)
-            )
+        kept = polish_style(
+            ctx, Scored(text, critique, avg, low), budget, check, brief=story_brief(ctx), critic_vars={}
         )
-        avg, _ = critic_numbers(critique)
+        text, critique, avg = kept.text, kept.critique, kept.avg
+        raise_if(check(text))
         vec = ctx.services.embed.embed([embed_window(text, ctx.runtime.embed.batch_size)])[0]
         ctx.db.execute(
             "insert or replace into stories(job_id, channel, format, working_title, text, word_count, "

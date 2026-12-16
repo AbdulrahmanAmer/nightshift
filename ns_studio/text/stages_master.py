@@ -6,6 +6,7 @@ import hashlib
 import json
 from collections.abc import Sequence
 from difflib import SequenceMatcher
+from functools import partial
 from typing import Any
 
 from ns_common.atomic import write_text_atomic
@@ -40,14 +41,18 @@ from ns_studio.text.stages_shorts import (
     CLOSING_MAX_WORDS,
     HOOK_MAX_WORDS,
     MAX_LENGTH_REPAIRS,
+    Scored,
     closing_is_clean,
     critic_numbers,
     in_window,
     job_master_budget,
     length_failure,
+    note_style,
     now_iso,
+    polish_style,
     repair_beats,
     repair_length,
+    story_brief,
     window_vars,
 )
 from ns_studio.text.story_profile import profile_of
@@ -79,7 +84,9 @@ MASTER_STAGES = [
 ]
 SIZE_TOLERANCE = SHORT_TOLERANCE  # a Short moment fits its bucket when within the QC band (+-15 %)
 HOOK_CONSTRAINTS = "Max {max} words. Must make sense without the rest of the story. Style: {style}"
-TITLE_CONSTRAINTS ="At most 70 characters. {kw!r} in the first 40 characters. Never claim the story is real."
+TITLE_CONSTRAINTS = (
+    "At most 70 characters. {kw!r} early when it fits the story. Never claim the story is real."
+)
 DEFAULT_CLOSINGS = (
     "The full story is on the channel.",
     "Chapter by chapter, the whole story is on the channel.",
@@ -260,6 +267,7 @@ class ChaptersCriticStage:
             budget = chapter_budget(budgets.get(ch["n"], plan.target_words // total), wpm, profile)
             revisions = repairs = attempt = 0
             critique: dict[str, Any] = {}
+            best: Scored | None = None
             avg = low = 0.0
             # Bounded: every pass breaks, raises, or spends a revision (at most 2) or a repair (at most 2).
             while True:
@@ -288,23 +296,31 @@ class ChaptersCriticStage:
                         beats=beats_of.get(ch["n"], []), log_fields={"chapter": ch["n"]},
                     )  # fmt: skip
                     continue
+                this = Scored(text, critique, avg, low)
+                if this.better_than(best):
+                    best = this
+                assert best is not None
                 if revisions >= 2:
-                    detail = f"chapter {ch['n']}: critic avg {avg:.1f}, low {low:.0f}, {revisions} revisions"
-                    raise NsError("NS-E304", detail)
+                    scores = f"critic avg {best.avg:.1f}, low {best.low:.0f}"
+                    raise NsError("NS-E304", f"chapter {ch['n']}: {scores}, {revisions} revisions")
+                # a rewrite that scored worse is dropped: the next one starts from the best version again
                 text = call_text(
-                    ctx, "revise", story=text, fixes=critique["fixes"], **window_vars(text, budget)
+                    ctx, "revise", story=best.text, fixes=best.critique["fixes"],
+                    brief={**story_brief(ctx), "beats": beats_of.get(ch["n"], []), "ending": ""},
+                    **window_vars(best.text, budget),
                 ).strip()
                 revisions += 1
-            raise_if(
-                validate_chapter(
-                    text,
-                    budget,
-                    chapter_n=ch["n"],
-                    past_openings=past,
-                    embed=ctx.services.embed,
-                    profile=profile,
-                )
-            )
+            check = partial(
+                validate_chapter, budget=budget, chapter_n=ch["n"], past_openings=past,
+                embed=ctx.services.embed, profile=profile,
+            )  # fmt: skip
+            kept = polish_style(
+                ctx, Scored(text, critique, avg, low), budget, check,
+                brief={**story_brief(ctx), "beats": beats_of.get(ch["n"], []), "ending": ""},
+                critic_vars={"scope": f"chapter {ch['n']} of {total} of a longer story"}, chapter=ch["n"],
+            )  # fmt: skip
+            text, critique, avg, low = kept.text, kept.critique, kept.avg, kept.low
+            raise_if(check(text))
             revisions_total += revisions
             revised.append({**ch, "text": text})
             report.append(
@@ -400,16 +416,16 @@ class ContinuityStage:
         past = _past_openings(ctx)
         for n, chapter_fixes in sorted(fixes.items()):
             text = call_text(ctx, "revise", story=by_n[n]["text"], fixes=chapter_fixes).strip()
-            raise_if(
-                validate_chapter(
-                    text,
-                    chapter_budget(budgets.get(n, 0) or plan.target_words // len(chapters), wpm, profile),
-                    chapter_n=n,
-                    past_openings=past,
-                    embed=ctx.services.embed,
-                    profile=profile,
-                )
+            found = validate_chapter(
+                text,
+                chapter_budget(budgets.get(n, 0) or plan.target_words // len(chapters), wpm, profile),
+                chapter_n=n,
+                past_openings=past,
+                embed=ctx.services.embed,
+                profile=profile,
             )
+            raise_if(found)
+            note_style(ctx, found, chapter=n)
             by_n[n] = {**by_n[n], "text": text}
         last_n = chapters[-1]["n"]
         built = [
@@ -419,7 +435,8 @@ class ContinuityStage:
             for c in chapters
         ]
         endings = [c.sentences[-1].text for c in built]
-        raise_if([v for v in [check_cliff_variety(endings, ctx.services.embed)] if v is not None])
+        alike = check_cliff_variety(endings, ctx.services.embed)
+        note_style(ctx, [alike] if alike else [])
         story = Story(
             working_title=revised["working_title"],
             chapters=built,
@@ -877,7 +894,7 @@ def expand_chapter(ctx: JobContext, chapter_n: int, add_words: int) -> StoryChap
         check_reading_level(text, profile=profile),
         check_sentence_length(text),
     )
-    raise_if([v for v in checks if v is not None])
+    note_style(ctx, [v for v in checks if v is not None], chapter=chapter_n)
     if ctx.file("policy_text.json").exists():  # the text gate already ran: it never sees these new words
         from ns_studio.policy.text_checks import check_added_text
 
