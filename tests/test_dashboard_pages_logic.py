@@ -188,3 +188,61 @@ const e = emptyDraft("story"); const moved = { ...e, step: 3 }; const typed = { 
 console.log(JSON.stringify([hasEntries("story", e), hasEntries("story", moved), hasEntries("story", typed), hasEntries("clips", picked), hasEntries("clips", f), hasEntries("clips", emptyDraft("clips"))]));
 """)
     assert got == [False, False, True, True, True, False]
+
+
+# ---------------------------------------------------------------- 09-02 Cancel is visible, 09-03 the wait for the card is visible
+
+JOB = """
+const job = (o: any) => ({ job_id: "j1", kind: "run", channel: "night-desk", status: "running", schedule_at: null, progress: 40, stage: "voice", step: 10, steps: 22, message: "voice (10/22)", created_at: "2026-12-16T01:00:00Z", started_at: "2026-12-16T01:00:05Z", finished_at: null, params: {}, result: null, cancel_requested: false, ...o });
+"""
+
+
+def test_a_cancelled_running_job_says_it_is_stopping_after_the_stage_it_was_in(tmp_path: Path):
+    got = run_ts(tmp_path, 'import { jobNow } from "@/lib/jobWords";' + JOB + """
+// what the server sends after Cancel: the message is replaced, so stage/step/steps are null and cancel_requested is true
+const cancelling = job({ stage: null, step: null, steps: null, message: "Cancelling after the current stage...", cancel_requested: true });
+console.log(JSON.stringify({
+  before: jobNow(job({}), null),
+  withLast: jobNow(cancelling, "voice"),
+  noLast: jobNow(cancelling, null),
+}));
+""")
+    assert got["before"]["state"] == "working" and got["before"]["label"] == "Recording narration" and got["before"]["cancelling"] is False
+    assert got["withLast"] == {"state": "cancelling", "label": "Stopping after recording narration", "cancelling": True, "note": "It stops when this stage ends, which can take a while"}
+    assert got["noLast"]["label"] == "Stopping after the current stage" and got["noLast"]["cancelling"] is True
+
+
+def test_a_job_waiting_for_the_graphics_card_says_so_and_who_holds_it(tmp_path: Path):
+    got = run_ts(tmp_path, 'import { jobNow } from "@/lib/jobWords";' + JOB + """
+const wait = (m: string) => job({ stage: null, step: null, steps: null, progress: 12, message: m });
+console.log(JSON.stringify({
+  studio: jobNow(wait("Waiting for GPU (held by studio:ab12)"), "captions"),
+  preview: jobNow(wait("Waiting for GPU (held by dashboard:preview-1734)"), null),
+  other: jobNow(wait("Waiting for GPU (held by Nightshift Code)"), null),
+  bare: jobNow(wait("Waiting for GPU"), null),
+  running: jobNow(job({ message: "Waiting for GPU (held by studio:x)" }), null),
+  queuedWait: jobNow(job({ status: "queued", stage: null, message: "Waiting for GPU (held by studio:x)" }), null),
+}));
+""")
+    assert got["studio"] == {"state": "gpu_wait", "label": "Waiting for the GPU", "cancelling": False, "note": "Held by a video job"}
+    assert got["preview"]["note"] == "Held by a voice sample"
+    assert got["other"]["note"] == "Held by Nightshift Code"
+    assert got["bare"]["state"] == "gpu_wait" and "note" not in got["bare"]
+    # a job that really is in a stage (stage set) is working, whatever its message says
+    assert got["running"]["state"] == "working"
+    # a queued job has not started: it waits for the engine, not for the card
+    assert got["queuedWait"]["state"] == "queued"
+
+
+def test_cancel_wins_over_the_wait_and_a_scheduled_job_keeps_its_time(tmp_path: Path):
+    got = run_ts(tmp_path, 'import { jobNow } from "@/lib/jobWords";' + JOB + """
+const later = new Date(Date.now() + 3600e3).toISOString();
+console.log(JSON.stringify({
+  both: jobNow(job({ stage: null, message: "Waiting for GPU (held by studio:x)", cancel_requested: true }), "voice"),
+  queued: jobNow(job({ status: "queued", stage: null, message: "" }), null),
+  scheduled: jobNow(job({ status: "queued", stage: null, schedule_at: later }), null).state,
+}));
+""")
+    assert got["both"]["state"] == "cancelling"
+    assert got["queued"] == {"state": "queued", "label": "Waiting for the engine", "cancelling": False}
+    assert got["scheduled"] == "scheduled"

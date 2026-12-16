@@ -11,6 +11,7 @@ import { api } from "../lib/api";
 import { dayInline, doneWords, MAKES_VIDEO, fmtClock, fmtDay, fmtDur, fmtWhen, kindLabel, nightComes, plural, stageWords, stoppedAt, store } from "../lib/format";
 import type { ChannelSummary, InterruptedJob, Job, LeftForTime, MorningNote, Output, OutputDetail, Run } from "../lib/types";
 import { cx } from "../ui/kit";
+import { jobNow, ownerWords } from "../lib/jobWords";
 import { JobError } from "../ui/JobError";
 import { LoadFailure } from "../ui/LoadFailure";
 import { Scene } from "../visuals/Scene";
@@ -367,8 +368,6 @@ function JobEvents({ jobs, load, channelName, className, onReview }: { jobs: Job
 
 /* ---------------------------------------------------------------- tonight's plan */
 
-/** "dashboard:preview-12" -> "a voice sample", "studio:..." -> "a video job", "code" -> "Nightshift Code". */
-const ownerWords = (o: string) => (o.startsWith("studio:") ? "a video job" : o.startsWith("dashboard:preview") || o.startsWith("dashboard:voice") ? "a voice sample" : o.startsWith("dashboard") ? "the dashboard" : /code/i.test(o) ? "Nightshift Code" : o);
 function TonightPlan({ chans, status, className }: { chans: ChannelSummary[]; status: ReturnType<typeof useApp>["status"]; className?: string }) {
   const { go, confirm, toast, refresh } = useApp();
   const pause = async (c: ChannelSummary) => {
@@ -449,7 +448,7 @@ function RenderJobs({ jobs, load, chans, channelName, className }: { jobs: Job[]
     const title = jobTitle(j, channelName);
     return {
       id: j.job_id, title, date: paused ? j.message.slice("Paused: ".length) : sched ? `Scheduled for ${fmtWhen(j.schedule_at)}` : running ? `Started ${fmtWhen(j.created_at)}` : fmtWhen(j.created_at),
-      metricLabel: sched && !paused ? "Starts" : "Stage", metric: paused ? "Paused" : sched ? fmtWhen(j.schedule_at) : j.status === "queued" ? "Waiting" : running ? stageWords(j.stage) : failed ? "Stopped" : j.status === "cancelled" ? "Cancelled" : "Done",
+      metricLabel: sched && !paused ? "Starts" : "Stage", metric: paused ? "Paused" : sched ? fmtWhen(j.schedule_at) : j.status === "queued" ? "Waiting" : running ? jobNow(j, null).label : failed ? "Stopped" : j.status === "cancelled" ? "Cancelled" : "Done",
       progress: j.progress ?? (j.status === "done" ? 100 : 0), progressLabel: `${title} progress`, tone: failed ? "danger" : j.status === "done" ? "success" : "accent",
       meta: [{ icon: "clock", value: j.step && j.steps ? `${j.step}/${j.steps}` : "–", label: "steps" }, { icon: "film", value: MAKES_VIDEO.includes(j.kind) ? (j.result?.output_ids?.length ?? 0) : "–", label: "videos" }],
     };

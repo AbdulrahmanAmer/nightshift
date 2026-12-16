@@ -1,0 +1,32 @@
+/* What a job row says it is doing, in the owner's words (Create's Working now, Queue's Render jobs). Plain functions: the pages only show the answer. */
+import { fmtWhen, stageWords } from "./format";
+
+/** "dashboard:preview-12" -> "a voice sample", "studio:..." -> "a video job", "code" -> "Nightshift Code": the program that holds the graphics card, never an internal id. */
+export const ownerWords = (o: string) => (o.startsWith("studio:") ? "a video job" : o.startsWith("dashboard:preview") || o.startsWith("dashboard:voice") ? "a voice sample" : o.startsWith("dashboard") ? "the dashboard" : /code/i.test(o) ? "Nightshift Code" : o);
+
+export interface JobNow {
+  state: "scheduled" | "queued" | "cancelling" | "gpu_wait" | "working";
+  label: string;
+  /** True once the owner asked to cancel a running job: the Cancel button is done, the row says "Stopping". */
+  cancelling: boolean;
+  note?: string;
+}
+interface JobLike { status: string; stage: string | null; message: string; schedule_at: string | null; cancel_requested?: boolean }
+
+/** The worker's message while it waits for the graphics card (ns_dashboard/jobs.py `make_gpu_gate`): `Waiting for GPU (held by <owner>)`, with no `(i/n)`, so the job has no stage. */
+const GPU_WAIT = /^Waiting for GPU(?: \(held by (.+)\))?$/;
+
+/** What the job is doing now. `lastStage` is the last stage the page saw it in: Cancel and the wait replace the server's message, which then names no stage. */
+export function jobNow(j: JobLike, lastStage: string | null): JobNow {
+  if (j.status === "running" && j.cancel_requested) {
+    const stage = j.stage || lastStage;
+    return { state: "cancelling", label: stage ? `Stopping after ${stageWords(stage).toLowerCase()}` : "Stopping after the current stage", cancelling: true, note: "It stops when this stage ends, which can take a while" };
+  }
+  if (j.status === "queued") {
+    if (j.schedule_at && new Date(j.schedule_at).getTime() > Date.now()) return { state: "scheduled", label: `Scheduled for ${fmtWhen(j.schedule_at)}`, cancelling: false };
+    return { state: "queued", label: "Waiting for the engine", cancelling: false };
+  }
+  const wait = j.status === "running" && !j.stage ? GPU_WAIT.exec(j.message || "") : null;
+  if (wait) return { state: "gpu_wait", label: "Waiting for the GPU", cancelling: false, ...(wait[1] ? { note: `Held by ${ownerWords(wait[1])}` } : {}) };
+  return { state: "working", label: stageWords(j.stage), cancelling: false };
+}

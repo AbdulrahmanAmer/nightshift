@@ -3,9 +3,10 @@
                 finished clips x6
    Same fields and calls as before: POST /jobs/run {channel, format}; POST /jobs/clip as an upload (FormData) or JSON
    with a link, with channel, template, max_clips, min_s, max_s, caption_style, rights_confirmed. Polling unchanged. */
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useApp, useLoad } from "../lib/app";
 import { api } from "../lib/api";
+import { jobNow } from "../lib/jobWords";
 import { JobError } from "../ui/JobError";
 import { LoadFailure } from "../ui/LoadFailure";
 import { dayInline, doneWords, fmtClock, fmtDur, fmtWhen, POOL_LABELS, stageWords, stoppedAt, stagesOf, store } from "../lib/format";
@@ -360,17 +361,20 @@ function Stepper({ value, onChange, min, max, label, suffix }: { value: number; 
 }
 
 function JobRow({ j, channelName, onCancel }: { j: Job; channelName: (s?: string | null) => string; onCancel: (id: string) => void }) {
-  const stages = stagesOf(j); const cur = stages.indexOf(j.stage || "");
-  const held = j.status === "queued" && !!j.schedule_at && new Date(j.schedule_at).getTime() > Date.now();
+  // Cancel and the wait for the graphics card replace the server's message, so the job then names no stage: the last one seen stays on the row.
+  const last = useRef<string | null>(null); if (j.stage) last.current = j.stage;
+  const now = jobNow(j, last.current);
+  const stages = stagesOf(j); const cur = stages.indexOf(j.stage || last.current || "");
+  const held = now.state === "scheduled";
   return (
     <li>
       <NotificationItem state="raised" title={jobTitle(j, channelName)}
-        subtitle={<span className="text-ds-accent-ink">{j.status === "queued" && j.schedule_at && new Date(j.schedule_at).getTime() > Date.now() ? `Scheduled for ${fmtWhen(j.schedule_at)}` : j.status === "queued" ? "Waiting for the engine" : stageWords(j.stage)}<span className="text-ds-muted">{j.step && j.steps ? `, step ${j.step} of ${j.steps}` : ""}</span>{j.detail ? <span className="text-ds-text-2">: {j.detail}</span> : null}</span>}>
+        subtitle={<span className="text-ds-accent-ink">{now.label}<span className="text-ds-muted">{j.step && j.steps ? `, step ${j.step} of ${j.steps}` : ""}</span>{j.detail ? <span className="text-ds-text-2">: {j.detail}</span> : null}{now.note ? <span className="text-ds-text-2">. {now.note}</span> : null}</span>}>
         {!held && <ProgressBar value={j.progress ?? 0} label="Job progress" />}
         {!held && <ol className="mt-3 flex flex-wrap gap-x-3 gap-y-1">
           {stages.map((s, i) => <li key={s} className={cx("flex items-center gap-1 text-ds-2xs", i < cur ? "text-ds-text-2" : i === cur ? "font-semibold text-ds-text" : "text-ds-muted")}>{i < cur ? <Icon name="check" size={12} className="text-ds-success-ink" /> : <span aria-hidden className={cx("size-1.5 rounded-full", i === cur ? "bg-ds-accent" : "bg-ds-border")} />}{stageWords(s)}</li>)}
         </ol>}
-        <Button size="sm" variant="ghost" className="mt-2 -ml-2" onClick={() => onCancel(j.job_id)}>Cancel</Button>
+        <Button size="sm" variant="ghost" className="mt-2 -ml-2" disabled={now.cancelling} onClick={() => onCancel(j.job_id)}>{now.cancelling ? "Stopping" : "Cancel"}</Button>
       </NotificationItem>
     </li>
   );
