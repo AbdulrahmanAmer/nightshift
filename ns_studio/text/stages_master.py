@@ -98,6 +98,23 @@ DEFAULT_CLOSINGS = (
 )
 
 
+NOTE_ALIKE = 0.75  # a last sentence sharing this much with the planner's note is the note, not the story
+
+
+def without_note(text: str, note: str) -> str:
+    """`text` without its last sentence when that sentence is the planner's cliff note in all but a few words
+    (P-05: the writer is told never to copy it and sometimes does)."""
+    sentences = split_sentences(text)
+    if len(sentences) < 2 or not note.strip():
+        return text
+    last = sentences[-1]
+    alike = SequenceMatcher(None, last.lower().split(), note.lower().split(), autojunk=False).ratio()
+    body = text.rstrip()
+    if alike < NOTE_ALIKE or not body.endswith(last):
+        return text
+    return body[: -len(last)].rstrip()
+
+
 def _wpm(ctx: JobContext) -> int:
     return job_wpm(ctx)  # the voice's measured pace when a job has measured it, else the pacing table
 
@@ -262,6 +279,8 @@ class ChaptersDraftStage:
                     ),
                 )
             text = draft.text.strip()
+            if ch.n != plan.chapters[-1].n:
+                text = without_note(text, ch.cliff)
             summaries.append({"n": ch.n, "title": ch.title, "summary": draft.summary.strip()})
             chapters.append({"n": ch.n, "title": ch.title, "text": text, "summary": draft.summary.strip()})
             previous = text
@@ -417,6 +436,11 @@ class ChaptersCriticStage:
                 brief={**story_brief(ctx), "beats": beats_of.get(n, []), "ending": ""},
                 **window_vars(texts[at], budget),
             ).strip()  # fmt: skip
+            if not in_window(text, budget):
+                text = repair_length(
+                    ctx, text, budget, attempt=1, chapter={"n": n, "title": chapters[at]["title"]},
+                    beats=beats_of.get(n, []), log_fields={"chapter": n},
+                )  # fmt: skip
             if text != texts[at] and in_window(text, budget):
                 again = judge([*texts[:at], text, *texts[at + 1 :]])
                 if again.better_than(best):
