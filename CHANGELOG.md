@@ -8,6 +8,8 @@ All notable changes to Nightshift are recorded here. The format follows
 ## [Unreleased]
 
 ### Added
+- `ns doctor` says what would stop a scheduled night on this PC (waking, missed start, battery, sign-in), and the logs
+  say how long each step of a start took.
 - `dev/bench.py`: a real GPU bench. It runs a checkout on an install's real models and card, on a data folder and
   ports of its own, and `prove` says whether every engine took its turn (docs/DEV_MODE.md).
 - The dashboard's header names what is not real: fake engines, a fake voice, placeholder footage or a test copy.
@@ -26,6 +28,11 @@ All notable changes to Nightshift are recorded here. The format follows
   no USB stick and no step of the owner. The backup is saved first, in a folder only that Windows account can read.
 
 ### Fixed
+- An update does not start under a running night or job: it names the work and changes nothing.
+- `ns stop` and Stop All say what they stop and that the work is kept, and show a failure instead of closing.
+- Nightshift Code says who has the graphics card, and gives it back when OpenCode or its model ends.
+- Old copies left by updates are removed, and two updates can no longer get in each other's way.
+- The window no longer closes itself on a busy dashboard, and the Studio shortcut keeps spaces inside quotes.
 - A short network or engine outage no longer ends a video: the step is tried again and goes on from what it saved.
   Finished footage, chapters and Shorts are kept.
 - A job such an outage did stop is continued by the next night, on at most three nights, then it waits for Retry.
