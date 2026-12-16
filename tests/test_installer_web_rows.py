@@ -152,3 +152,29 @@ def test_the_overall_time_left_never_jumps_up_by_more_than_a_fifth_between_polls
     assert max(b / a for a, b in zip(shown, shown[1:], strict=False)) <= 1.2 + 1e-9
     # without the smoothing the minute rounding alone would have gone 60 -> 120 in one poll
     assert any(b > a for a, b in zip(shown, shown[1:], strict=False))
+
+
+def test_the_whisper_and_pytorch_voice_rows_show_where_their_download_stands(tmp_path: Path):
+    """10a-07: these files are written in a folder of their own (a model folder under models/whisper, the
+    repository folder under models/tts/hf), which the resume rows did not look in."""
+    whisper = rows.make_row({"key": "whisper", "label": "Caption timing", "file": "faster-distil-whisper-large-v3",
+                             "group": "models", "via": "download", "bytes": None})
+    assert rows.part_state(tmp_path, whisper) == (0, False)
+    wdir = tmp_path / "models" / "whisper" / "distil-large-v3"
+    wdir.mkdir(parents=True)
+    (wdir / "model.bin.part").write_bytes(b"x" * 321)
+    assert rows.part_state(tmp_path, whisper) == (321, False)
+    (wdir / "model.bin").write_bytes(b"y" * 900)
+    downloader.write_marker(wdir / "model.bin", None)
+    assert rows.part_state(tmp_path, whisper) == (900, False)     # its side files are not verified yet
+    for side in ("config.json", "tokenizer.json"):
+        (wdir / side).write_text("{}", encoding="utf-8")
+        downloader.write_marker(wdir / side, None)
+    assert rows.part_state(tmp_path, whisper) == (900, True)
+
+    voice = rows.make_row({"key": "model.safetensors", "label": "Voice", "file": "model.safetensors",
+                           "group": "models", "via": "download", "bytes": 5000})
+    hf = tmp_path / "models" / "tts" / "hf" / "Qwen3-TTS-0.6B"
+    hf.mkdir(parents=True)
+    (hf / "model.safetensors.part").write_bytes(b"x" * 77)
+    assert rows.part_state(tmp_path, voice) == (77, False)

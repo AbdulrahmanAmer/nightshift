@@ -23,6 +23,12 @@ LOW_DISK_GB = 2.0
 DEST_DIRS = (
     "models/llm", "models/embed", "models/tts", "models/cv", "bin/_downloads", "bin/yt-dlp",
 )
+# folders that hold files below one more level (a model folder, a repository folder): searched by file name
+NESTED_DIRS = ("models/whisper", "models/tts/hf")
+# the one row that stands for several files in a folder of its own: the pinned file it is judged by
+FOLDER_ROWS = {"whisper": "model.bin"}
+# ... and the files of that folder that must be verified as well before the row counts as done
+FOLDER_SIBLINGS = {"whisper": ("config.json", "tokenizer.json")}   # downloader.WHISPER_REQUIRED
 
 
 class SpeedMeter:
@@ -171,11 +177,18 @@ def part_state(home: Path, row: dict[str, Any]) -> tuple[int, bool]:
     name = row.get("file")
     if not name or row["via"] not in ("download", "copy"):
         return 0, False
-    for rel in DEST_DIRS:
-        base = home / rel
+    name = FOLDER_ROWS.get(row.get("key"), name)
+    bases = [home / rel for rel in DEST_DIRS]
+    for rel in NESTED_DIRS:
+        top = home / rel
+        if top.is_dir():
+            bases += [d for d in sorted(top.rglob("*")) if d.is_dir()]
+    for base in bases:
         # a marker counts only while the file it vouches for is still there with the size and mtime it had
         if (base / f"{name}.ok").is_file() and marker_matches(base / name):
-            return (base / name).stat().st_size, True
+            siblings = FOLDER_SIBLINGS.get(row.get("key"), ())
+            whole = all(marker_matches(base / other) for other in siblings)
+            return (base / name).stat().st_size, whole
         part = base / f"{name}.part"
         if part.is_file():
             return part.stat().st_size, False
