@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from functools import lru_cache
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 #: The sizes setup offers, smallest first, with the manifest key of each one's model.
@@ -66,6 +66,29 @@ def fact(entry: Any, name: str) -> Any:
 def enough_ram(entry: Any, ram_gb: float) -> bool:
     """A PC reports a little less memory than is fitted ("32 GB" reads as 31.x): one GB is allowed for."""
     return ram_gb >= fact(entry, "min_ram_gb") - 1
+
+
+def row(runtime: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Which story model these `runtime.json` settings run, and how, for the install reports (10a-15): the
+    file name, its size on disk (None: not there) and the flags. Never the folder: a path may hold a name."""
+    llama = runtime.get("llama")
+    if not isinstance(llama, Mapping) or not llama.get("model_path"):
+        return None
+    path = str(llama["model_path"])
+    try:
+        size = Path(path).stat().st_size
+    except OSError:
+        size = None
+    return {"file": PureWindowsPath(path).name, "bytes": size, "flags": llama.get("flags")}
+
+
+def installed_row(home: Path) -> dict[str, Any] | None:
+    """`row` of the install in `home`, None when its `runtime.json` is not there or cannot be read."""
+    try:
+        data = json.loads((Path(home) / "config" / "runtime.json").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+    return row(data) if isinstance(data, dict) else None
 
 
 def swap_record(home: Path) -> Path:

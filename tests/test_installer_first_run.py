@@ -146,6 +146,7 @@ def test_the_install_report_lists_every_step_with_status_and_seconds_and_no_keys
         attempts={},
         flags={"tts_fallback": True, "schedule": "installed"},
         runtime={
+            "llama": {"model_path": "D:/n/models/llm/north-Q4.gguf", "flags": {"ctx": 8192}},
             "tts": {"engine": "reference"},
             "whisper": {"device": "cuda"},
             "video": {"encoder": "h264_nvenc"},
@@ -159,6 +160,7 @@ def test_the_install_report_lists_every_step_with_status_and_seconds_and_no_keys
     assert data["steps"][STEP_ORDER[0]] == {"status": "done", "seconds": 42.0}
     assert data["steps"][STEP_ORDER[4]]["status"] == "skipped" and data["steps"][STEP_ORDER[4]]["detail"]
     assert data["machine"]["gpu"] == "RTX 5060 Ti" and data["machine"]["freeGb"] == 210.5
+    assert data["engines"]["llm"] == {"file": "north-Q4.gguf", "bytes": None, "flags": {"ctx": 8192}}
     assert data["engines"]["tts"] == "reference" and data["engines"]["ttsFallback"] is True
     assert data["answers"] == {"home_path": "D:/n"} and "SECRET" not in json.dumps(data)
     assert data["failedStep"] is None and data["code"] is None

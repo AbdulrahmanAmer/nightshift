@@ -7,8 +7,9 @@ call them (at every failure, stop and finish, and when a diagnostics zip is made
 from __future__ import annotations
 
 from datetime import datetime
-from pathlib import Path, PureWindowsPath
 from typing import Any
+
+from ns_common import story_model
 
 SCHEMA = 1
 REPORT_NAME = "install-report.json"
@@ -141,20 +142,6 @@ def step_table(state: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return out
 
 
-def llm_row(runtime: dict[str, Any]) -> dict[str, Any] | None:
-    """Which story model this install runs and how (10a-15): the file name, its size on disk and the flags of
-    runtime.json; None without a runtime.json. Never a folder: a path may hold the owner's name."""
-    llama = runtime.get("llama")
-    if not isinstance(llama, dict) or not llama.get("model_path"):
-        return None
-    path = Path(str(llama["model_path"]))
-    try:
-        size = path.stat().st_size
-    except OSError:
-        size = None             # named in runtime.json and not there
-    return {"file": PureWindowsPath(path).name, "bytes": size, "flags": llama.get("flags")}
-
-
 def build_install_report(
     state: dict[str, Any],
     *,
@@ -206,7 +193,7 @@ def build_install_report(
             "includeVoicedesign": view.get("includeVoicedesign"),
         },
         "engines": {
-            "llm": llm_row(runtime),
+            "llm": story_model.row(runtime),
             "tts": (runtime.get("tts") or {}).get("engine"),
             "ttsDevice": (runtime.get("tts") or {}).get("device"),
             "whisperDevice": (runtime.get("whisper") or {}).get("device"),

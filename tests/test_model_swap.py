@@ -518,14 +518,12 @@ def test_the_nights_estimates_forget_the_former_models_times(tmp_path: Path, onl
 def test_the_install_reports_name_the_model_and_its_flags(tmp_path: Path) -> None:
     """10a-15: file, size and flags; never the folder (it may hold the owner's name)."""
     from installer.stage2.diagzip import write_console_install_report
-    from installer.stage2.web.report import llm_row
 
     inst = north_install(tmp_path)
-    runtime = json.loads(inst.paths.runtime_file.read_text(encoding="utf-8"))
-    row = llm_row(runtime)
+    row = story_model.installed_row(inst.paths.home)
     assert row is not None and (row["file"], row["bytes"], row["flags"]["ctx"]) == (NORTH["file"], SIZE, 8192)
-    assert llm_row({}) is None
-    out = write_console_install_report(inst.paths, outcome="done", version="0.1.0")
+    assert story_model.row({}) is None
+    out = write_console_install_report(inst.paths, outcome="done", version="0.1.0", llm=row)
     assert out is not None and json.loads(out.read_text(encoding="utf-8"))["llm"] == row
 
 
