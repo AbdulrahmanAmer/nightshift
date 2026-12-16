@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import random
 import re
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
@@ -137,6 +138,38 @@ def critic_numbers(critique: dict[str, Any]) -> tuple[float, float]:
     except (KeyError, TypeError, ValueError) as e:
         raise NsError("NS-E302", f"critic answer lacks rubric scores: {e}") from e
     return sum(scores) / len(scores), min(scores)
+
+
+@dataclass(frozen=True)
+class Scored:
+    """One version of a text with what the critic said about it."""
+
+    text: str
+    critique: dict[str, Any]
+    avg: float
+    low: float
+
+    def better_than(self, other: Scored | None) -> bool:
+        return other is None or (self.avg, self.low) > (other.avg, other.low)
+
+
+def story_brief(ctx: JobContext) -> dict[str, Any]:
+    """What a rewrite must not lose: the premise, the twist, the beats and the ending (`revise.md`); a part
+    that cannot be read is left out."""
+    def read(name: str) -> dict[str, Any]:
+        try:
+            data = ctx.read_json(name)
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    idea, plan = read("idea.json"), read("plan.json")
+    return {
+        "premise": str(idea.get("premise") or "").strip(),
+        "twist": str(idea.get("twist") or "").strip(),
+        "beats": _plan_beats(ctx),
+        "ending": str(plan.get("ending_line_idea") or "").strip(),
+    }
 
 
 # --- length repair inside the critic loops (card story-robust S1, S2, S6) ---------------------------------
@@ -539,6 +572,7 @@ class CriticReviseStage:
         budget = ideas_budget(ctx)
         revisions = repairs = attempt = 0
         critique: dict[str, Any] = {}
+        best: Scored | None = None
         past = [
             r["opening_line"]
             for r in ctx.db.query(
@@ -569,10 +603,18 @@ class CriticReviseStage:
                     beats=_plan_beats(ctx), log_fields={"chapter": None},
                 )  # fmt: skip
                 continue
+            this = Scored(text, critique, avg, low)
+            if this.better_than(best):
+                best = this
+            assert best is not None
             if revisions >= 2:
-                raise NsError("NS-E304", f"critic avg {avg:.1f} low {low:.0f} after {revisions} revisions")
+                raise NsError(
+                    "NS-E304", f"critic avg {best.avg:.1f} low {best.low:.0f} after {revisions} revisions"
+                )
+            # a rewrite that scored worse is dropped: the next one starts from the best version again
             text = call_text(
-                ctx, "revise", story=text, fixes=critique["fixes"], **window_vars(text, budget)
+                ctx, "revise", story=best.text, fixes=best.critique["fixes"], brief=story_brief(ctx),
+                **window_vars(best.text, budget),
             ).strip()
             revisions += 1
         raise_if(
