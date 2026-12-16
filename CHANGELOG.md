@@ -26,6 +26,12 @@ All notable changes to Nightshift are recorded here. The format follows
   no USB stick and no step of the owner. The backup is saved first, in a folder only that Windows account can read.
 
 ### Fixed
+- Setup marks a step done only when it was checked: a warning keeps the step open, any failing check stops the smoke
+  test, the nightly task is "unchecked" when Windows gave no answer, and the last page lists only files that arrived.
+- Stopping setup, or a time limit, ends `ns tune` and `ns verify` with everything they started.
+- Setup's sample video is called what it is, an encoder check; the demo never stands in for a real server; a key that
+  could not be checked does not block Install.
+- Uninstall deletes the same folders from the window and from the console, and always keeps the written stories.
 - A short network or engine outage no longer ends a video: the step is tried again and goes on from what it saved.
   Finished footage, chapters and Shorts are kept.
 - A job such an outage did stop is continued by the next night, on at most three nights, then it waits for Retry.
