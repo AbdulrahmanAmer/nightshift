@@ -19,13 +19,13 @@ from ns_studio.context import JobContext
 from ns_studio.media import youtube_rules
 from ns_studio.policy import phash
 from ns_studio.policy.base import Check, fail, ok
-from ns_studio.policy.judge import JudgeFn, default_judge, record_notes, verdict_failed
+from ns_studio.policy.final_wording import final_judge, flagged, question
+from ns_studio.policy.judge import JudgeFn, record_notes, verdict_failed
 from ns_studio.policy.meta import (
     collect_items,
     policy_list,
     short_moments,
     story_text,
-    unsafe_categories,
 )
 from ns_studio.policy.text_checks import NerFn, place_entities
 from ns_studio.text.story_profile import duration_profile
@@ -475,26 +475,17 @@ class FinalUnsafeTopics(Check):
     gate = "final"
 
     def __init__(self, judge: JudgeFn | None = None) -> None:
-        self.judge = judge or default_judge
+        self.judge = judge or final_judge
 
     def run(self, ctx: JobContext) -> PolicyCheck:
         """Fail when the judge flags any section 18.3 category in the script or the metadata."""
-        meta = [f"[{it.name}] " + " | ".join(t for t in it.texts() if t) for it in collect_items(ctx)]
-        metadata = "Metadata:\n" + "\n".join(meta) if meta else ""
-        text = "\n\n".join(p for p in (story_text(ctx), metadata) if p)
-        if not text.strip():
+        asked = question(ctx)
+        if asked is None:
             return ok("no script or metadata to re-check")
-        answer = self.judge(
-            ctx,
-            "unsafe_topics",
-            story=text,
-            categories=list(unsafe_categories()),
-            audience=ctx.channel.audience,
-        )
+        answer = self.judge(ctx, "unsafe_topics", **asked)
         notes = record_notes(ctx, answer, merge=True)
         if verdict_failed(answer):
-            cats = ", ".join(str(f.get("category", "?")) for f in answer.get("flags", [])) or "unspecified"
-            return fail(f"flagged: {cats}; {answer.get('reason', '')}".strip())
+            return fail(flagged(answer))
         return ok(f"script and metadata re-checked, intensity={notes['intensity']}")
 
 

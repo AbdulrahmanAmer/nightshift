@@ -10,13 +10,11 @@ from __future__ import annotations
 import dataclasses
 import importlib
 import math
-from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ns_common.acquire import Service
 from ns_common.errors import NsError
 from ns_common.textstats import split_sentences
 from ns_common.tts_client import TtsItem
@@ -213,20 +211,6 @@ def load_expand_chapter() -> Callable[[JobContext, int, int], None]:
         raise NsError("NS-E305", f"chapter expansion helper unavailable: {e}") from e
 
 
-@contextmanager
-def swapped_tenant(ctx: JobContext, release: Service, acquire: Service) -> Iterator[None]:
-    """Hand the GPU from one tenant to another for the duration of the block, then take it back."""
-    acq = ctx.services.acquirer
-    owner = f"studio:{ctx.job_id}"
-    acq.release(release, owner)
-    acq.acquire(acquire, owner)
-    try:
-        yield
-    finally:
-        acq.release(acquire, owner)
-        acq.acquire(release, owner)
-
-
 class DurationCheckStage:
     """Stage `duration_check` (tenant tts): the master must reach 9:00 of audio (cards included).
 
@@ -266,8 +250,13 @@ class DurationCheckStage:
             deficit_words = math.ceil((floor - total) / 60.0 * wpm)
             add_words = max(120, min(200, deficit_words))
             expand = load_expand_chapter()
-            with swapped_tenant(ctx, "tts", "llama"):
+            from ns_studio.handover import borrowed  # (the orchestrator imports this package)
+            from ns_studio.policy.final_wording import settle
+
+            with borrowed(ctx, "llama", self.name, holding="tts"):
                 expand(ctx, shortest, add_words)
+                if ctx.file("policy_text.json").exists():  # the text gate ran: the final question is asked
+                    settle(ctx)  # again while the story model is here, not after the render (05-16)
             run_voice_master(ctx)
             expansions.append({"chapter": shortest, "add_words": add_words, "before_s": round(total, 2)})
             ctx.log.info("expanded", job_id=ctx.job_id, chapter=shortest, add_words=add_words)
