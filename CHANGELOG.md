@@ -29,6 +29,12 @@ All notable changes to Nightshift are recorded here. The format follows
   twist, beats and ending.
 - A Short is picked from several drafts of its plan instead of rewriting the first one.
 - Text cut off at the model's output limit is refused instead of accepted as finished.
+- A story in simple words, with a long sentence or a worn phrase is no longer thrown away: it gets one rewrite for
+  its style, and only a wrong length can fail it.
+- Invented names of people and places are allowed. Names of real people and real tragedies are still refused.
+- The channel's keyword is no longer forced into titles, tags and hashtags of stories it does not fit.
+- A new idea is compared with stories that became a video, not with every idea an unfinished job ever drew.
+- A title no longer shows an internal label such as "i_never".
 
 ### Removed
 - `dev/run_services_dev.ps1`, which started the engines with other settings than the product does.

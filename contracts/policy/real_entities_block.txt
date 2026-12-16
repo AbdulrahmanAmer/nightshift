@@ -1,4 +1,6 @@
-# well-known real people, brands and events that must never appear in fiction output. extend over time. lowercase.
+# real people and real tragedies that must never appear in fiction output. extend over time. lowercase.
+# no brands and no words with an everyday meaning (amazon, titanic, columbine): a word list cannot tell those apart;
+# the `real_people` category of unsafe_topics.yaml judges them.
 donald trump
 joe biden
 elon musk
@@ -8,20 +10,12 @@ jeffrey epstein
 ted bundy
 jeffrey dahmer
 john wayne gacy
-columbine
+columbine high school
+columbine shooting
 sandy hook
 9/11
 september 11
 world trade center
 boston marathon bombing
-chernobyl
-fukushima
-titanic
-mcdonald's
-walmart
-amazon
-google
-facebook
-tesla
-disney
-netflix
+chernobyl disaster
+fukushima disaster

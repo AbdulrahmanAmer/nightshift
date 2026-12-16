@@ -12,7 +12,7 @@ import hashlib
 import json
 from typing import Any
 
-from ns_common.embed_client import cosine, from_blob, to_blob
+from ns_common.embed_client import cosine, to_blob
 from ns_common.models import Idea
 from ns_studio.context import JobContext
 from ns_studio.text.prompts import parse_model
@@ -87,7 +87,7 @@ def next_unused_idea(ctx: JobContext) -> dict[str, Any] | None:
     had a banked idea): the stage draws as it always does.
     """
     from ns_studio.policy import idea_check
-    from ns_studio.text.stages_shorts import IDEA_SIMILARITY_LIMIT, now_iso, pick_idea
+    from ns_studio.text.stages_shorts import IDEA_SIMILARITY_LIMIT, now_iso, pick_idea, told_ideas
 
     failed = failed_premises(ctx)
     if not failed or not ctx.file("ideas_all.json").exists():
@@ -99,11 +99,7 @@ def next_unused_idea(ctx: JobContext) -> dict[str, Any] | None:
         return None
     if not candidates:
         return None
-    rows = ctx.db.query(
-        "select premise, embedding from ideas where channel=? order by idea_id desc limit 50",
-        (ctx.channel.slug,),
-    )
-    past = [from_blob(r["embedding"]) for r in rows if r["embedding"]]
+    past = told_ideas(ctx)
     vecs = ctx.services.embed.embed([c["premise"] for c in candidates])
     remaining = [
         (idea, vec)

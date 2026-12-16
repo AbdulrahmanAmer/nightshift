@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 
+import jinja2
 import pytest
 
 import ns_studio.text.stages_shorts  # noqa: F401
@@ -162,12 +163,14 @@ def test_each_short_is_written_and_titled_in_its_own_combo(tmp_home: Path, monke
     combos = ctx.read_json("short_combos.json")
     assert set(combos) == {"1", "2", "3", "4", "5"}
     calls = ctx.services.llm.calls  # type: ignore[attr-defined]
+    seo_prompt = (Path(M.__file__).parents[1] / "prompts" / "seo.md").read_text(encoding="utf-8")
     for k, combo in combos.items():
         assert (combo["structure"], combo["pacing"]) == (ctx.combo.structure, ctx.combo.pacing)
         hook_call = next(c for c in calls if c["prompt_name"] == f"short_hook_{k}")
         assert f"Hook style: {combo['hook']}" in hook_call["user"]
         seo_call = next(c for c in calls if c["prompt_name"] == f"seo_short_{k}")
-        assert f"Title formula: {combo['title_formula']}" in seo_call["user"]
+        asked = next(ln for ln in seo_prompt.splitlines() if ln.startswith("Title shape:"))
+        assert jinja2.Environment().from_string(asked).render(combo=combo) in seo_call["user"]
     ledger = ctx.db.query("select item, combo_id from combos where job_id=? order by item", (ctx.job_id,))
     assert [r["item"] for r in ledger] == ["s1", "s2", "s3", "s4", "s5"]
     assert [r["combo_id"] for r in ledger] == [combos[str(k)]["combo_id"] for k in range(1, 6)]

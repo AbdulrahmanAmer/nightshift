@@ -68,12 +68,10 @@ def normalize_hashtags(
     return cleaned[:limit]
 
 
-def fit_title(title: str, primary_keyword: str, *, max_chars: int = 100) -> str:
-    """Put the primary keyword in the first 40 characters (prefix it if absent) and cap at `max_chars`."""
-    title = title.strip()
-    if primary_keyword.lower() not in title[:40].lower():
-        title = f"{primary_keyword.title()}: {title}"
-    return title[:max_chars].rstrip()
+def used_keyword(primary_keyword: str, seo: Seo | SeoLong) -> str:
+    """The channel's keyword when the writer used it for this story, else "": it is offered, never forced."""
+    said = "\n".join([seo.title, *seo.tags, *seo.keywords]).lower()
+    return primary_keyword if primary_keyword.lower() in said else ""
 
 
 def finalize_seo(
@@ -89,13 +87,15 @@ def finalize_seo(
 ) -> Seo:
     """Apply the Shorts metadata rules of spec 9.2 to an LLM-written `Seo`.
 
-    Title: keyword within the first 40 characters, "Part n" when `part_n`, at most 100 characters.
+    The channel's keyword is used only when the writer used it (`used_keyword`).
+    Title: "Part n" when `part_n`, at most 100 characters.
     Description: the model's lines, "Part n of N." for series, `extra_lines`, "From the full story: <master
     title>" when `master_title` is given, "Original fiction." when `fiction_label`, then the channel's
     `creator_note` (spec section 11: appended to every description, not only the master's).
     Hashtags: `#Shorts` first, at most 5. Tags: 10-20 and at most 500 characters.
     """
-    title = fit_title(seo.title, primary_keyword, max_chars=1000)
+    keyword = used_keyword(primary_keyword, seo)
+    title = seo.title.strip()
     if part_n and f"part {part_n}" not in title.lower():
         title = f"{title} (Part {part_n})"
     title = title[:100].rstrip()
@@ -112,8 +112,8 @@ def finalize_seo(
     return Seo(
         title=title,
         description="\n".join(line for line in lines if line),
-        tags=normalize_tags(seo.tags, primary_keyword),
-        hashtags=normalize_hashtags(seo.hashtags, primary_keyword, shorts=True),
+        tags=normalize_tags(seo.tags, keyword),
+        hashtags=normalize_hashtags(seo.hashtags, keyword, shorts=True),
         keywords=seo.keywords,
     )
 
@@ -158,7 +158,7 @@ def finalize_seo_long(
 ) -> SeoLong:
     """Apply the long-form metadata rules of spec 9.1 to an LLM-written `SeoLong`.
 
-    Title: no "Part n", keyword within the first 40 characters, at most 100 characters.
+    Title: no "Part n", at most 100 characters. The channel's keyword only when the writer used it.
     Description: up to 3 summary lines, a blank line, `CHAPTER_LIST_PLACEHOLDER` (filled after rendering,
     see `fill_chapter_list`), a blank line, "Original fiction." when `fiction_label`, the creator note.
     Hashtags: 3-5, never `#Shorts`. Tags: 10-20 and at most 500 characters.
@@ -166,7 +166,8 @@ def finalize_seo_long(
     A series part (`series` = its `series_context.json`) is titled "<series> - Part NN: <title>" (the model's
     title shortened to fit 100 characters) and its summary ends with "Part N of M." and the end-card line.
     """
-    title = fit_title(_PART_RE.sub("", seo.title), primary_keyword)
+    keyword = used_keyword(primary_keyword, seo)
+    title = _PART_RE.sub("", seo.title).strip()[:100].rstrip()
     if series and series.get("title"):
         head = str(series["title"]).strip()
         title = f"{head}: {title}"[:100].rstrip() if len(head) + 2 + len(title) <= 100 else head[:100]
@@ -180,7 +181,7 @@ def finalize_seo_long(
         and ln.strip().lower().rstrip(".") != "original fiction"
     ][:3]
     if not summary:
-        summary = [f"An original {primary_keyword} narrated in chapters."]
+        summary = [f"An original {keyword or 'story'} narrated in chapters."]
     if series and series.get("part_n"):
         summary.append(f"Part {series['part_n']} of {series.get('parts_total', series['part_n'])}.")
         if str(series.get("end_card", "")).strip():
@@ -194,8 +195,8 @@ def finalize_seo_long(
     return SeoLong(
         title=title,
         description="\n\n".join(blocks),
-        tags=normalize_tags(seo.tags, primary_keyword),
-        hashtags=normalize_hashtags(seo.hashtags, primary_keyword, shorts=False),
+        tags=normalize_tags(seo.tags, keyword),
+        hashtags=normalize_hashtags(seo.hashtags, keyword, shorts=False),
         keywords=seo.keywords,
         chapter_titles=seo.chapter_titles,
     )
