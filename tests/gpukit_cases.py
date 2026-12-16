@@ -36,7 +36,6 @@ import zipfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
-from unittest import mock
 
 import pytest
 from typer.testing import CliRunner
@@ -52,7 +51,7 @@ from ns_dashboard.fakes import FakeSupervisor
 from ns_dashboard.handlers import build_state
 from ns_dashboard.server import create_app
 from ns_dashboard.supervisor_link import SupervisorLink
-from ns_studio import daily, jobs, ownership
+from ns_studio import daily, jobs
 from ns_studio import orchestrator as orch
 from ns_studio.channels import cadence, crud
 from ns_studio.context import FAKEABLE
@@ -839,17 +838,14 @@ class World:
         from ns_studio import cli as studio_cli
 
         kit = studio_cli._kit_nights(env, clock.now())  # what `studio run --daily` does around the night
-        # a job's age is read from the PC's clock where no `now` is handed in: the night's own here, or a job
-        # of "night 1" is too old for "night 2" as soon as the real date is a few days past both
-        with mock.patch.object(ownership, "_now", lambda: clock.now().astimezone(UTC)):
-            report = daily.run_daily(
-                env,
-                now=clock.now(),
-                rng=random.Random(1),
-                notifier=None,
-                clock=clock,
-                environ={} if not as_task else {"NS_NIGHT_STARTED": started.astimezone(UTC).isoformat()},
-            )
+        report = daily.run_daily(
+            env,
+            now=clock.now(),
+            rng=random.Random(1),
+            notifier=None,
+            clock=clock,
+            environ={} if not as_task else {"NS_NIGHT_STARTED": started.astimezone(UTC).isoformat()},
+        )
         studio_cli._kit_nights_over(env, kit, clock.now())
         from ns_studio import notifications
         from ns_supervisor import notify
