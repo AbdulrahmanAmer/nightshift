@@ -195,7 +195,8 @@ def test_source_without_a_concept_still_imports(tmp_home: Path):
     ctx.write_json("script_source.json", src)
     REGISTRY["script_import"].run(ctx)
     idea = Idea.model_validate(ctx.read_json("idea.json"))
-    assert idea.setting == "an everyday place" and idea.protagonist == "the narrator"
+    # P-11: nothing is made up for a script that names no setting, protagonist or twist
+    assert (idea.setting, idea.protagonist, idea.twist) == ("", "", "")
 
 
 def chapters(n: int) -> list[ScriptChapter]:

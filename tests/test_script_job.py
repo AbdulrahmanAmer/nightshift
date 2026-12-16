@@ -721,3 +721,42 @@ def test_the_assistant_refuses_a_bad_script_before_the_confirm_card(tmp_home: Pa
     assert td is not None
     with pytest.raises(ApiError, match="needs at least 9:00"):
         td.call(ToolContext(dash=dash), {"channel": "after-dark", "format": "master_first", "script": SHORT})
+
+
+# ------------------------------------------------------------------ P-11: nothing made up for an owner's script
+def test_plain_text_cut_into_chapters_gets_neutral_titles_not_part_n():
+    doc = parse_script(script_markdown(long_script(2100), "Lamps", chapters=6))
+    assert [c.title for c in doc.chapters] == [f"Chapter {n}" for n in range(1, 7)]
+
+
+def test_unnumbered_markdown_headings_of_the_owner_become_the_chapters():
+    text = "## The Door\n\nOne knock. Two knocks.\n\n## The Hall\n\nIt was cold. The lamps were out."
+    doc = parse_script(script_markdown(text, "Mine", chapters=5))
+    assert [c.title for c in doc.chapters] == ["The Door", "The Hall"]
+    assert all("##" not in c.text and "The Door" not in c.text for c in doc.chapters)  # never spoken as text
+    assert [c.n for c in doc.chapters] == [1, 2]
+
+
+def test_a_script_import_invents_no_twist_setting_or_protagonist(tmp_home: Path):
+    env, ch = _env(tmp_home)
+    text = long_script(1300)
+    ctx = jobs.make_script_job(env, ch, "master_first", text)
+    jobs.load_stage_modules()
+    run_stage(ctx, REGISTRY["script_import_long"])
+    idea = ctx.read_json("idea.json")
+    assert idea["twist"] == "" and idea["setting"] == "" and idea["protagonist"] == ""
+    assert idea["keywords"]  # the footage words still come from the title
+    from ns_common.models import Idea
+
+    Idea.model_validate(idea)
+
+
+def test_an_empty_setting_leaves_no_dangling_setting_line_in_the_visual_plan_prompt(tmp_home: Path):
+    from ns_studio.text import prompts as P
+
+    env, ch = _env(tmp_home)
+    ctx = jobs.make_job(env, ch, "shorts_only")
+    prompt = P.load_prompt("visual_plan")
+    empty = P.render(prompt, combo=ctx.combo, setting="", sentences=["One."], part_n=1)
+    named = P.render(prompt, combo=ctx.combo, setting="a harbour", sentences=["One."], part_n=1)
+    assert "Setting" not in empty and "Setting: a harbour." in named

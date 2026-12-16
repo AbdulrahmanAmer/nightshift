@@ -83,6 +83,31 @@ def _balanced(units: list[str], n: int) -> list[list[str]]:
     return groups
 
 
+# A heading of the owner's own that is not numbered (`## The Door`): it names a chapter.
+_OWN_HEAD = re.compile(r"^#{2,3}[ \t]+(.*?)[ \t]*#*[ \t]*$", re.M)
+
+
+def _own_headings(body: str) -> list[tuple[str, str]]:
+    """The (heading, text) chapters of a text whose owner marked them with `##` headings, else `[]`.
+
+    Words before the first heading stay in front of the first chapter's text; a heading with no text under it
+    is dropped. The headings are the owner's: nothing is named for them.
+    """
+    heads = [h for h in _OWN_HEAD.finditer(body) if h.group(1)]
+    if not heads:
+        return []
+    preface = body[: heads[0].start()].strip()
+    out: list[tuple[str, str]] = []
+    for i, h in enumerate(heads):
+        end = heads[i + 1].start() if i + 1 < len(heads) else len(body)
+        text = body[h.end() : end].strip()
+        if not out and preface and text:
+            text = f"{preface}\n\n{text}"
+        if text:
+            out.append((h.group(1).strip(), text))
+    return out
+
+
 def script_markdown(text: str, title: str | None, *, chapters: int = 1) -> str:
     """The `script.md` for a story the owner wrote, so `script_import` reads it like a series part.
 
@@ -103,11 +128,15 @@ def script_markdown(text: str, title: str | None, *, chapters: int = 1) -> str:
     named = named[:TITLE_MAX_CHARS].rstrip()
     if _HEAD.search(body):
         return join_front_matter({**meta, "title": named}, body)
+    own = _own_headings(body)
+    if own:
+        blocks = [f"## {n}. {heading}\n\n{part}" for n, (heading, part) in enumerate(own, start=1)]
+        return join_front_matter({"part": 1, "title": named}, "\n\n".join(blocks))
     paragraphs = [p.strip() for p in re.split(r"\n\s*\n", body) if p.strip()]
     units = paragraphs if len(paragraphs) >= chapters else split_sentences(body)
     groups = _balanced(units, max(1, min(chapters, len(units))))
     blocks = [
-        f"## {i}. {named if len(groups) == 1 else f'Part {i}'}\n\n" + "\n\n".join(g)
+        f"## {i}. {named if len(groups) == 1 else f'Chapter {i}'}\n\n" + "\n\n".join(g)
         for i, g in enumerate(groups, start=1)
     ]
     return join_front_matter({"part": 1, "title": named}, "\n\n".join(blocks))

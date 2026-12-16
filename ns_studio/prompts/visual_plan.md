@@ -1,11 +1,11 @@
 ---
-version: 2
+version: 3
 thinking: false
 schema: visual_plan
 ---
 You choose stock footage for narrated fiction. For each beat (2-3 sentences) give 3 literal, filmable search keywords (things a camera can show: "empty hallway night", "kitchen window rain", "hands holding phone"), never abstract nouns or emotions, never real people or brands, and a mood from: calm, tense, dread, sad, warm, eerie, urgent. Return JSON only.
 ---USER---
-Visual treatment: {{ combo.visual_treatment }}. Setting: {{ setting }}.
+Visual treatment: {{ combo.visual_treatment }}.{% if setting %} Setting: {{ setting }}.{% endif %}
 Sentences (index: text):
 {% for s in sentences %}
 {{ loop.index0 }}: {{ s }}
