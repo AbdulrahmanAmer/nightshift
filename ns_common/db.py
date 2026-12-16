@@ -68,6 +68,11 @@ _ADDED_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
     "sources": (("rights_confirmed", "INTEGER NOT NULL DEFAULT 0"), ("title", "TEXT")),
     "ideas": (("status", "TEXT NOT NULL DEFAULT 'new'"), ("title", "TEXT"), ("source", "TEXT")),
     "outputs": (("profile", "TEXT"),),  # H-8b: 'tiny_story' for a video made on an engine-test install
+    # T12 (08b-05, 03-06): what the site says a clip shows, the vector of that text, the file size, last use.
+    "clips": (
+        ("title", "TEXT"), ("tags", "TEXT"), ("size_bytes", "INTEGER"), ("embedding", "BLOB"),
+        ("last_used_at", "TEXT"),
+    ),
 }
 
 

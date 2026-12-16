@@ -1,0 +1,20 @@
+# What footage may cost. The owner can copy this file to <home>/config/footage_limits.yaml and change single
+# values there; a value left out keeps the number below. All sizes are megabytes (1 MB = 1,048,576 bytes).
+
+# Data one Shorts job may download over all its attempts. At the limit the job reuses clips it already has.
+job_budget_mb: 400
+# The same for a master-first job: the long video, its chapters and its derived Shorts.
+long_job_budget_mb: 1200
+# The clip cache. The least recently used files go first when it grows past this (20 GB).
+cache_cap_mb: 20480
+# A file used within this many hours is never evicted: another job may be using it.
+evict_grace_hours: 24
+# Shots one stock clip may fill, each with its own part of the file.
+max_uses_per_clip: 4
+# Seconds left unused between two parts of one clip.
+section_gap_s: 0.6
+# A clip whose site gives no size is taken to weigh this much per second.
+unknown_mb_per_s: 0.6
+# Ranking: megabytes per shot that count as fully expensive, and how much that weighs against a good fit.
+size_ref_mb: 8
+size_weight: 0.5

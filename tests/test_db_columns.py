@@ -40,3 +40,28 @@ def test_migrate_upgrades_a_database_made_by_the_old_schema(tmp_path: Path):
         db.migrate()
         assert {"rights_confirmed", "title"} <= _columns(db, "sources")
         assert {"status", "title", "source"} <= _columns(db, "ideas")
+
+
+def test_clips_table_of_an_old_database_keeps_its_rows_and_gains_the_content_columns(tmp_path: Path):
+    """08b-05: the clip cache stores what the site said about a clip (title, tags, size), the vector of that
+    text and when the file was last used, next to the search words that fetched it."""
+    path = tmp_path / "old.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        "create table clips(source text not null, clip_id text not null, url text not null,"
+        " license text not null, width integer, height integer, duration real, local_path text,"
+        " fetched_at text not null, keywords text, primary key (source, clip_id));"
+        "insert into clips values ('pixabay','7','https://p/7','Pixabay Content License',1080,1920,12.5,"
+        " 'C:/cache/7.mp4','2026-11-01T10:00:00+00:00','[\"rain\"]');"
+    )
+    conn.close()
+    with Db(path) as db:
+        db.migrate()
+        db.migrate()
+        assert {"title", "tags", "size_bytes", "embedding", "last_used_at"} <= _columns(db, "clips")
+        row = db.one("select * from clips where clip_id='7'")
+        assert row is not None and row["keywords"] == '["rain"]' and row["local_path"] == "C:/cache/7.mp4"
+        assert row["duration"] == 12.5 and row["title"] is None and row["embedding"] is None
+    with Db(tmp_path / "new.db") as fresh:
+        fresh.migrate()
+        assert {"title", "tags", "size_bytes", "embedding", "last_used_at"} <= _columns(fresh, "clips")

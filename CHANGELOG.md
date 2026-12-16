@@ -16,10 +16,14 @@ All notable changes to Nightshift are recorded here. The format follows
 - `studio run --fake-services=tts` (or any other single service) leaves the other engines real: they are started and
   swapped on the card as in a normal run.
 - `dev/prove.py` works on any PC without naming its tools and its lock.
+- Footage is chosen by what a clip shows and what it weighs, and one long clip fills several shots, each with its own
+  part. A Shorts job downloads at most 400 MB and a long job 1200 MB, unless no clip it has can fill a shot; the clip
+  cache stays near 20 GB. The numbers are in `footage_limits.yaml` and can be changed in the home's `config` folder.
 - The release key and its backup are made by the release preparation itself (`dev/release_keys.ps1 -Create -IfMissing`):
   no USB stick and no step of the owner. The backup is saved first, in a folder only that Windows account can read.
 
 ### Fixed
+- A part without a visual plan takes its footage from its own words and the channel's mood, not always "eerie".
 - The smaller diagnostics zip hides the PC's names, folders and anything shaped like a key.
 - A log file that cannot be written no longer stops a job, and an FFmpeg that hangs ends with a clear error.
 - Videos put back after a database restore keep their originality hash.

@@ -266,10 +266,11 @@ def test_clips_stage_plans_shots_and_downloads(tmp_home: Path):
     assert shots[0]["start"] == 0.0 and shots[-1]["end"] == pytest.approx(12.0)
     assert all(1.8 - 1e-6 <= s["end"] - s["start"] <= 3.0 + 1e-6 for s in shots)
     assert all(a["end"] == pytest.approx(b["start"]) for a, b in zip(shots, shots[1:], strict=False))
-    assert len({(s["source"], s["clip_id"]) for s in shots}) == 5
+    clips = {(s["source"], s["clip_id"]) for s in shots}
+    assert 2 <= len(clips) < 5  # a clip fills several shots, each with its own part of the file (T12)
     assert all(Path(s["path"]).exists() and s["ss"] >= 0 for s in shots)
     assert [s["keyword"] for s in shots[3:]] == ["rain window", "rain window"]
-    assert ctx.db.one("select count(*) c from clips")["c"] == 5
+    assert ctx.db.one("select count(*) c from clips")["c"] == len(clips)
     src = ctx.services.clip_sources[0]
     assert sorted(src.searches) == [
         ("dark hallway", "portrait"), ("flickering light", "portrait"), ("rain window", "portrait"),
@@ -292,7 +293,7 @@ def test_clips_stage_avoids_clips_used_recently_on_the_channel(tmp_home: Path):
     _prepare_job(second)
     ClipsStage().run(second)
     again = {(s["source"], s["clip_id"]) for s in second.read_json("clips/shots.json")["s1"]["shots"]}
-    assert len(again) == 5 and not (again & used)
+    assert again and not (again & used)
 
 
 def test_clips_stage_raises_e402_when_nothing_found(tmp_home: Path):
