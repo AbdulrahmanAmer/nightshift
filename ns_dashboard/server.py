@@ -19,9 +19,12 @@ import webbrowser
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
+import anyio
+import anyio.to_thread
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
@@ -49,6 +52,7 @@ from ns_dashboard.supervisor_link import EventRelay, SupervisorLink
 from ns_dashboard.uploads import tmp_dir
 from ns_studio.errors import hint_of
 
+PICTURE_THREADS = 4  # thumbnails at work at once (one FFmpeg at a time; the others are cached ones)
 TRUE_WORDS = {"true", "1", "on", "yes"}
 CSP = (
     "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; "
@@ -415,15 +419,22 @@ def create_app(
         return ok(await run_in_threadpool(dash.outputs.detail, output_id))
 
     # ------------------------------------------------------------ media
+    async def picture(fn: Callable[..., Path], *args: Any) -> FileResponse:
+        """A thumbnail, made by FFmpeg the first time, on threads counted apart (07-10): a page full of new
+        videos, each waiting for the one before it, must not use up the threads every other request needs."""
+        limiter = getattr(app.state, "picture_threads", None)
+        if limiter is None:
+            limiter = app.state.picture_threads = anyio.CapacityLimiter(PICTURE_THREADS)
+        path = await anyio.to_thread.run_sync(partial(fn, *args), limiter=limiter)
+        return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
+
     @app.get("/api/thumbs/{n}/{output_id:path}")
     async def media_thumb_choice(n: int, output_id: str) -> FileResponse:
-        path = await run_in_threadpool(dash.outputs.thumb_choice_path, output_id, n)
-        return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
+        return await picture(dash.outputs.thumb_choice_path, output_id, n)
 
     @app.get("/api/media/{output_id:path}/thumb.jpg")
     async def media_thumb(output_id: str) -> FileResponse:
-        path = await run_in_threadpool(dash.outputs.thumb_path, output_id)
-        return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
+        return await picture(dash.outputs.thumb_path, output_id)
 
     @app.api_route("/api/media/{output_id:path}", methods=["GET", "HEAD"])
     async def media_stream(output_id: str, request: Request) -> StreamingResponse:
@@ -618,7 +629,10 @@ def create_app(
 
     @app.post("/api/voices/preview")
     async def voices_preview(request: Request) -> Response:
-        data = await run_in_threadpool(dash.settings.voice_preview, await body_json(request))
+        """200 with the sound when it is kept, else 202 `{job_id}`: ask again when that job is done."""
+        data = await run_in_threadpool(dash.voices.preview, await body_json(request))
+        if isinstance(data, dict):
+            return JSONResponse(data, status_code=202)
         return Response(content=data, media_type="audio/wav")
 
     @app.get("/api/voices/pending")
