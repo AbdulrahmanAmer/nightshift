@@ -29,9 +29,9 @@ from ns_common.paths import Paths
 
 WAIT_CAP_S = 7200  # J7: the nightly run waits up to 2 h for a busy GPU
 BEAT_S = 30.0  # how often a held lease is renewed; the supervisor reclaims it after 10 minutes of silence
-# The model services by the name `--fake-services` gives them, and the engine's name for each. A faked one runs
-# in process, so the engine is never asked for it; only when all four are faked is nothing left to start and
-# `build_services` uses `DevAcquirer`.
+# The model services by the name `--fake-services` gives them, and the engine's name for each. A faked one
+# runs in process, so the engine is never asked for it. Only when all four are faked is nothing left to
+# start, and `build_services` uses `DevAcquirer`.
 SUPERVISED: dict[str, Service] = {"llm": "llama", "tts": "tts", "whisper": "whisper", "embed": "embed"}
 
 
