@@ -21,14 +21,13 @@ import threading
 from collections.abc import Callable
 from typing import Any, Protocol
 
-from ns_common.acquire import DevAcquirer, Endpoint, Service
+from ns_common.acquire import GPU_SERVICES, DevAcquirer, Endpoint, Service
+from ns_common.card_times import BEAT_S, WAIT_CAP_S
 from ns_common.errors import NsError
 from ns_common.logging import NsLogger
 from ns_common.models import Runtime
 from ns_common.paths import Paths
 
-WAIT_CAP_S = 7200  # J7: the nightly run waits up to 2 h for a busy GPU
-BEAT_S = 30.0  # how often a held lease is renewed; the supervisor reclaims it after 10 minutes of silence
 # The model services by the name `--fake-services` gives them, and the engine's name for each. A faked one
 # runs in process, so the engine is never asked for it. Only when all four are faked is nothing left to
 # start, and `build_services` uses `DevAcquirer`.
@@ -154,6 +153,8 @@ class StudioAcquirer:
                 self.log.warn(
                     "acquire_failed", str(e2), service=service, owner=owner, code=e2.code, wait_s=wait
                 )
+                if service in GPU_SERVICES and self._unreachable(e2):
+                    self._give_up(client, owner)
                 raise
         self._hold(service, owner)
         self.log.info("acquired", service=service, owner=owner)
@@ -182,6 +183,17 @@ class StudioAcquirer:
         night: dict[str, Any],
     ) -> Endpoint:
         return client.acquire(service, owner, model_alias=model_alias, timeout_s=wait, **night)
+
+    def _give_up(self, client: SupervisorApi, owner: str) -> None:
+        """No answer came, so nobody here knows whether the engine gave `owner` the card after all: it is told
+        that `owner` wants nothing (else the run's own heartbeat would keep a lease no stage uses)."""
+        free = getattr(client, "release_owner", None)
+        if free is None:
+            return
+        try:
+            free(owner)
+        except NsError as e:  # the engine is gone, and the lease with it
+            self.log.warn("release_failed", str(e), owner=owner)
 
     @staticmethod
     def _unreachable(e: NsError) -> bool:

@@ -13,6 +13,7 @@ from collections.abc import Callable
 from typing import Any, Protocol
 
 from ns_common.acquire import Acquirer
+from ns_common.card_times import BEAT_S
 from ns_common.errors import NsError
 from ns_common.llm_client import LlmClient, strip_thinking
 
@@ -20,9 +21,6 @@ OWNER = "dashboard:assistant"
 #: The Assistant runs on the Balanced base model (`code`), never on the story model: in two-model mode `story` is a
 #: 21 GB abliterated writer that does not fit the card and is the wrong choice for an agent that must obey confirm rules.
 MODEL_ALIAS = "code"
-#: How often a held GPU lease is renewed. The engine reclaims a `dashboard:assistant` hold that stays silent for
-#: its lease time (10 minutes), so a dashboard that died in the middle of a turn cannot keep the GPU forever (P4).
-BEAT_S = 30.0
 
 
 class ToolLlm(Protocol):

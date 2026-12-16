@@ -52,6 +52,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from ns_common import card_times
 from ns_common.atomic import read_text_retry, write_text_atomic
 from ns_common.paths import Paths
 from ns_supervisor.fitlog import FitResult
@@ -99,7 +100,7 @@ IDLE_AGREE = 3
 HOLDER_CONTEXT_MB = 512
 #: After one of our tenants stops, how long the card is read again for its memory to come back (as `ns verify`
 #: polls 10 x 0.5 s), how often, and what counts as "stopped falling" and as "given back".
-SETTLE_S, SETTLE_POLL_S = 10.0, 0.5
+SETTLE_S, SETTLE_POLL_S = card_times.SETTLE_S, 0.5
 SETTLE_READS = round(SETTLE_S / SETTLE_POLL_S)  # 20: the settle never reads more often than this
 SETTLE_STEP_MB, SETTLE_SLACK_MB = 64, 256
 #: A stop of ours this long before a check is past: its memory had its time (a later reading is the card's).

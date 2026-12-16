@@ -32,6 +32,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ns_common import card_times
 from ns_common.errors import NsError
 from ns_common.paths import Paths
 
@@ -40,7 +41,7 @@ if TYPE_CHECKING:
     from installer.stage2.verify_downloads import Row
 
 #: The longest a hash after a failed load may take; past it the original error stands, with a sentence.
-BOUND_S = 240.0
+BOUND_S = card_times.FILE_CHECK_S
 CODE = "NS-E127"
 NOT_CHECKED = "not checked"
 

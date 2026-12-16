@@ -26,7 +26,7 @@ from typing import Any
 import httpx
 import psutil
 
-from ns_common import devmode
+from ns_common import card_times, devmode
 from ns_common.atomic import write_text_atomic
 from ns_common.errors import NsError, describe
 from ns_common.logging import NsLogger
@@ -65,8 +65,8 @@ class SupervisorConfig:
 
     idle_unload_s: float = 600.0
     health_interval_s: float = 0.5
-    health_timeout_s: float = 120.0
-    term_grace_s: float = 10.0
+    health_timeout_s: float = card_times.LOAD_S
+    term_grace_s: float = card_times.STOP_S
     crash_window_s: float = 600.0
     crash_max: int = 3
     monitor_interval_s: float = 1.0
@@ -74,9 +74,9 @@ class SupervisorConfig:
     post_run_grace_s: float = 60.0  # after the nightly run reports it is done, before the engine leaves
     update_poll_s: float = 3600.0  # how often the weekly update check is asked whether it is due
     schedule_lookahead_s: float = 3600.0
-    lease_expiry_s: float = 600.0  # a `studio:` or Assistant GPU lease silent for this long is reclaimed
+    lease_expiry_s: float = card_times.LEASE_S  # a `studio:` or Assistant GPU lease silent for this long is reclaimed
     suspend_gap_s: float = 60.0  # a monitor pass this late means the PC slept: leases start over
-    release_alive_s: float = 90.0  # the dashboard's Release is refused while the holder beat this recently
+    release_alive_s: float = card_times.ALIVE_S  # the dashboard's Release is refused after a beat this recent
     vram_poll_s: float = vram.VRAM_POLL_S  # a nightly load waiting for the card's memory looks again then
     vram_settle_poll_s: float = vram.SETTLE_POLL_S  # re-reads while our own stopped tenant gives memory back
 
@@ -289,6 +289,9 @@ class Supervisor:
         elif self.fake_gpu_ignored:
             self.log.warn("fake_gpu_ignored", describe("NS-W121").message, code="NS-W121")
         self.lock = GpuLock()
+        # One hand-over at a time (08a-07): two of one owner, or the tail of one that lost the card beside the
+        # next owner's, would stop and start the same processes in turns.
+        self._handover = asyncio.Lock()
         self.services: dict[str, ServiceRuntime] = {
             n: ServiceRuntime(n, self.resolver(n, None)) for n in SERVICES
         }
@@ -600,8 +603,9 @@ class Supervisor:
         retried = False
         while True:
             before, chosen, step = await self._vram_room(rt, options, owner)
-            if retried:  # the stop and the settle took seconds: the retry spawns only while this acquire
-                await self._guard(owner, rt.name, "start after a spill")  # still holds the card (NS-E202)
+            # the reading (and after a spill the stop) took seconds: spawned only while this acquire still
+            # holds the card (NS-E202)
+            await self._guard(owner, rt.name, "start after a spill" if retried else "spawn")
             try:
                 await self._start_one(rt, chosen, owner, before, step)
                 return
@@ -733,13 +737,15 @@ class Supervisor:
         `owner` (an acquire): `_guard` runs before each stop and before `service` is brought up (and again in
         `_ensure` and at every health poll of the load). None: a warmup, which has no owner to check.
         """
-        for other, ort in self.services.items():
-            if other != service and ort.proc is not None and ort.definition.gpu:
-                await self._guard(owner, service, f"stop {other}")
-                await self._stop(ort)
-        await self._guard(owner, service, "bring up")
-        if service != "whisper":
-            await self._ensure(self.services[service], d, owner)
+        async with self._handover:
+            await self._guard(owner, service, "hand-over")
+            for other, ort in self.services.items():
+                if other != service and ort.proc is not None and ort.definition.gpu:
+                    await self._guard(owner, service, f"stop {other}")
+                    await self._stop(ort)
+            await self._guard(owner, service, "bring up")
+            if service != "whisper":
+                await self._ensure(self.services[service], d, owner)
 
     # ------------------------------------------------------------------ the card's memory (vram-busy)
     def _vram_on(self) -> bool:
@@ -1069,6 +1075,8 @@ class Supervisor:
             return
         if self.lock.state.owner != owner:
             raise NsError("NS-E202", f"{owner} no longer holds the GPU ({step}, {service})")
+        if self.lock.state.service != service:  # a later request of the same owner took its place (08a-07)
+            raise NsError("NS-E202", f"{owner} asked for {self.lock.state.service} meanwhile ({step}, {service})")
         h = self._current_holder()
         if h is not None and not self._holder_alive(h):
             self._holder = None
@@ -1123,7 +1131,7 @@ class Supervisor:
         owner: str,
         model_alias: str | None = None,
         wait: bool = True,
-        timeout_s: float = 7200,
+        timeout_s: float = card_times.WAIT_CAP_S,
         pid: int | None = None,
         vram_wait: bool = False,
     ) -> dict[str, Any]:
@@ -1148,12 +1156,13 @@ class Supervisor:
             await self.lock.acquire(owner, "whisper", timeout_s if wait else 0)
             self._leave_if_shutting_down(owner)
             self._record_holder(owner, pid, fresh)
+            self._wake_vram()  # an earlier request of this owner that waits for memory ends now
             try:
                 await self._guard(owner, "whisper", "granted")
                 await self._swap_to("whisper", self.services["llama"].definition, owner)
                 await self._guard(owner, "whisper", "ready")
             except BaseException:
-                self.lock.release(owner)
+                self.lock.release(owner, "whisper")
                 raise
             self.publish("service", {"service": "whisper", "event": "acquired", "owner": owner})
             return self._endpoint("whisper", None, None)
@@ -1175,13 +1184,14 @@ class Supervisor:
         self._leave_if_shutting_down(owner)
         self._record_holder(owner, pid, fresh)
         rt.idle_since = None
+        self._wake_vram()  # an earlier request of this owner that waits for memory ends now
         self._vram_plan[owner] = (vram_wait, t0 + timeout_s)  # the wait for memory ends inside `timeout_s`
         try:
             await self._guard(owner, service, "granted")  # a console closed while it waited in the queue
             await self._swap_to(service, d, owner)
             await self._guard(owner, service, "ready")  # the ready step awaits too (VRAM sample)
         except BaseException:
-            self.lock.release(owner)  # changes nothing when the lock is no longer `owner`'s
+            self.lock.release(owner, service)  # changes nothing when the lock is no longer this request's
             raise
         finally:
             self._vram_plan.pop(owner, None)
