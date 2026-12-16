@@ -1,4 +1,4 @@
-"""T11: a designed or cloned voice is the voice that narrates, or the job says why before it writes a story."""
+"""T11: a designed or cloned voice is the voice that narrates, or the job says why before the story."""
 
 from __future__ import annotations
 

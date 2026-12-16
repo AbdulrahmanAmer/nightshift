@@ -70,7 +70,8 @@ def require_voice(ctx: JobContext) -> None:
         why = own_voice_problem(ctx.paths.models_tts_voices, name, engine)
     if why is not None:
         raise NsError(
-            "NS-E311", f"the voice {name!r} of channel {ctx.channel.slug} {why}; nothing was written. {WAY_OUT}"
+            "NS-E311",
+            f"the voice {name!r} of channel {ctx.channel.slug} {why}; nothing was written. {WAY_OUT}",
         )
 
 
