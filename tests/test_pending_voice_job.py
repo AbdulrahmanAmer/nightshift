@@ -185,8 +185,12 @@ def test_the_page_follows_the_job_with_progress_and_cancel():
     src = (ROOT / "ns_dashboard" / "ui" / "src" / "pages" / "Library.tsx").read_text(encoding="utf-8")
     assert "r.job_id" in src and "/jobs/${encodeURIComponent(jobId)}" in src and "/cancel" in src
     assert ">Cancel</Button>" in src and "Voice progress" in src
+    lib = ROOT / "ns_dashboard" / "ui" / "src" / "lib"
+    words = (lib / "jobWords.ts").read_text(encoding="utf-8")
+    making = "`Making the voice ${p.name}`"
+    assert f'case "apply_voice": return p.name ? {making} : "Making the setup voice"' in words
     queue = (ROOT / "ns_dashboard" / "ui" / "src" / "pages" / "Queue.tsx").read_text(encoding="utf-8")
-    assert 'j.kind === "apply_voice"' in queue
+    assert "jobTitle(j, channelName)" in queue
     assert "job_id?: string | null" in (ROOT / "ns_dashboard" / "ui" / "src" / "lib" / "types.ts").read_text(
         encoding="utf-8"
     )

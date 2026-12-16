@@ -572,7 +572,9 @@ def page(name: str) -> str:
 def test_create_has_an_automatic_caption_look_that_sends_nothing():
     src = page("Create.tsx")
     assert 'useState("punch_yellow")' not in src
-    assert 'const [caption, setCaption] = useState("")' in src
+    assert "const [caption, setCaption] = useState(kept.clips.caption)" in src
+    draft = (SRC / "lib" / "createDraft.ts").read_text(encoding="utf-8")
+    assert 'maxS: 60, caption: "",' in draft  # nothing chosen yet: Automatic
     assert src.count("caption_style: caption || null") == 2  # upload and link
     assert ">Automatic</ChoiceChip>" in src
 

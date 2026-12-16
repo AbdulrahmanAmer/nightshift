@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import zlib
 from collections.abc import Sequence
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +36,7 @@ from ns_studio.media.clips import (
 )
 from ns_studio.media.diskfull import run_ffmpeg
 from ns_studio.media.footage_fit import FitScorer
+from ns_studio.media.footage_kept import KeptFootage
 from ns_studio.media.master import (
     CARD_S,
     ChapterTiming,
@@ -52,6 +54,7 @@ from ns_studio.media.presets import (
     load_chapter_cards,
     visual_treatment,
 )
+from ns_studio.media.progress import ItemProgress, key_of
 from ns_studio.media.render import (
     FINAL_LUFS,
     FINAL_TP,
@@ -167,14 +170,19 @@ def run_clips_master(ctx: JobContext) -> None:
         planned.append((ch, t, beats, plan_slots(spans, treatment.long_cut_range_s), words))
     cache.total = sum(len(slots) for _ch, _t, _b, slots, _w in planned)
     cache.report(force=True)  # "0 of N clips": the size of the job before the first file (FR F5)
+    kept = KeptFootage(ctx, cache)
     try:
         for ch, t, beats, slots, words in planned:
-            got = assign_clips(
+            seed = clip_seed(ctx, f"long|{ch.n}")
+            choose = partial(
+                assign_clips,
                 beats=beats, slots=slots, searcher=searcher, cache=cache, blocked=blocked,
-                seed=clip_seed(ctx, f"long|{ch.n}"), wanted="landscape", used=used, allow_other=False,
+                seed=seed, wanted="landscape", used=used, allow_other=False,
                 extra_keywords=ctx.channel.seed_keywords, probe=probe, label=f"c{ch.n}",
                 scorer=scorer, words=words,
             )
+            made_from = [seed, treatment.name, beats, slots, words]
+            got = kept.part(f"c{ch.n}", made_from, blocked, used, choose)
             shots += [_shift(s, t.audio_start) for s in got]
             ctx.log.info("clips_selected", job_id=ctx.job_id, item="long", chapter=ch.n, shots=len(got))
     finally:  # what the footage cost, also when the stage failed half way (F5)
@@ -413,6 +421,7 @@ class RenderMasterStage:
     name: str = "render_master"
     tenant: Tenant = None
     inputs: tuple[str, ...] = ("clips/shots.json", "captions/report.json")
+    optional_inputs: tuple[str, ...] = ("audio/manifest.json", "visual_plan.json")
     outputs: tuple[str, ...] = ("long/master.mp4", "long/chapters.json")
 
     def run(self, ctx: JobContext) -> None:
@@ -434,9 +443,20 @@ class RenderMasterStage:
         audio = out_dir / "audio.wav"
         loudnorm(raw, audio, i=FINAL_LUFS, tp=FINAL_TP)
         segs: list[Path] = []
+        progress = ItemProgress(ctx, "long/progress.json")  # a chapter that is rendered is kept (T04)
         for t in timeline:
             mine = [s for s in shots_all if t.audio_start - 1e-6 <= s.start < t.end - 1e-6]
-            segs.append(render_segment(ctx, t, mine, treatment, card, out_dir / f"seg_{t.n}.mp4"))
+            seg = out_dir / f"seg_{t.n}.mp4"
+            key = key_of(
+                dataclasses.asdict(t), [s.to_json() for s in mine], treatment.model_dump(mode="json"),
+                card.model_dump(mode="json"), ctx.runtime.video.model_dump(mode="json"),
+                long_caption_style(ctx), mask_profanity_setting(ctx.channel), ctx.file(f"words/c{t.n}.json"),
+                ctx.file("visual_plan.json"),
+            )
+            if progress.get(f"c{t.n}", key) is None:
+                render_segment(ctx, t, mine, treatment, card, seg)
+                progress.put(f"c{t.n}", key, [seg])
+            segs.append(seg)
         lst = out_dir / "segments.txt"
         lst.write_text(concat_list_text(segs), encoding="utf-8")
         master = out_dir / "master.mp4"
