@@ -4,6 +4,7 @@ import os
 import wave
 from pathlib import Path
 
+from installer.stage2.simulate import FakeRunner
 from installer.stage2.steps.v01_samples import V01Samples, sample_dir
 from installer.stage2.testing import FakeUi, example_answers, make_test_context
 from installer.stage2.web import samples
@@ -95,3 +96,29 @@ def test_a_failing_voice_command_ends_in_the_warning_ns_w403(tmp_path: Path):
     else:
         raise AssertionError("expected NS-W403")
     assert ctx.flag("samples") == "failed" and not step.check(ctx)     # a failed attempt is tried again (10a-05)
+
+
+# ---- 10a-08: the sample video is named for what it proves
+def test_the_sample_video_is_named_an_encoder_check_everywhere_the_owner_reads_it():
+    import json as _json
+
+    from installer.stage2.web import preflight
+
+    root = Path(__file__).resolve().parents[1]
+    ui_copy = (root / "installer" / "ui" / "src" / "copy.ts").read_text(encoding="utf-8")
+    assert 'v01_samples: "Encoder check and voice sample"' in ui_copy
+    assert 'renderTitle: "Encoder check video"' in ui_copy
+    assert "stand-in" in ui_copy.split("export const verify")[1].split("copyReport")[0]
+    assert "Test video" not in ui_copy.replace("Test video and voice", "")      # no other "test video" claims
+    title, what = preflight.copy_for("NS-W403")
+    assert "encoder check" in title.lower() and "story" not in title.lower()
+    assert V01Samples.title == "Encoder check and voice sample"
+    copy = _json.loads((root / "installer" / "stage2" / "web" / "operator_copy.json").read_text(encoding="utf-8"))
+    assert "encoder" in copy["NS-W403"]["title"].lower()
+
+
+def test_the_step_says_what_its_video_does_not_prove(tmp_path: Path):
+    ctx = make_test_context(tmp_path, raw_answers=example_answers(), resolve=True, simulate=False)
+    ctx.runner = FakeRunner(tmp_path / "desktop")
+    V01Samples()._render(ctx, sample_dir(ctx))
+    assert "video encoder" in ctx.ui.text and "stand-ins" in ctx.ui.text

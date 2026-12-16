@@ -809,7 +809,7 @@ def test_the_test_render_note_appears_when_the_samples_step_warns(tmp_path, monk
     s = Setup(tmp_path, monkeypatch)
     s.ctl._on_event(step_event("v01_samples", "warning", "NS-W403"))
     note = s.snap()["verify"]["renderNote"]
-    assert "setup test video could not be made" in note.lower() and "Setup is complete" in note
+    assert "encoder check video could not be made" in note.lower() and "Setup is complete" in note
 
 
 # ------------------------------------------------------------------------------------------ other actions
