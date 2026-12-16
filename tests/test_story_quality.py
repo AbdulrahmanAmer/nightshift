@@ -97,7 +97,8 @@ def test_a_text_cut_at_the_token_limit_is_refused(tmp_home: Path):
 def body(words: int, name: str) -> str:
     """A draft of `words` words that opens with its own name, in prose the validators accept."""
     prose = (FIXTURES_LLM / "story_draft.txt").read_text(encoding="utf-8").split()
-    return " ".join([f"Lantern {name} illuminated the apartment corridor immediately.", *(prose * 3)[: words - 7]]).rstrip(".,;") + "."
+    opening = f"Lantern {name} illuminated the apartment corridor immediately."
+    return " ".join([opening, *(prose * 3)[: words - 7]]).rstrip(".,;") + "."
 
 
 class Drafter(Writer):
