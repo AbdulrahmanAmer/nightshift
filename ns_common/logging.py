@@ -33,6 +33,7 @@ class NsLogger:
         # (`homeguard.enter` marked its home) writes nothing there: no logs folder, no line. Its words to the
         # owner are on the terminal; the logs of that install stay what its own programs wrote.
         self.mute = homeguard.reading(self.logs_dir.parent)
+        self._write_failed = False  # the last write failed (said once on stderr, until a write works again)
         if not self.mute:
             self.logs_dir.mkdir(parents=True, exist_ok=True)
 
@@ -51,11 +52,24 @@ class NsLogger:
         }
         line = json.dumps(rec, ensure_ascii=False, default=str)
         if not self.mute:
-            with self.file_for(now).open("a", encoding="utf-8") as fh:
-                fh.write(line + "\n")
+            self._append(self.file_for(now), line)
         if self.echo:
             extra = json.dumps(data, default=str)
             print(f"[{level}] {self.component} {event} {msg} {extra}", file=sys.stderr)
+
+    def _append(self, target: Path, line: str) -> None:
+        """Add a line to the day's file. A file that cannot be written (another program holds it, the disk is
+        full) loses this line and does not stop the caller: a log line is never a reason for a job to fail. The
+        first failure is said on stderr, once, until a write works again."""
+        try:
+            with target.open("a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
+        except OSError as e:
+            if not self._write_failed and sys.stderr is not None:
+                print(f"[WARN] {self.component} could not write {target}: {e}", file=sys.stderr)
+            self._write_failed = True
+        else:
+            self._write_failed = False
 
     def debug(self, event: str, msg: str = "", **data: Any) -> None:
         self.log("DEBUG", event, msg, **data)
