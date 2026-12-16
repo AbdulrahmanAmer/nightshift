@@ -3,6 +3,7 @@
    dismiss calls, the stored conversation (ns-chat2) and the prompt handed over by "Ask about it" and the top bar search. */
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { useApp, useLoad } from "../lib/app";
+import { assistantContext } from "../lib/channelChoice";
 import { api } from "../lib/api";
 import { fmtDay, fmtClock, stageWords, stoppedAt, store } from "../lib/format";
 import type { Job, ToolInfo } from "../lib/types";
@@ -46,7 +47,7 @@ const fromHistory = (h: { messages?: { role: string; content?: string; name?: st
 type Conv = { conversation_id: string; title?: string | null; updated_at: string; queued?: number };
 
 export function Chat({ compact, initialText, openCid, openTick }: { compact?: boolean; initialText?: string; openCid?: string | null; openTick?: number }) {
-  const { askContext, askPrompt, clearAskPrompt, refresh, route, status } = useApp();
+  const { askContext, askPrompt, clearAskPrompt, refresh, route, status, channel } = useApp();
   // Set when the engine was busy and the request was saved: this chat then asks for the answer until it arrives.
   const [waiting, setWaiting] = useState(false);
   const [saved, setSaved] = useState<Saved>(() => store.get<Saved>("ns-chat2", { cid: null, msgs: [WELCOME] }));
@@ -64,7 +65,8 @@ export function Chat({ compact, initialText, openCid, openTick }: { compact?: bo
   const ctx = () => {
     const q = route.query; const c: Record<string, unknown> = { page: route.name, ...askContext };
     if (q.get("about")) c.output_id = q.get("about"); if (q.get("idea")) c.idea_id = q.get("idea"); if (q.get("story")) c.story_id = q.get("story");
-    return c;
+    // The channel chosen in the top bar, unless the page already put one in view.
+    return assistantContext(c, channel);
   };
   const send = async (raw: string) => {
     const msg = raw.trim(); if (!msg || busy) return;

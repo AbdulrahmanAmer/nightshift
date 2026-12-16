@@ -19,6 +19,7 @@ import {
   AppGrid, Badge, Button, Card, CardHeader, Checkbox, ChoiceChip, DashGrid, DayChips, DropTile, EmptyState, Field, Icon, Input, IntakeStepper,
   LinkButton, MetaItem, NotificationItem, ProgressBar, SegmentedControl, Select, SPAN, StatusDot, StepRail, TextArea, TimeChip, type SegmentOption,
 } from "../components/ref12";
+import { followSwitch, startChannel } from "../lib/channelChoice";
 import { Poster, jobTitle } from "./Queue";
 
 type Kind = "story" | "clips";
@@ -32,7 +33,7 @@ const ls: DraftStorage = { getItem: (k) => localStorage.getItem(k), setItem: (k,
 const voiceOf = (c?: ChannelSummary) => (!c ? "" : typeof c.voice === "string" ? c.voice : c.voice?.name || c.voice?.speaker || "Built-in voice");
 
 export default function Create() {
-  const { status, route, toast, refresh, channelName } = useApp();
+  const { status, route, toast, refresh, channelName, channel: chosen } = useApp();
   const chans = status?.channels || [];
   const [kind, setKind] = useState<Kind>((route.query.get("kind") as Kind) || store.get<Kind>("ns-create-kind", "story"));
   // What the owner typed and chose before leaving or reloading this page (lib/createDraft.ts); the link's own channel and format win.
@@ -53,7 +54,8 @@ export default function Create() {
   // wizard state: every field from the previous StoryFlow and ClipFlow
   const [step, setStep] = useState(route.query.get("kind") ? Math.max(1, draft0.step) : draft0.step);
   const [reached, setReached] = useState(step);
-  const [storyChannel, setStoryChannel] = useState(route.query.get("channel") || kept.story.channel || chans.find((c) => c.status === "active")?.slug || chans[0]?.slug || "");
+  // Where the form starts: a link's ?channel=, else the channel chosen in the top bar, else what the form remembered, else the first active one (as before).
+  const [storyChannel, setStoryChannel] = useState(() => startChannel({ link: route.query.get("channel"), chosen, remembered: kept.story.channel, fallback: chans.find((c) => c.status === "active")?.slug || chans[0]?.slug || "" }));
   const [format, setFormat] = useState<"master_first" | "shorts_only">(route.query.get("format") ? (route.query.get("format") === "shorts_only" ? "shorts_only" : "master_first") : kept.story.format);
   const [busy, setBusy] = useState(false);
   // "Use my own story text": when the box holds text, the job is made from it (POST /jobs/run script, script_title) and the model writes nothing.
@@ -64,7 +66,7 @@ export default function Create() {
   // A chosen file cannot be kept by the browser: its name is, so the page can ask for it again.
   const [lostFile, setLostFile] = useState<string | null>(kept.clips.fileName);
   const [url, setUrl] = useState(kept.clips.url);
-  const [clipChannel, setClipChannel] = useState(kept.clips.channel || chans.find(isClipChannel)?.slug || chans[0]?.slug || "");
+  const [clipChannel, setClipChannel] = useState(() => startChannel({ link: route.query.get("channel"), chosen, remembered: kept.clips.channel, fallback: chans.find(isClipChannel)?.slug || chans[0]?.slug || "" }));
   const [template, setTemplate] = useState(kept.clips.template);
   const [maxClips, setMaxClips] = useState(kept.clips.maxClips); const [minS, setMinS] = useState(kept.clips.minS); const [maxS, setMaxS] = useState(kept.clips.maxS);
   // "" = Automatic: nothing is sent and the Clipper picks a look per clip from the channel's caption styles.
@@ -86,11 +88,21 @@ export default function Create() {
     ...(kind === "story" ? { channel: storyChannel, format, title: ownTitle, text: ownText } : { channel: clipChannel, template, url, maxClips, minS, maxS, caption, fileName: file ? file.name : lostFile }) };
   const draftKey = JSON.stringify(draftNow);
   useEffect(() => { saveDraft(ls, kind, draftNow); }, [kind, draftKey]); // eslint-disable-line react-hooks/exhaustive-deps
-  // The channels arrive after the page opens on a reload: the first active one is the default until the owner picks.
+  // The channels arrive after the page opens on a reload: the chosen one, else the first active one, is the default until the owner picks.
+  // A channel the status does not list (a kept choice or draft of a channel that was deleted) is replaced the same way, so nothing is started on it.
   useEffect(() => {
-    if (!storyChannel) setStoryChannel(chans.find((c) => c.status === "active")?.slug || chans[0]?.slug || "");
-    if (!clipChannel) setClipChannel(chans.find(isClipChannel)?.slug || chans[0]?.slug || "");
+    const gone = (slug: string) => !slug || (chans.length > 0 && !chans.some((c) => c.slug === slug));
+    if (gone(storyChannel)) setStoryChannel(chosen || chans.find((c) => c.status === "active")?.slug || chans[0]?.slug || "");
+    if (gone(clipChannel)) setClipChannel(chosen || chans.find(isClipChannel)?.slug || chans[0]?.slug || "");
   }, [chans.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The top bar's switch moves the form's channel (nothing else the owner typed). A pick in the form's own step stands until the switch is changed again.
+  // Not on the first render: the form has just started where startChannel put it (a link's channel wins).
+  const seenChoice = useRef(chosen);
+  useEffect(() => {
+    if (seenChoice.current === chosen) return;
+    seenChoice.current = chosen;
+    setStoryChannel((c) => followSwitch(chosen, c)); setClipChannel((c) => followSwitch(chosen, c));
+  }, [chosen]);
   /** The owner clears what they typed and chose for this kind of job: back to the first step with the defaults. */
   const clearEntries = () => {
     const e = emptyDraft(kind);

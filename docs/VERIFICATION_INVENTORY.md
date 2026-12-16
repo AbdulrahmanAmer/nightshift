@@ -25,6 +25,7 @@ Items: 276 (V-dev 151, V-ci 52, V-gpu 0, U 73).
 | api | `POST /api/channels/{slug}/resume` | V-dev | test-loop-2026-11-08.md 2026-11-09 08:50-08:58 (0.1.12 dev, runs/qa/croutes) |
 | api | `POST /api/channels/{slug}/validate` | V-dev | test-loop-2026-11-08.md 2026-11-09 08:50-08:58 (0.1.12 dev, runs/qa/croutes) |
 | api | `GET /api/outputs` | V-dev | test-loop-2026-11-05.md |
+| api | `GET /api/outputs/counts` | U |  |
 | api | `POST /api/outputs/{output_id:path}/approve` | V-dev | journey-2026-11-04.md (Queue approve and reject) |
 | api | `POST /api/outputs/{output_id:path}/reject` | V-dev | journey-2026-11-04.md (Queue approve and reject) |
 | api | `POST /api/outputs/{output_id:path}/uploaded` | V-dev | test-loop-2026-11-08.md 2026-11-09 08:50-08:58 (0.1.12 dev, runs/qa/croutes, out-0.1.12-c3) |

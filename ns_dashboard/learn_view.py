@@ -17,11 +17,13 @@ DAYS = 14
 LIST_SIZE = 5
 
 
-def _latest_per_output(db: LockedDb) -> list[dict[str, Any]]:
+def _latest_per_output(db: LockedDb, channel: str | None = None) -> list[dict[str, Any]]:
     rows = db.query(
         "SELECT o.output_id, o.title, o.kind, a.views, a.viewed_pct FROM analytics a"
         " JOIN outputs o ON o.output_id = a.output_id"
         " WHERE a.date = (SELECT MAX(date) FROM analytics WHERE output_id = a.output_id)"
+        + (" AND o.channel = ?" if channel else ""),
+        (channel,) if channel else (),
     )
     return [
         {
@@ -34,25 +36,31 @@ def _latest_per_output(db: LockedDb) -> list[dict[str, Any]]:
     ]
 
 
-def top_bottom(db: LockedDb) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def top_bottom(db: LockedDb, channel: str | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """The most and the least watched videos (by views), at most five each, never the same video twice."""
-    rows = sorted(_latest_per_output(db), key=lambda r: -r["views"])
+    rows = sorted(_latest_per_output(db, channel), key=lambda r: -r["views"])
     top = rows[:LIST_SIZE]
     bottom = [r for r in reversed(rows[LIST_SIZE:])][:LIST_SIZE]
     return top, bottom
 
 
-def daily(db: LockedDb) -> list[dict[str, Any]]:
+def daily(db: LockedDb, channel: str | None = None) -> list[dict[str, Any]]:
     """Views per day for the last 14 days of imported data: `{date, shorts, long}` (clips count as Shorts)."""
-    last = db.one("SELECT MAX(date) AS d FROM analytics")
+    mine = " AND o.channel = ?" if channel else ""
+    last = db.one(
+        "SELECT MAX(a.date) AS d FROM analytics a"
+        " JOIN outputs o ON o.output_id = a.output_id WHERE 1 = 1" + mine,
+        (channel,) if channel else (),
+    )
     if last is None or not last["d"]:
         return []
     end = date.fromisoformat(last["d"])
     start = end - timedelta(days=DAYS - 1)
     rows = db.query(
         "SELECT a.date AS d, o.kind AS kind, COALESCE(SUM(a.views), 0) AS v FROM analytics a"
-        " JOIN outputs o ON o.output_id = a.output_id WHERE a.date BETWEEN ? AND ? GROUP BY a.date, o.kind",
-        (start.isoformat(), end.isoformat()),
+        " JOIN outputs o ON o.output_id = a.output_id WHERE a.date BETWEEN ? AND ?"
+        f"{mine} GROUP BY a.date, o.kind",
+        (start.isoformat(), end.isoformat(), *((channel,) if channel else ())),
     )
     by_day: dict[str, dict[str, int]] = {}
     for r in rows:
