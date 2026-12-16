@@ -20,8 +20,9 @@ const apiError = async (res: Response) => {
 
 /** A /status answer that was not 200. */
 export class StatusError extends Error { constructor(public status: number) { super(`The engine answered ${status}`); } }
-/** True when there is no engine at all: nothing listens (fetch TypeError), the static demo server says 404, or the answer is not JSON. */
-export const noBackend = (e: unknown) => e instanceof TypeError || e instanceof SyntaxError || (e instanceof StatusError && e.status === 404);
+/** True when the page is served by something that has no engine behind it (DEMO.cmd): its static server says 404, or the answer is not JSON.
+ *  A call that does not get through (fetch TypeError) is an engine that is starting or restarting: asked again, never sample data. */
+export const noBackend = (e: unknown) => e instanceof SyntaxError || (e instanceof StatusError && e.status === 404);
 
 export const api = {
   demo: false,

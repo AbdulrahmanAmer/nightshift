@@ -195,7 +195,7 @@ nightshift/
   ns_common/                  # main session only
     paths.py config.py logging.py errors.py db.py llm_client.py tts_client.py
     embed_client.py supervisor_client.py models.py textstats.py
-  dev/                        # main session: make_bundle.ps1, run_services_dev.ps1 (hand-start llama/tts/embed on a GPU machine), gate scripts
+  dev/                        # main session: make_bundle.ps1, bench.py (the real engines on a GPU machine, on a data folder of their own), gate scripts
   tools/                      # main session: resolve_manifest.py
   ns_studio/                  # package ns_studio (directory name == import name)
     text/ prompts/ exemplars/ # WP-D
@@ -265,7 +265,7 @@ Work packages: **A** installer+launchers · **B** supervisor+tune+opencode · **
 - **Supervisor** (§15.3) handles start/stop, health checks, crash restart (max 3 in 10 min, then `error`), the **GPU lock**, and idle unload after 10 min. `embed` is CPU-only, started on demand, never locked.
 - **Shortcuts** run launchers that acquire the needed service, wait for health, then open (§15.8).
 - **Scheduled task** runs `studio run --daily`. If the GPU is held by `opencode`, it waits up to 2 h, then logs `NS-E201` and retries the next night while Automatic runs are on. If the home's drive has less room than a job writes (`ns_common/diskneed.py`, a Short about 100 MB), the nightly starts no job and writes nothing for it: the report lists the jobs as `no_room`, the morning note and the dashboard's Last night card say "not enough disk space" with the amounts, and the task exits 1 when nothing at all could be made for that reason (a night that made some videos exits 0).
-- **Before the supervisor exists** (M1 development on a GPU machine) `dev\run_services_dev.ps1` starts `llama`, `embed` and `tts` in visible windows with the tuned flags. `ns_common` clients talk to fixed ports either way.
+- **Development on a GPU machine** uses `dev\bench.py`: the product's own supervisor starts `llama`, `embed` and `tts` with the tuned flags, on a data folder of its own. `ns_common` clients talk to fixed ports either way.
 
 ### 6.1 Process model (how models are loaded and unloaded)
 - **Service table** from `runtime.json`: name → command line, port, health URL, GPU flag.

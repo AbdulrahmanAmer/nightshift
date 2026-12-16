@@ -7,6 +7,23 @@ All notable changes to Nightshift are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+- `dev/bench.py`: a real GPU bench. It runs a checkout on an install's real models and card, on a data folder and
+  ports of its own, and `prove` says whether every engine took its turn (docs/DEV_MODE.md).
+- The dashboard's header names what is not real: fake engines, a fake voice, placeholder footage or a test copy.
+
+### Changed
+- `studio run --fake-services=tts` (or any other single service) leaves the other engines real: they are started and
+  swapped on the card as in a normal run.
+- `dev/prove.py` works on any PC without naming its tools and its lock.
+
+### Fixed
+- The dashboard no longer switches to sample data for good when its first call reaches no engine; it asks again.
+- Taking the "fake voice" setup answer back brings the real voice engine back.
+
+### Removed
+- `dev/run_services_dev.ps1`, which started the engines with other settings than the product does.
+
 ## [0.1.15] - 2026-11-12
 
 This is release candidate 0.1.15-rc8, published for testing. It is a prerelease: it is not offered as an update to a

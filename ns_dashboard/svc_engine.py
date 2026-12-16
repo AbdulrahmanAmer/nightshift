@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import ns_common
+from ns_common import devmode
 from ns_common.commandline import render
 from ns_common.config import load_install_state, load_runtime
 from ns_common.errors import NsError
@@ -226,6 +227,7 @@ class EngineService:
             "incidents": [dict(r) for r in incidents],
             "last_error": last_error,
             "gpu": self._gpu((st or {}).get("gpu")),
+            "test_mode": devmode.test_mode(self.s.paths, fake_services=self.s.fake_services),
         }
 
     @staticmethod

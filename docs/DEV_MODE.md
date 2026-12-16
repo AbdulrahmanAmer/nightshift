@@ -505,3 +505,32 @@ test install before a release exists, a test install can be aimed at a fake GitH
 | disabled task | `ns_supervisor/schedule.py` (`disabled=True`), `schedule_cfg.py` |
 | the test release source | `ns_supervisor/releases.py` (`release_source`), `proofs/_fakes/github.py` |
 | contracts | `Runtime.dev_mode`, `InstallState.dev_mode`, `GateReport.dev_mode` and their schemas |
+
+## Real GPU bench
+
+On a PC that has the card and an install, `dev/bench.py` runs a checkout on the **real** story model, voice, speech
+recognition, embeddings and GPU hand-over, with a data folder and ports of its own. Use it for anything a fake cannot
+show: prompts, output limits, loading times, memory, the swap between models.
+
+```
+python dev/bench.py make  --source C:\Nightshift --home C:\Nightshift-bench
+python dev/bench.py prove --home C:\Nightshift-bench
+python dev/bench.py up    --home C:\Nightshift-bench
+python dev/bench.py run   --home C:\Nightshift-bench -- ns_studio.cli status
+python dev/bench.py down  --home C:\Nightshift-bench
+python dev/bench.py check --home C:\Nightshift-bench
+```
+
+- `make` takes seconds and almost no disk: models are hard links to the install's files. Footage is a placeholder
+  unless `--real-footage` is given; nothing else is faked.
+- `prove` narrates a fixed little story as one video and passes only when the story model, embeddings, voice and speech recognition each took
+  their turn through the engine, a video reached the bench's Outbox, and nothing in the install changed.
+- `up` serves the dashboard on port 18100. A chip in its header says **Test copy**.
+- The bench refuses to start while the install's engine runs (one card), and never touches the night task, the
+  shortcuts, the commands or the version of the install (`ns_common/devmode.py: is_bench`).
+
+A green `ns verify`, `test_gpu_kit*` or setup test video says that the plumbing works: their sample job runs on
+stand-ins. `prove` is the check that the models do.
+
+Faking one service (`studio run --fake-services=tts`) leaves the others real: the engine starts and swaps those, and is never
+asked for the faked one.

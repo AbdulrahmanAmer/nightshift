@@ -10,6 +10,7 @@ import typer
 
 from ns_common import __version__
 from ns_common.commandline import render
+from ns_common.devmode import is_bench
 from ns_common.errors import NsError
 from ns_common.logging import NsLogger
 from ns_common.paths import Paths, home_env
@@ -367,6 +368,8 @@ def cmd_update(
     if home is not None:
         os.environ.update(home_env(home))   # named on the command line: for this process and its children
     paths = Paths.from_env()
+    if is_bench(paths) and not check:
+        raise _die("this is a bench home: it runs the program of a checkout, which no update may replace", 2)
     if wait and not worker and update_job.runs_from_venvs(paths):
         # (refused before anything is started: a --wait that returned early would report a result it
         # does not know, and one that stayed would hold the files the update replaces: D-39)
