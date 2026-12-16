@@ -29,7 +29,7 @@ export interface Settings { schedule_time: string; schedule_registered?: boolean
 export interface LearnRow { title: string; views: number; viewed_pct: number; kind?: Kind }
 /** GET /learn/summary: the last import, the best and worst videos, 14 days of views and the week-8 check. */
 export interface Learn { imported_at: string | null; matched: number | null; unmatched: number | null; summary: string[]; changes: { pool: string; option: string; delta: number }[]; top: LearnRow[]; bottom: LearnRow[]; daily: { date: string; shorts: number; long: number }[]; milestone: { label: string; rule: string; current: number; target: number; weeks: number; weeks_needed: number } | null; pools: Record<string, any>; weights: any[]; last_import: any; unmatched_uploads: string[] }
-export interface Idea { idea_id: number; channel: string; title: string; premise: string; twist: string; status: string; source: string; job_id: string | null; created_at: string }
+export interface Idea { idea_id: number; channel: string; title: string; premise: string; twist: string; status: string; source: string; job_id: string | null; created_at: string; setting: string; protagonist: string; keywords: string[]; why_chapters: string }
 export interface StoryOutput { output_id: string; kind: Kind; k: number | null; status: string; video_url: string | null }
 /** GET /library/stories. `title`, `words` and `status` are derived (`status` from the outputs: pending, approved, posted, rejected or none). */
 export interface Story { job_id: string; channel: string; format: string; working_title: string | null; opening_line: string; word_count: number; critic_avg: number | null; revisions: number; created_at: string; outputs: StoryOutput[]; title: string; words: number; status: string }

@@ -622,7 +622,9 @@ def test_retry_from_where_it_stopped_is_refused_for_a_paused_channel_and_the_tex
 
     cls = svc_jobs.JobsService
     err = tsx("ui/JobError.tsx")
-    assert "Retry from where it stopped" in err and 'j.kind === "run"' in err and "studio_job_ids" in err
+    words = tsx("lib/jobWords.ts")  # what the card's button says and when it is there
+    assert "Retry from where it stopped" in words and 'j.kind === "run"' in words and "studio_job_ids" in words
+    assert "retryView(j)" in err
     assert "<JobError" in tsx("pages/Create.tsx") and "<JobError" in tsx("pages/Queue.tsx")
     server = (ROOT / "ns_dashboard" / "server.py").read_text(encoding="utf-8")
     assert "dash.jobs.create_resume, job_id" in server
@@ -790,7 +792,7 @@ def test_a_stopped_request_keeps_what_it_owes_whatever_comes_next_and_the_texts_
     assert "whose channel you paused afterwards" in guide
     assert "Retry is refused while the channel is paused" in guide
     err = tsx("ui/JobError.tsx")
-    assert "retryWords(r?.params)" in err and "`retryWords`" in d
+    assert "retryWords(r?.params, j.kind)" in err and "`retryWords`" in d
     assert "says how many videos it will make" in guide
     built = (ROOT / "ns_dashboard" / "static" / "app.js").read_text(encoding="utf-8")
     assert "that request still owed" in built and "of that request" in built, "the rebuilt bundle"
