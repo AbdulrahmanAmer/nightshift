@@ -222,7 +222,7 @@ def test_t6_the_revise_prompt_names_the_window_and_the_length_now(tmp_home: Path
 
 # ---------------------------------------------------------------- S3: the owner's idea
 def _pc(**kw: Any) -> dict[str, Any]:
-    base = {"unsafe_categories": [], "hook_honest": True, "title_honest": True, "standalone": None,
+    base = {"unsafe_categories": [], "standalone": None,
             "notes": "", "intensity": "low", "real_setting": False}  # fmt: skip
     return base | kw
 

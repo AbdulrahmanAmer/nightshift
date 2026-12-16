@@ -212,27 +212,6 @@ class MisleadingClaims(Check):
         return fail("; ".join(hits)) if hits else ok("no misleading claims")
 
 
-class HookTitleHonesty(Check):
-    """The judge compares hooks and titles with what the story delivers (E604)."""
-
-    name = "hook_title_honesty"
-    gate = "text"
-
-    def __init__(self, judge: JudgeFn | None = None) -> None:
-        self.judge = judge or default_judge
-
-    def run(self, ctx: JobContext) -> PolicyCheck:
-        """Fail when the judge says a hook or title promises something the story does not deliver."""
-        items = [{"item": i.name, "title": i.title, "hook": i.hook} for i in collect_items(ctx)]
-        if not items:
-            return ok("no hooks or titles yet")
-        answer = self.judge(ctx, "hook_title_honesty", story=story_text(ctx), items=items)
-        if verdict_failed(answer):
-            failed = ", ".join(str(x) for x in answer.get("failed_items", [])) or "unspecified"
-            return fail(f"dishonest: {failed}; {answer.get('reason', '')}".strip())
-        return ok("hooks and titles are honest")
-
-
 class SelfSimilarity(Check):
     """Embedding similarity to earlier stories: > 0.85 same channel, > 0.80 other channel (E605).
 
@@ -319,7 +298,7 @@ def recheck_ledger(ctx: JobContext, check: SelfSimilarity) -> None:
 
 
 class MetadataSpam(Check):
-    """Tag count and length limits plus a relevance judgement (E606)."""
+    """Tag count and length limits (E606), plus the judge's opinion of the tags as a note."""
 
     name = "metadata_spam"
     gate = "text"
@@ -354,12 +333,13 @@ class MetadataSpam(Check):
             items=[{"item": i.name, "title": i.title, "tags": i.tags} for i in items],
         )
         if verdict_failed(answer):
-            return fail(f"irrelevant tags: {answer.get('reason', '')}".strip())
+            # an opinion about a finished story never ends its job: the owner reads it on the Review page
+            return ok(f"note, tags the judge finds irrelevant: {answer.get('reason', '')}".strip())
         return ok("tags within limits and relevant")
 
 
 class StandaloneShort(Check):
-    """Each selected Short moment must make sense without the master (E607)."""
+    """Notes the Short moments that may not make sense without the master."""
 
     name = "standalone_short"
     gate = "text"
@@ -375,7 +355,7 @@ class StandaloneShort(Check):
         answer = self.judge(ctx, "standalone_short", story=story_text(ctx), moments=moments)
         if verdict_failed(answer):
             failed = ", ".join(str(x) for x in answer.get("failed_items", [])) or "unspecified"
-            return fail(f"not standalone: {failed}; {answer.get('reason', '')}".strip())
+            return ok(f"note, may need the long video: {failed}; {answer.get('reason', '')}".strip())
         return ok(f"{len(moments)} moments stand alone")
 
 
@@ -385,7 +365,6 @@ def text_checks(judge: JudgeFn | None = None, ner: NerFn | None = None) -> list[
         UnsafeTopics(judge),
         RealEntities(ner),
         MisleadingClaims(),
-        HookTitleHonesty(judge),
         SelfSimilarity(),
         MetadataSpam(judge),
         StandaloneShort(judge),

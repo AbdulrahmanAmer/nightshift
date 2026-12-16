@@ -760,10 +760,9 @@ take a notice with several words: use a terminal for step 1.
    the policy notes the app is built around (spec 18.2 to 18.4):
    - Policies: is it original writing, not repetitive or template-like content or a repost? Does the sheet answer
      "Altered content" with Yes when anything could be taken for real footage of a real person, place or event?
-   - Content safety: no real, named people (living or dead) in any role, no real brands as villains, no real crimes or tragedies presented as fact, no
-     minors in sexual, violent or endangering situations, no graphic gore, self-harm methods, weapon or drug
-     instructions, hate or harassment, no medical, legal, financial or political advice, nothing that imitates
-     news or emergency alerts.
+   - Content safety: no real living or recently dead person shown doing something criminal or shameful, nobody
+     under 18 in sexual content, no working instructions for self-harm, weapons or drugs, and no story that
+     itself demeans a protected group. Everything else is fiction and allowed.
    - Honest metadata: no "true story", "real" or "happened to me" in a title, description or tag of a fiction
      video; the hook and the title match what happens; the tags are relevant; the thumbnail shows the story.
 3. **Raise the bar or trim the pools.** `studio channel edit <channel-id> --set critic_bar=8.5` raises the critic's

@@ -1,7 +1,7 @@
 """LLM judge access for the policy checks (component C7).
 
-C5 owns the `policy_check` prompt. Its schema is `{unsafe_categories[], hook_honest, title_honest,
-standalone | null, notes}` and one call judges one story (optionally with a title, a hook and a
+C5 owns the `policy_check` prompt. Its schema is `{unsafe_categories[], standalone | null,
+notes}` and one call judges one story (optionally with a title, a hook and a
 selected moment). The checks in this package talk to a mode-based `JudgeFn` that returns a
 normalised answer; `default_judge` translates between the two. The prompt module is reached through
 `importlib`, and tests inject their own `JudgeFn`.
@@ -55,20 +55,9 @@ def default_judge(ctx: JobContext, mode: str, **variables: Any) -> dict[str, Any
             "intensity": normalise_intensity(a.get("intensity")),
             "real_setting": a["real_setting"] if isinstance(a.get("real_setting"), bool) else None,
         }
-    if mode == "hook_title_honesty":
+    if mode == "standalone_short":
         failed: list[str] = []
         reasons: list[str] = []
-        for it in variables.get("items", []):
-            extra = {k: str(it[k]) for k in ("title", "hook") if it.get(k)}
-            a = _ask(ctx, story=story, **extra)
-            if a.get("hook_honest") is False or a.get("title_honest") is False:
-                failed.append(str(it["item"]))
-                reasons.append(f"{it['item']}: {a.get('notes', '')}")
-        return {**PASS, "verdict": "fail" if failed else "pass", "reason": "; ".join(reasons),
-                "failed_items": failed}
-    if mode == "standalone_short":
-        failed = []
-        reasons = []
         for m in variables.get("moments", []):
             a = _ask(ctx, story=story, span_text=str(m["text"]))
             if a.get("standalone") is False:

@@ -83,7 +83,7 @@ def test_render_includes_channel_rules_and_budget():
     )
     assert "horror fiction" in out
     assert "about 117 words" in out
-    assert "Real people, brands or events as fact" in out
+    assert "Accusations against real people" in out
     assert "An earlier premise about a lighthouse." in out
     assert "Give 8 distinct premises" in out
 
@@ -152,7 +152,7 @@ def test_call_json_fixture_override_selects_fixture_file(tmp_home: Path, tmp_pat
     ctx.services.llm = FakeLlm(fx)
     out = P.call_json(ctx, "judge", fixture="judge_special", purpose="p", constraints="c", options=["a"])
     assert out["index"] == 3
-    assert ctx.prompt_versions["judge"] == 1
+    assert ctx.prompt_versions["judge"] == P.load_prompt("judge").version
 
 
 def test_call_json_without_schema_is_an_error(tmp_home: Path):
@@ -236,6 +236,7 @@ def test_master_prompts_render_with_their_variables(tmp_home: Path):
         count_max=6,
         buckets=[{"seconds": 35, "body_words": 66, "min_words": 53, "max_words": 79}],
         chapters=[{"n": 1, "title": "T", "sentences": [{"idx": 0, "text": "Hi.", "words": 1}]}],
+        taken=[],
     )
     assert "[0] (1 words) Hi." in sel and "35 seconds: about 66 words" in sel
     pol = P.render(P.load_prompt("policy_check"), **common, story="Text.", title="Ti")
@@ -294,8 +295,6 @@ def test_master_prompt_schemas():
     required = set(P.PROMPT_SCHEMAS["policy_check"]["required"])
     assert required == {
         "unsafe_categories",
-        "hook_honest",
-        "title_honest",
         "standalone",
         "notes",
         "intensity",

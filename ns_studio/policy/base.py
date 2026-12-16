@@ -15,7 +15,6 @@ CODES: dict[str, str] = {
     "unsafe_topics": "NS-E601",
     "real_entities": "NS-E602",
     "misleading_claims": "NS-E603",
-    "hook_title_honesty": "NS-E604",
     "self_similarity": "NS-E605",
     "metadata_spam": "NS-E606",
     "standalone_short": "NS-E607",

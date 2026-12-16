@@ -637,7 +637,7 @@ def test_verify_command_reads_the_collection_and_the_reports(
     summary = tmp_path / "summary.md"
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
     w = cs.load_weights()
-    files = discovered_repo_files()[:40]
+    files = discovered_repo_files()  # all of them: a shard of one slow file is empty in a part of the list
     ids = synthetic_node_ids(files)
     collected = tmp_path / "collected.txt"
     collected.write_text("\n".join(ids) + "\n\n40 tests collected in 1s\n", encoding="utf-8")

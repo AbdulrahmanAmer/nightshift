@@ -1,14 +1,13 @@
 """A story the owner wrote as plain text, checked and turned into a `script.md` (`JobRunRequest.script`).
 
-The pipeline cannot lengthen or shorten an owner's words, so everything that would fail after the voice or
-the render is checked here, before a job exists: banned phrases, sentence length, chapter numbering, and the
-length of the finished video. A Short must land inside the QC band of its length bucket (+-15 %, at most
-179 s) and a long video between the 9:00 planning floor and the 14:30 ceiling (QC fails over 15:00). The
-pace (`pacing`) is picked from the channel's own pool so the text fits; `length_bucket` of a Short is set
-from the estimate instead of drawn at random. Pure functions, no model and no service: the dashboard calls
-them to refuse a script before the owner confirms it, and `ns_studio.jobs.make_script_job` calls them to
-build the job.
-"""
+The pipeline cannot lengthen or shorten an owner's words, so everything that would fail after the voice or the
+render is checked here, before a job exists: chapter numbering and the length of the finished video. The
+wording is the owner's and is never refused. A Short must land inside the QC band of its length bucket (+-15
+%, at most 179 s) and a long video between the 9:00 planning floor and the 14:30 ceiling (QC fails over
+15:00). The pace (`pacing`) is picked from the channel's own pool so the text fits; `length_bucket` of a Short
+is set from the estimate instead of drawn at random. Pure functions, no model and no service: the dashboard
+calls them to refuse a script before the owner confirms it, and `ns_studio.jobs.make_script_job` calls them to
+build the job. """
 
 from __future__ import annotations
 
@@ -34,13 +33,12 @@ from ns_studio.series.store import (
     split_front_matter,
 )
 from ns_studio.text.budget import CHAPTER_WORDS_MID, MASTER_MAX_SECONDS, MAX_CHAPTERS, MIN_CHAPTERS
-from ns_studio.text.validators import check_banned, check_master_length, check_sentence_length, load_banned
+from ns_studio.text.validators import check_master_length
 
 TITLE_MAX_CHARS = 60
 SHORT_MIN_S = 10.0
 SHORT_MAX_S = 165.0       # QC allows 179 s; the rest is room for the real voice running a little slower
 MASTER_MIN_S = 556.0      # the 9:00 floor of `duration_check` (540 s) plus 3 % for the real voice
-MAX_SENTENCE_WORDS = 35
 
 
 class ScriptRefused(ValueError):
@@ -128,24 +126,8 @@ def _parse(text: str, title: str | None, chapters: int) -> tuple[str, ScriptDoc]
         raise ScriptRefused(f"The chapter headings in the script do not work: {e.detail}") from e
 
 
-def _text_problems(doc: ScriptDoc) -> None:
-    full = "\n\n".join(c.text for c in doc.chapters)
-    banned = check_banned(full, load_banned())
-    if banned:
-        raise ScriptRefused(
-            f"The script uses a phrase Nightshift does not allow ({banned.detail}). Reword it first."
-        )
-    long_sentence = check_sentence_length(full, MAX_SENTENCE_WORDS)
-    if long_sentence:
-        raise ScriptRefused(
-            f"A sentence in the script is too long to narrate well ({long_sentence.detail}...). "
-            f"Break it into sentences of {MAX_SENTENCE_WORDS} words or fewer."
-        )
-
-
 def _short(text: str, title: str | None, pacings: list[str], speed: float) -> ScriptPlan:
     markdown, doc = _parse(text, title, 1)
-    _text_problems(doc)
     full = "\n\n".join(c.text for c in doc.chapters)
     estimates = {p: narration_seconds(full, spoken_wpm(p, speed)) for p in pacings}
     for pacing, seconds in estimates.items():
@@ -170,7 +152,6 @@ def _long(text: str, title: str | None, pacings: list[str], speed: float) -> Scr
     words = word_count(text)
     chapters = max(MIN_CHAPTERS, min(MAX_CHAPTERS, round(words / CHAPTER_WORDS_MID)))
     markdown, doc = _parse(text, title, chapters)
-    _text_problems(doc)
     texts = [c.text for c in doc.chapters]
     fits: dict[str, float] = {}
     for pacing in pacings:

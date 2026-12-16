@@ -89,7 +89,7 @@ def test_workshop_prompts_render_with_their_variables(tmp_home: Path):
 
     out = render("workshop_concepts", n=3, premise="A hooded figure.", avoid_titles=["Old Title"])
     assert "exactly 3 items" in out and "A hooded figure." in out and "- Old Title" in out
-    assert "Real people, brands or events as fact" in out
+    assert "Accusations against real people" in out
     assert "invent the premises" in render("workshop_concepts", n=3, premise="", avoid_titles=[])
 
     out = render("workshop_regenerate", concept=CONCEPT, feedback="Make it warmer.", letter="B")

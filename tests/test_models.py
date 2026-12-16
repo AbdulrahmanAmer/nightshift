@@ -139,11 +139,11 @@ def test_clip_plan_item_and_policy_check():
         m.ClipPlanItem(k=1, start_s=1.0, end_s=5.0, title="t", score=1.5)
     assert m.ClipPlan.model_validate({"clips": [item.model_dump()]}).clips[0].k == 1
     res = m.PolicyCheckResult(
-        unsafe_categories=[], hook_honest=True, title_honest=True, standalone=None, notes=""
+        unsafe_categories=[], standalone=None, notes=""
     )
     assert res.standalone is None
     with pytest.raises(ValidationError):
-        m.PolicyCheckResult.model_validate({"unsafe_categories": [], "hook_honest": True})
+        m.PolicyCheckResult.model_validate({"unsafe_categories": []})
 
 
 def test_transcript_and_clip_layout():

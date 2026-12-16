@@ -651,8 +651,6 @@ class ClipPlan(Strict):
 # Answer of `policy_check.md`; `unsafe_categories` holds ids of contracts/policy/unsafe_topics.yaml.
 class PolicyCheckResult(Strict):
     unsafe_categories: list[str]
-    hook_honest: bool
-    title_honest: bool
     standalone: bool | None
     notes: str
     tags_relevant: bool | None = None    # only when tags were given: true when every tag describes the story

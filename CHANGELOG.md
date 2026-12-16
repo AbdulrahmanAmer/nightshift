@@ -19,12 +19,16 @@ All notable changes to Nightshift are recorded here. The format follows
 - `studio run --fake-services=tts` (or any other single service) leaves the other engines real: they are started and
   swapped on the card as in a normal run.
 - `dev/prove.py` works on any PC without naming its tools and its lock.
+- Footage is chosen by what a clip shows and what it weighs, and one long clip fills several shots, each with its own
+  part. A Shorts job downloads at most 400 MB and a long job 1200 MB, unless no clip it has can fill a shot; the clip
+  cache stays near 20 GB. The numbers are in `footage_limits.yaml` and can be changed in the home's `config` folder.
 - The release key and its backup are made by the release preparation itself (`dev/release_keys.ps1 -Create -IfMissing`):
   no USB stick and no step of the owner. The backup is saved first, in a folder only that Windows account can read.
 
 ### Fixed
 - A game or browser that holds the graphics card's memory no longer undoes an update.
 - The night's time estimates forget the times of a former story model.
+- A part without a visual plan takes its footage from its own words and the channel's mood, not always "eerie".
 - The smaller diagnostics zip hides the PC's names, folders and anything shaped like a key.
 - A log file that cannot be written no longer stops a job, and an FFmpeg that hangs ends with a clear error.
 - Videos put back after a database restore keep their originality hash.
@@ -42,6 +46,11 @@ All notable changes to Nightshift are recorded here. The format follows
 - The channel's keyword is no longer forced into titles, tags and hashtags of stories it does not fit.
 - A new idea is compared with stories that became a video, not with every idea an unfinished job ever drew.
 - A title no longer shows an internal label such as "i_never".
+- Stories are judged as fiction: only accusations against real people, sexual content with minors, working
+  instructions for harm and hate stop one. Dark events, invented brands and a hook the judge finds bold do not.
+- An opinion about tags, or about a Short standing alone, is a note and no longer ends a finished story's job.
+- A long video with fewer good Short moments than planned keeps the ones it has, after asking once more.
+- A series part or the owner's own script is no longer refused for a worn phrase or a long sentence.
 
 ### Removed
 - `dev/run_services_dev.ps1`, which started the engines with other settings than the product does.
