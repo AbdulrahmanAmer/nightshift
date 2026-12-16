@@ -169,6 +169,8 @@ def worst_vars(name: str) -> dict[str, Any]:
             "summaries": [
                 {"n": i, "title": "The Second Staircase", "summary": prose(60)} for i in range(1, 12)
             ],
+            "earlier": [{"n": i, "title": "The Second Staircase", "text": prose(2600 // MAX_CHAPTERS)}
+                        for i in range(1, MAX_CHAPTERS)],
             "last_sentences": [prose(35), prose(35)],
             "budget": chapter_budget(1200, 175),
         },

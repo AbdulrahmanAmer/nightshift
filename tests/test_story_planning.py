@@ -75,8 +75,8 @@ def test_every_chapter_is_shown_the_people_the_places_and_the_whole_story(
         assert all(other["turn"] in user for other in PLAN["chapters"])
         assert "Study the craft" in user  # a good story of the channel (P-12)
         assert "as its last sentence" not in user  # the planner's note is not the chapter's last line (P-05)
-        assert ("Plant in this chapter" in user) is (c["n"] == plant["planted_in"])
-        assert ("This pays off in this chapter" in user) is (c["n"] == plant["pays_off_in"])
+        assert ("nobody says that it matters" in user) is (c["n"] == plant["planted_in"])
+        assert ("now decides something" in user) is (c["n"] == plant["pays_off_in"])
 
 
 def test_a_weak_chapter_goes_on_in_its_best_version_and_the_whole_story_decides(
@@ -158,3 +158,35 @@ def test_the_one_rewrite_for_the_whole_story_gets_its_length_repaired_and_is_jud
     assert report["whole"]["avg"] >= 8
     assert len([c for c in _calls(ctx, "critic") if "a whole story of" in c["user"]]) == 2
     assert 247 <= word_count(ctx.read_json("story_revised.json")["chapters"][0]["text"]) <= 371
+
+
+def test_a_chapter_reads_every_earlier_chapter_in_full_and_shows_what_is_planted_in_it(
+    tmp_home: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Seen on the real model: told the earlier chapters in two sentences each, the writer sent a man home in
+    chapter 5 and had him inside in chapter 6, and used a key in chapter 5 that chapter 1 never showed."""
+    ctx = _master(monkeypatch, tmp_home)
+    ctx.services.llm = ScriptedLlm({})
+    REGISTRY["long_plan"].run(ctx)
+    shutil.rmtree(ctx.job_dir / "drafts")
+    ctx.runtime.profile, ctx.runtime.llama.flags.ctx = "gpu", 16384
+    REGISTRY["chapters_draft"].run(ctx)
+    written = [c["text"] for c in ctx.read_json("story_draft.json")["chapters"]]
+    plant = PLAN["bible"]["plants"][0]
+    for n in range(1, 6):
+        user = _calls(ctx, f"chapter_draft_{n}")[0]["user"]
+        assert all(text in user for text in written[: n - 1])
+        beats = user.split("Beats to cover:")[1].split("By the end of the chapter")[0]
+        assert (plant["what"] in beats) is (n in (plant["planted_in"], plant["pays_off_in"]))
+
+
+def test_a_small_context_keeps_the_summaries(tmp_home: Path, monkeypatch: pytest.MonkeyPatch):
+    ctx = _master(monkeypatch, tmp_home)
+    ctx.services.llm = ScriptedLlm({})
+    REGISTRY["long_plan"].run(ctx)
+    shutil.rmtree(ctx.job_dir / "drafts")
+    ctx.runtime.profile, ctx.runtime.llama.flags.ctx = "gpu", 8192
+    REGISTRY["chapters_draft"].run(ctx)
+    first = ctx.read_json("story_draft.json")["chapters"][0]
+    user = _calls(ctx, "chapter_draft_3")[0]["user"]
+    assert first["summary"] in user and first["text"] not in user

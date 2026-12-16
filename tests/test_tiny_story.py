@@ -389,8 +389,9 @@ def test_a_model_that_writes_less_than_the_tiny_scale_still_fails_with_e303(
     assert ei.value.code == "NS-E303"
     mb = master_budget(11, "standard", profile=profiles().TINY)
     b = chapter_budget(mb.chapter_budgets[2], 155, profile=profiles().TINY)
-    assert word_count(little) < b.min_words
-    assert f"length: {word_count(little)} words, allowed {b.min_words}-{b.max_words}" in ei.value.detail
+    kept = M.without_note(little, ctx.read_json("plan.json")["chapters"][2]["cliff"])
+    assert word_count(kept) < b.min_words
+    assert f"length: {word_count(kept)} words, allowed {b.min_words}-{b.max_words}" in ei.value.detail
 
 
 def test_a_reading_level_under_the_tiny_floor_is_noted_and_ends_nothing(
@@ -414,7 +415,8 @@ def test_the_same_model_with_the_switch_off_fails_the_normal_thresholds(
     assert ei.value.code == "NS-E303"
     mb = master_budget(11, "standard")
     b = chapter_budget(distribute_words(mb.target_words, 5)[0], 155)
-    first = f"length: {word_count(chapter_text(1))} words, allowed {b.min_words}-{b.max_words}"
+    kept = M.without_note(chapter_text(1), ctx.read_json("plan.json")["chapters"][0]["cliff"])
+    first = f"length: {word_count(kept)} words, allowed {b.min_words}-{b.max_words}"
     assert first in ei.value.detail and "reading_level: grade" in ei.value.detail
 
 

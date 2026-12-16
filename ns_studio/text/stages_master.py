@@ -270,6 +270,7 @@ class ChaptersDraftStage:
                     plan=plan.model_dump(),
                     chapter=ch.model_dump(),
                     summaries=summaries,
+                    earlier=[] if pairwise_continuity(ctx) else chapters,
                     last_sentences=split_sentences(previous)[-2:] if previous else [],
                     budget=chapter_budget(ch.word_budget, wpm, profile_of(ctx)),
                 )
