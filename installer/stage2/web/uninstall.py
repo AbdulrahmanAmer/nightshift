@@ -37,7 +37,11 @@ COMMANDS_LEFT = "The plain 'ns' and 'studio' commands"
 #: The two places a stock-footage key is kept: every line the uninstall program prints about the keys
 #: (`installer.stage2.secrets.forget_stock_keys`, or the script's cmdkey lines) names one of them.
 KEY_PLACES = ("Credential Manager", "secrets.dpapi")
+#: What "delete my data" removes: the same list as ``-DeleteData`` of ``installer\\uninstall.ps1``
+#: (``tests/test_installer_uninstall.py`` keeps them equal). The owner's written stories (``STORIES_DIR``) are
+#: in neither: both uninstall paths keep them, and both say so (10b-08).
 DATA_DIRS = ("outbox", "rejected", "data", "imports", "cache")
+STORIES_DIR = "stories"
 #: `launchers\\nightshift-host.ps1` holds this named mutex for as long as a dashboard window is open.
 HOST_MUTEX = "Global\\Nightshift.AppHost.dashboard"
 HOST_WAIT_MIN = 10
@@ -54,6 +58,7 @@ def stays_on_pc(home: Path) -> list[str]:
     and says which (`is_key_line`); the closing screen shows its own lines about them (`keys`)."""
     return [
         f"Your settings and logs, in {home / 'config'} and {home / 'logs'}",
+        f"Your written stories, in {home / STORIES_DIR}, even when you delete your videos and history",
         "The Visual C++ runtime, FFmpeg and Windows Terminal, which other programs use",
         "The Python that setup fetched and its download cache (several GB), in your user folders",
     ]
@@ -386,6 +391,8 @@ class UninstallApp:
                 kept.append({"label": f"{label} (a file is in use)", "path": str(home / folder)})
             else:
                 removed.append(label)
+        if (home / STORIES_DIR).exists():       # never removed, whatever is ticked: said as kept
+            kept.append({"label": "Your written stories", "path": str(home / STORIES_DIR)})
         return removed, kept
 
     def action(self, name: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:

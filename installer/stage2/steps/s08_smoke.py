@@ -176,6 +176,24 @@ def voice_warning_sentences(rows: list[dict[str, Any]] | None) -> list[str]:
             if str(r.get("name", "")).lower() in mine and r.get("log")]
 
 
+#: The areas whose failing checks the step answers with a fallback of its own (the encoder, the voice engine,
+#: whisper) or with a code of its own (llama, embed). A failing check of any other area stops the install.
+HANDLED_PREFIXES = (names.LLAMA_PREFIX, names.EMBED_PREFIX, names.TTS_PREFIX, names.WHISPER_PREFIX,
+                    names.NVENC_PREFIX)
+
+
+def unhandled_failures(rows: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """The failed checks no fallback here answers (``supervisor.status``, ``vram.idle``, any new one)."""
+    return [r for r in rows or [] if not r.get("passed")
+            and not str(r.get("name", "")).lower().startswith(HANDLED_PREFIXES)]
+
+
+def not_measured(rows: list[dict[str, Any]] | None) -> set[str]:
+    """Names of the passing checks that measured nothing (``n/a``: no card, dev mode, nothing to compare)."""
+    return {str(r.get("name", "")).lower() for r in rows or []
+            if r.get("passed") and str(r.get("value") or "").startswith("n/a")}
+
+
 def failing(report: dict[str, bool], prefix: str) -> bool:
     """True when any check of the area ``prefix`` (for example ``names.TTS_PREFIX``) failed."""
     return any(name.startswith(prefix) and not ok for name, ok in report.items())
@@ -222,7 +240,8 @@ class S08Smoke(Step):
             voice_warnings = voice_warning_sentences(rows)
             ctx.ui.table(
                 "Smoke test", ["Check", "Result"],
-                [[name, "fail" if not ok else "warning" if name in warned_voices(rows) else "ok"]
+                [[name, "fail" if not ok else "warning" if name in warned_voices(rows)
+                  else "not checked" if name in not_measured(rows) else "ok"]
                  for name, ok in report.items()], status_col=1,
             )
             blocked = blocked_rows(rows)
@@ -233,6 +252,13 @@ class S08Smoke(Step):
                 if failing(report, prefix):
                     bad = ", ".join(n for n, ok in report.items() if n.startswith(prefix) and not ok)
                     raise make_error("NS-E203", f"the {what} did not pass its test ({bad})")
+            other = unhandled_failures(rows)
+            if other:
+                bad = "; ".join(f"{r.get('name')}: {str(r.get('log') or 'failed')[:160]}" for r in other)
+                raise make_error("NS-E202", f"ns verify --quick: a check did not pass ({bad})")
+            if res.returncode != 0 and all(report.values()):
+                raise make_error("NS-E202", f"ns verify --quick exited with {res.returncode} "
+                                            f"though no check failed: {res.text[-200:]}")
             if failing(report, names.NVENC_PREFIX) and "NS-W401" not in warned:
                 update_runtime(ctx, self._use_libx264)
                 ctx.warn("NS-W401", "runtime.json now uses libx264")

@@ -38,6 +38,7 @@ from installer.stage2.web import bootstrap, controller, folderdialog
 from ns_common.paths import Paths
 from ns_supervisor import notify, pwsh, schedule
 from ns_supervisor.schedule_cfg import write_run_time
+from tests.fakeproc import starts_nothing
 
 # The guard lives in ns_common. The fallback is only for the failing-first run of this file on the commit before
 # it moved there: every new name is then missing and the tests below fail at their assertions.
@@ -275,7 +276,7 @@ def test_the_user_environment_writers_refuse_under_test(tmp_path: Path, monkeypa
     }
     with monkeypatch.context() as m:
         m.setitem(sys.modules, "winreg", stand_in)
-        m.setattr(subprocess, "run", started)
+        starts_nothing(m, started)
         for name, write in writers.items():
             assert refused(write), name
             assert refused(write), name + ", again"
@@ -315,7 +316,7 @@ def test_only_the_scratch_toast_identity_may_be_written(monkeypatch: pytest.Monk
     started = Started()
     classes = "HKCU:" + BS + "Software" + BS + "Classes"
     with monkeypatch.context() as m:
-        m.setattr(subprocess, "run", started)
+        starts_nothing(m, started)
         assert refused(lambda: winenv.register_aumid(SubprocessRunner(), "Nightshift", "Nightshift"))
         assert refused(lambda: winenv.unregister_aumid(SubprocessRunner(), "Nightshift"))
         assert refused(lambda: winenv.register_aumid(SubprocessRunner(), "NightshiftTest" + BS + "..", "x"))
@@ -355,7 +356,7 @@ def test_any_child_that_would_elevate_or_write_machine_state_is_refused(tmp_path
 
     started = Started()
     with monkeypatch.context() as m:  # the two product functions that ask for administrator rights
-        m.setattr(subprocess, "run", started)
+        starts_nothing(m, started)
         assert refused(controller.elevate_longpaths)
         assert refused(lambda: bootstrap.run_elevated_exe(Path("C:/dl/vc_redist.x64.exe"), ["/install", "/quiet"]))
     assert started.calls == []
@@ -371,7 +372,7 @@ def test_a_child_that_only_reads_the_scheduler_still_runs(tmp_path: Path, monkey
         assert sentinel.exists(), words
     started = Started()
     with monkeypatch.context() as m:
-        m.setattr(subprocess, "run", started)
+        starts_nothing(m, started)
         assert refused(lambda: SubprocessRunner().run(["powershell.exe", "-NoProfile", "-Command", "Get-ScheduledTask"]))
         assert refused(lambda: pwsh.run_powershell("Export-ScheduledTask -TaskName 'Nightshift Daily'"))
     assert started.calls == []
@@ -389,7 +390,7 @@ def test_every_spelling_of_encoded_command_and_the_other_scheduler_doors_are_see
     )
     started = Started()
     with monkeypatch.context() as m:
-        m.setattr(subprocess, "run", started)
+        starts_nothing(m, started)
         for switch in spellings:
             assert refused(lambda s=switch: SubprocessRunner().run(["powershell.exe", "-NoProfile", s, read])), switch
         for door in doors:
@@ -478,7 +479,7 @@ def test_a_real_toast_is_never_shown_under_test(tmp_path: Path, monkeypatch: pyt
     started = Started()
     paths = Paths(tmp_path / "home")
     with monkeypatch.context() as m:
-        m.setattr(subprocess, "run", started)
+        starts_nothing(m, started)
         assert notify.toast("Nightshift", "probe") is False  # unavailable is a no-op, as its contract says
         assert refused(lambda: pwsh.run_powershell(notify.TOAST_SCRIPT))
         assert refused(lambda: winenv.run_ps(SubprocessRunner(), notify.TOAST_SCRIPT, tag="t"))
@@ -504,7 +505,7 @@ def test_opening_windows_and_prompts_is_refused_under_test(tmp_path: Path, monke
     assert folderdialog.pick_folder("Choose", script=stub, run=quiet, tmp_dir=tmp_path) is None and len(quiet.calls) == 1
     started = Started()
     with monkeypatch.context() as m:
-        m.setattr(subprocess, "run", started)
+        starts_nothing(m, started)
         assert refused(lambda: controller.copy_to_clipboard("probe"))
         assert refused(lambda: controller.Effects().clipboard("probe"))
     assert started.calls == []
@@ -653,7 +654,7 @@ def test_the_old_module_name_gives_the_same_objects():
 def test_explorer_as_the_started_program_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     started = Started()
     with monkeypatch.context() as m:
-        m.setattr(subprocess, "run", started)
+        starts_nothing(m, started)
         for argv in (["explorer.exe", str(tmp_path)], ["C:/Windows/explorer.exe", "/select,x"], ["EXPLORER", "windowsdefender://threathistory"]):
             assert refused(lambda argv=argv: SubprocessRunner().run(argv)), argv
             assert refused(lambda argv=argv: bootstrap.real_cmd(argv)), argv
