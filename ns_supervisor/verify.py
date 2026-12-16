@@ -44,7 +44,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol
@@ -56,7 +56,7 @@ from ns_common.embed_client import EmbedClient
 from ns_common.errors import NsError
 from ns_common.llm_client import LlmClient
 from ns_common.logging import NsLogger
-from ns_common.models import GateCheck, GateReport, Runtime
+from ns_common.models import GateCheck, GateReport, ModelProfile, Runtime
 from ns_common.paths import Paths, home_env
 from ns_common.tts_client import TtsClient, TtsItem, TtsStamp
 from ns_common.tts_timeout import save_rtf
@@ -266,11 +266,17 @@ class Targets:
     profile: str
 
 
-def targets_for(ram_gb: float | None) -> Targets:
-    """32 GB column when RAM >= 28 GB, the bracketed 16 GB column otherwise (unknown RAM: 16 GB)."""
+def targets_for(ram_gb: float | None, facts: ModelProfile | None = None) -> Targets:
+    """32 GB column when RAM >= 28 GB, the bracketed 16 GB column otherwise (unknown RAM: 16 GB). The story
+    model's own speed and load time replace the column's when the manifest names them (`ModelProfile`): a
+    model three times as fast would hide a regression behind the column's numbers."""
     if ram_gb is not None and ram_gb >= 28:
-        return Targets(40, 30, 0.5, 180, 300, "32gb")
-    return Targets(30, 30, 0.8, 300, 300, "16gb")
+        t = Targets(40, 30, 0.5, 180, 300, "32gb")
+    else:
+        t = Targets(30, 30, 0.8, 300, 300, "16gb")
+    if facts is None:
+        return t
+    return replace(t, tok_s=facts.tok_s or t.tok_s, load_s=facts.load_s or t.load_s)
 
 
 def ram_gb() -> float | None:
@@ -946,7 +952,7 @@ def run_verify(
     gpu_name = d.gpu_name or (lambda: procs.gpu_name(smi))
     rec = _Recorder(NsLogger("verify", paths.logs))
     ram = d.ram()
-    tg = targets_for(ram)
+    tg = targets_for(ram, rt.llama.profile)
 
     def acquire(service: Service, alias: str | None = None) -> tuple[Endpoint, float]:
         t0 = time.perf_counter()

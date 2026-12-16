@@ -8,12 +8,12 @@ import { cardClass, vramLine } from "./ModelPicker";
 
 export type ModelLookup = { status: "idle" | "checking" | "ok" | "bad"; key?: string; size?: number; message?: string };
 
-export function OtherModelCard({ selected, disabled, repo, file, lookup, error, onSelect, onRepo, onFile, onCheck }: {
-  selected: boolean; disabled: boolean; repo: string; file: string; lookup: ModelLookup; error?: string;
+export function OtherModelCard({ selected, disabled, vramMb, repo, file, lookup, error, onSelect, onRepo, onFile, onCheck }: {
+  selected: boolean; disabled: boolean; vramMb?: number | null; repo: string; file: string; lookup: ModelLookup; error?: string;
   onSelect: () => void; onRepo: (v: string) => void; onFile: (v: string) => void; onCheck: () => void;
 }) {
   const o = t.picker.other;
-  const vram = lookup.status === "ok" && lookup.size ? vramLine(vramLeftGb(lookup.size)) : null;
+  const vram = lookup.status === "ok" && lookup.size ? vramLine(vramLeftGb(lookup.size, vramMb)) : null;
   const note = lookup.status === "checking"
     ? <span className="text-ds-text-2">{o.checking}</span>
     : lookup.status === "ok" && lookup.size

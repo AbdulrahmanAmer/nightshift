@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import random
 import re
@@ -617,14 +618,26 @@ def write_draft(ctx: JobContext, plan: dict[str, Any], budget: Budget, ask: floa
     return call_text(ctx, "story_draft", plan=plan, budget=budget).strip()
 
 
-#: The drafts of a Short's plan and the critic's answer to each, in the order they were written (P-20).
+#: The drafts of a Short's plan and the critic's answer to each, in the order they were written (P-20), with
+#: the idea, plan and generation they belong to (`of`).
 DRAFTS_FILE = "working/drafts.json"
 
 
-def _saved_drafts(ctx: JobContext, first: str) -> list[dict[str, Any]]:
+def _drafts_of(ctx: JobContext) -> str:
+    """What the saved drafts were written from: the next idea, or a regeneration, starts with none."""
+    parts = [ctx.file(name).read_bytes() for name in ("idea.json", "plan.json") if ctx.file(name).exists()]
+    return hashlib.sha256(b"\n".join([*parts, str(ctx.generation).encode()])).hexdigest()
+
+
+def _save_drafts(ctx: JobContext, of: str, drafts: list[dict[str, Any]]) -> None:
+    ctx.write_json(DRAFTS_FILE, {"of": of, "drafts": drafts})
+
+
+def _saved_drafts(ctx: JobContext, of: str, first: str) -> list[dict[str, Any]]:
     """The drafts an earlier, stopped run of the stage saved, when they began with the same draft."""
     try:
-        saved = ctx.read_json(DRAFTS_FILE)
+        data = ctx.read_json(DRAFTS_FILE)
+        saved = data["drafts"] if data["of"] == of else []
         if saved[0]["text"] == first and all(isinstance(d["text"], str) and "critique" in d for d in saved):
             return list(saved)
     except (OSError, ValueError, KeyError, IndexError, TypeError):
@@ -650,12 +663,13 @@ def best_draft(
     best: Scored | None = None
     seen: set[str] = set()
     ask, scored = 1.0, 0
-    kept = _saved_drafts(ctx, text)
+    of = _drafts_of(ctx)
+    kept = _saved_drafts(ctx, of, text)
     for n in range(1, MAX_DRAFTS + 1):
         seen.add(text)
         if n > len(kept):
             kept.append({"text": text, "critique": None})
-            ctx.write_json(DRAFTS_FILE, kept)
+            _save_drafts(ctx, of, kept)
         broken = check(text)
         ctx.log.info(
             "draft", n=n, words=word_count(text), asked=round(budget.words * ask),
@@ -666,7 +680,7 @@ def best_draft(
             if critique is None:
                 critique = call_json(ctx, "critic", story=text, banned=load_banned())
                 kept[n - 1]["critique"] = critique
-                ctx.write_json(DRAFTS_FILE, kept)
+                _save_drafts(ctx, of, kept)
             this = Scored(text, critique, *critic_numbers(critique))
             ctx.log.info("critic", avg=this.avg, low=this.low, attempt=scored, job_id=ctx.job_id)
             scored += 1

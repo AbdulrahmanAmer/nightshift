@@ -8,6 +8,7 @@ install measured. The kinds:
 - `night_start` (run id, task start and how it was found, limit, deadline), `night_end` (seconds used, left);
 - `stage` (job, stage, seconds, `outcome` `done` or the error code), `acquire` (the GPU tenant, `seconds` of
   the whole call, `wait_s`/`load_s` when the acquirer can tell them apart, `timeout_s` the night allowed);
+  these and the next carry `llm`, the file name of the story model in use (`of_model`);
 - `job_end` (job, plan, seconds of this run of it, `outcome`); `cut_expected` (the night still ran two minutes
   before Windows' limit: the stage it was in);
 - `first_stage` (the seconds from the task's start to the night's first stage: what a fresh night spends
@@ -27,11 +28,13 @@ import json
 import threading
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
+from ns_common.atomic import read_text_retry
 from ns_common.logging import NsLogger
 from ns_common.paths import Paths
+from ns_common.story_model import former_story_model
 
 LEDGER_DIR = "ledger"
 #: Spare files a month may use when its own file cannot be opened (`-2` to `-9`).
@@ -158,6 +161,42 @@ def take_job(paths: Paths, job_id: str) -> list[str]:
                 continue
             taken.extend(mine)
     return taken
+
+
+def story_model(paths: Paths) -> tuple[str | None, str | None]:
+    """(the story model in use, the one every line without `llm` was measured with), as file names; None for
+    what `runtime.json` or `run/model-swap.json` (written by the first swap) does not say."""
+    try:
+        llama = json.loads(read_text_retry(paths.runtime_file, "utf-8-sig"))["llama"]
+        now = PureWindowsPath(str(llama.get("story_model_path") or llama.get("model_path") or "")).name
+    except (OSError, ValueError, LookupError, TypeError, AttributeError):
+        return None, None
+    return now or None, former_story_model(paths.home)
+
+
+def of_model(
+    lines: Iterable[Mapping[str, Any]], now: str | None, before: str | None
+) -> list[Mapping[str, Any]]:
+    """The lines an estimate may use for the story model `now` (04-10): without the times another model took
+    in the stages that hold the language model, and its loads. Every other stage keeps its history. A line
+    from before `llm` was written counts as `before`'s; when neither is known it is kept."""
+    all_lines = list(lines)
+    if now is None:
+        return all_lines
+    other = {x.get("stage") for x in all_lines if x.get("kind") == "stage" and x.get("tenant") != "llama"}
+
+    def keep(x: Mapping[str, Any]) -> bool:
+        model = x.get("llm") or before
+        if model is None or model == now:
+            return True
+        kind = x.get("kind")
+        if kind == "stage":
+            return x.get("tenant") != "llama"
+        if kind == "acquire":
+            return x.get("service") != "llama"
+        return kind not in ("cut_expected", "missed") or x.get("stage") in other
+
+    return [x for x in all_lines if keep(x)]
 
 
 def stage_passes(lines: Iterable[Mapping[str, Any]], plan: str, stage: str) -> list[tuple[float, bool]]:

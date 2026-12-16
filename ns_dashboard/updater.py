@@ -147,6 +147,17 @@ class RealUpdateAdapter:
             return None
         return models_get.unavailable(name, manifest, rt.profile, rt.tts.engine)
 
+    def model_owed(self) -> str:
+        """`modelswap.owed_sentence` for this install; "" when its files cannot be read (doctor says that)."""
+        from ns_common.errors import NsError
+        from ns_supervisor import modelswap
+        from ns_supervisor.control import app_path
+
+        try:
+            return modelswap.owed_sentence(self.paths, app_path(self.paths))
+        except (NsError, OSError, ValueError):
+            return ""
+
     def get_model(self, name: str, on_line: Callable[[str], None] = lambda _l: None) -> tuple[int, str]:
         """`ns models get <name>` (a long download); every output line goes to `on_line`. Returns (exit code, last line)."""
         return stream_command(self._command("models", "get", name), on_line)

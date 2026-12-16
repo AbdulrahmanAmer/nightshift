@@ -716,7 +716,7 @@ def test_the_switch_comes_from_setup_answers_and_survives_a_repair_and_a_rollbac
     from tests import frozen_models_0_1_14 as old
 
     data = dict(on_disk)
-    assert for_version("runtime.json", data, "0.1.14") == ["fake_gpu"]
+    assert for_version("runtime.json", data, "0.1.14") == ["llama.model", "fake_gpu"]
     old.Runtime.model_validate(data)
     answers = {**example_answers(allow_cpu=True, fake_voice=True), "fake_gpu": True}
     assert "fake_gpu" in for_version("answers.json", answers, "0.1.14")

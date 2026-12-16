@@ -100,10 +100,11 @@ export function planGroups(tier: Tier, custom: LlmCustom | null = null): PlanGro
   ];
 }
 
+const ABOUT: Record<Tier, string> = { small: "Shorts and simple stories; light coding", balanced: "Better long stories and a usable coding assistant", best: "Best stories, slowest" };
 const BASE_BYTES = 8.3e9; // everything except the story model
 const tierInfo = (tier: Tier, needFreeGb: number, needsRamGb: number): TierInfo => {
   const m = TIER_LLM[tier];
-  return { repo: m.repo, file: m.file, llmBytes: m.bytes, totalBytes: BASE_BYTES + m.bytes, vramLeftGb: vramLeftGb(m.bytes), recommended: tier === "balanced", needFreeGb, needsRamGb, allowed: true, reason: null };
+  return { repo: m.repo, file: m.file, llmBytes: m.bytes, totalBytes: BASE_BYTES + m.bytes, vramLeftGb: vramLeftGb(m.bytes), recommended: tier === "balanced", about: ABOUT[tier], needFreeGb, needsRamGb, allowed: true, reason: null };
 };
 const TIERS: Record<Tier, TierInfo> = { small: tierInfo("small", SMALL_NEED_GB, 16), balanced: tierInfo("balanced", 64, 32), best: tierInfo("best", 72, 32) };
 

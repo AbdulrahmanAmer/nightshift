@@ -21,8 +21,10 @@ from ns_studio.media.clips import (
     ClipsStage,
     Searcher,
     assign_clips,
+    select_for_beat,
     spare_bound,
 )
+from ns_studio.media.footage import Sections
 from ns_studio.media.presets import visual_treatment
 from ns_studio.media.qc import black_check
 from ns_studio.media.render import render_video
@@ -201,7 +203,9 @@ def test_f2_downloads_are_at_most_the_slots_plus_the_bound(tmp_home: Path):
     slots = _slots(*([2.0] * 6))
     shots = _assign(ctx, src, slots, probe=probe)
     assert len(shots) == 6 and not {s.clip_id for s in shots} & black
-    assert len(src.downloads) == 6 + len(black) <= len(slots) + spare_bound(len(slots))
+    # a clip fills several shots now (T12): the 6 shots took 3 files and the two black ones were spares
+    assert len(src.downloads) == len({s.clip_id for s in shots}) + len(black) == 5
+    assert len(src.downloads) <= len(slots) + spare_bound(len(slots))
 
 
 def test_f2_black_beyond_the_bound_stops_instead_of_downloading_on(tmp_home: Path):
@@ -240,9 +244,9 @@ def test_f2_f5_a_redo_after_qc_downloads_nothing_new_and_the_cost_is_recorded(tm
     ClipsStage().run(ctx)
     first = list(src.downloads)
     shots = ctx.read_json("clips/shots.json")["s1"]["shots"]
-    assert len(first) == len(shots)  # one file per shot, no spare needed
+    assert len(first) == len({s["clip_id"] for s in shots}) < len(shots)  # shots share files, no spare needed
     cost = ctx.read_json("clips/footage.json")
-    assert cost["runs"][0]["files_downloaded"] == len(shots) and cost["bytes"] > 0
+    assert cost["runs"][0]["files_downloaded"] == len(first) and cost["bytes"] > 0
     # a QC redo whose cause is not the footage (black frames replace the clips under the black: the test
     # `test_f2_a_redo_for_black_frames_replaces_only_the_clip_under_the_black`)
     ctx.write_json("policy_attempts.json", {"regenerations": 1, "history": [
@@ -336,7 +340,13 @@ def test_f3_a_black_clip_is_replaced_and_the_render_passes_qc_black_frames(tmp_h
     ctx = make_ctx(tmp_home)
     _prepare_job(ctx)
     src = ctx.services.clip_sources[0]
-    first_pick = src.search("dark hallway", orientation="portrait")[0].id
+    # the clip the stage takes first for shot 1 (the planner's own choice, before anything is downloaded)
+    plan = [{"part": 1, "sentence_start": 0, "sentence_end": 1, "keywords": ["dark hallway"]}]
+    first_pick = select_for_beat(
+        Searcher([src]), plan[0]["keywords"], "eerie",
+        [ShotSlot(0, k * 8 / 3, (k + 1) * 8 / 3) for k in range(3)], used=set(), blocked=set(),
+        policy=ClipCache(ctx.db, ctx.paths, [src]).policy(fit=None, seed=0, sections=Sections()),
+    )[0][0].id
     src.searches.clear()
     src.black = {first_pick}
     ClipsStage().run(ctx)

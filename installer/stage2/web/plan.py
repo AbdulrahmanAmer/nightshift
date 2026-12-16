@@ -13,20 +13,20 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 import ns_common.diskneed as diskneed
+import ns_common.story_model as story_model
 from installer.stage2.devmode import MIN_RAM_GB, STUB_BYTES
 from installer.stage2.web.labels import GROUP_LABELS, llm_label
 
 LINE_MBIT = 50.0
-CARD_GB = 16.0               # the graphics card the product is built for
+CARD_GB = 16.0               # the graphics card assumed where none was read
 RUNTIME_GB = 0.6            # what the runtime itself keeps in video memory
 INSTALL_MIN = 15
-TIER_KEYS = {"small": "llm", "balanced": "llm_balanced", "best": "llm_best"}
 GROUP_ORDER = ("tools", "python", "programs", "models")
 
 
-def recommended_tier(ram_gb: float) -> str:
-    """The tier setup preselects: Balanced (recommended) from 32 GB of RAM, else Small (the fallback)."""
-    return "balanced" if ram_gb >= 31 else "small"
+def recommended_tier(ram_gb: float, manifest: dict[str, Any] | None = None) -> str:
+    """The tier setup preselects, from the manifest's own facts (``story_model.recommended_tier``)."""
+    return story_model.recommended_tier(ram_gb, manifest)
 
 
 def home_need(
@@ -128,9 +128,7 @@ def _tts_label(file: str) -> str:
 
 def _tier_entry(pm: dict[str, Any], profile: str, tier: str) -> dict[str, Any]:
     """The LLM entry of the tier, falling back to the default LLM (the same rule as ``plan_models``)."""
-    if profile == "gpu" and tier != "small" and pm.get(TIER_KEYS[tier]):
-        return pm[TIER_KEYS[tier]]
-    return pm["llm"]
+    return story_model.entry(pm, profile, tier)
 
 
 STUB_NOTE = " (stub, dev)"
@@ -153,12 +151,15 @@ def model_rows(
     pm = manifest["profiles"][profile]
     if custom:
         llm = {"repo": custom["repo"], "file": custom["file"], "bytes": custom["size"]}
-        llm_row = _hf_row(llm, llm_label("custom"))
+        rows = [_hf_row(llm, llm_label("custom"))]
     else:
         llm = _tier_entry(pm, profile, tier)
         shown_tier = tier if llm is not pm["llm"] else "small"
-        llm_row = _hf_row(llm, llm_label(shown_tier))
-    rows = [llm_row, _hf_row(pm["embed"], "Story memory")]
+        rows = [_hf_row(llm, llm_label(shown_tier))]
+        projector = story_model.projector_name(llm)
+        if projector:
+            rows.append(_hf_row({**llm["projector"], "file": projector}, "Story model: reads pictures"))
+    rows.append(_hf_row(pm["embed"], "Story memory"))
     rows += [_hf_row(f, _tts_label(f["file"])) for f in pm["tts"]]
     repo_name = PurePosixPath(pm["whisper_repo"]["repo"]).name
     whisper_file = repo_name if repo_name.startswith("faster-") else "faster-" + repo_name
@@ -236,13 +237,20 @@ def _group(group_id: str, items: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def vram_left_gb(file_bytes: int | float) -> float:
-    """Video memory a 16 GB card has left for context: 16 GB minus the model file minus 0.6 GB of runtime.
+def vram_left_gb(file_bytes: int | float, vram_mb: int | None = None) -> float:
+    """Video memory the card has left for context: its size as it is sold (``vram_mb`` rounded to whole GB;
+    ``CARD_GB`` when it was not read) minus the model file minus 0.6 GB of runtime.
 
     Decimal gigabytes, one decimal. Negative when the file is larger than the card (part of it then runs from
     system memory).
     """
-    return round(CARD_GB - float(file_bytes) / 1e9 - RUNTIME_GB, 1)
+    card = float(round(vram_mb / 1024)) if vram_mb else CARD_GB
+    return round(card - float(file_bytes) / 1e9 - RUNTIME_GB, 1)
+
+
+def card_gb(vram_mb: int) -> int:
+    """A card's memory as it is sold: the 15000 MB a 16 GB card has at least is said as 16."""
+    return math.ceil(vram_mb / 1024 / 2) * 2
 
 
 def tier_infos(
@@ -257,9 +265,13 @@ def tier_infos(
     pm = manifest["profiles"][profile]
     base_bytes = sum(r["bytes"] or 0 for r in model_rows(manifest, profile, "small", dev=dev)[1:])
     out: dict[str, Any] = {}
-    for tier in ("small", "balanced", "best"):
-        entry = pm.get(TIER_KEYS[tier])
+    for tier, key in story_model.TIER_KEYS.items():
+        entry = pm.get(key)
         llm_bytes = int(entry.get("bytes") or 0) if entry else 0
+        if entry and entry.get("projector"):
+            llm_bytes += int(entry["projector"].get("bytes") or 0)
+        needs_ram = story_model.fact(entry, "min_ram_gb")
+        needs_vram = story_model.fact(entry, "min_vram_mb")
         if dev:
             llm_bytes = STUB_BYTES if tier == "small" else 0
         allowed, reason = True, None
@@ -268,19 +280,20 @@ def tier_infos(
                 allowed, reason = False, "Not available in dev mode"
             elif not entry or profile != "gpu":
                 allowed, reason = False, "Not available in this version"
-            elif ram_gb < 31:
-                allowed, reason = False, "Needs 32 GB of memory"
-            elif vram_mb is not None and vram_mb < 15000:
-                allowed, reason = False, "Needs a 16 GB graphics card"
+            elif not story_model.enough_ram(entry, ram_gb):
+                allowed, reason = False, f"Needs {needs_ram} GB of memory"
+            elif vram_mb is not None and vram_mb < needs_vram:
+                allowed, reason = False, f"Needs a {card_gb(needs_vram)} GB graphics card"
         out[tier] = {
             "repo": entry.get("repo") if entry else None,
             "file": entry.get("file") if entry else None,
-            "vramLeftGb": vram_left_gb(llm_bytes) if llm_bytes and profile == "gpu" else None,
-            "recommended": tier == "balanced",
+            "vramLeftGb": vram_left_gb(llm_bytes, vram_mb) if llm_bytes and profile == "gpu" else None,
+            "recommended": bool(story_model.fact(entry, "recommended")),
+            "about": story_model.fact(entry, "about"),
             "llmBytes": llm_bytes,
             "totalBytes": llm_bytes + base_bytes,
             "needFreeGb": need_for(tier).gb if need_for else required_free_gb(tier, dev=dev, profile=profile),
-            "needsRamGb": (MIN_RAM_GB if dev else 16) if tier == "small" else 32,
+            "needsRamGb": MIN_RAM_GB if dev and tier == "small" else needs_ram,
             "allowed": allowed,
             "reason": reason,
         }
@@ -337,7 +350,7 @@ def build_plan(
         "needFreeGb": need.gb,
         "needMakeup": need.makeup(),
         "estimate": estimate(total),
-        "recommendedTier": "small" if dev else recommended_tier(ram_gb),
+        "recommendedTier": "small" if dev else recommended_tier(ram_gb, manifest),
         "tiers": tier_infos(manifest, profile, ram_gb=ram_gb, vram_mb=vram_mb, dev=dev,
                             need_for=lambda t: need_of(t)),
     }

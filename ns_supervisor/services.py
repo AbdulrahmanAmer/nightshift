@@ -18,7 +18,7 @@ from ns_common import devmode
 from ns_common.atomic import read_text_retry, write_text_atomic
 from ns_common.config import embed_server_args
 from ns_common.errors import NsError
-from ns_common.models import LlamaFlags, Runtime
+from ns_common.models import LlamaFlags, ModelProfile, Runtime
 from ns_common.paths import Paths
 from ns_supervisor.childenv import child_env, window_flags
 
@@ -122,6 +122,9 @@ class ServiceDef:
     model_alias: str | None = None
     persistent: bool = False
     env: dict[str, str] = field(default_factory=dict)
+    #: The model's memory before it is measured (`ModelProfile`, the same defaults; `vram` reads them).
+    mtp_draft_mb: int = 1180
+    kv_mb_per_1k_ctx: int = 64
     step: str = ""  # llama's ladder step (`llama_ladder`): "tuned", "mtp_off" ("" for anything else)
 
     @property
@@ -165,6 +168,20 @@ def _dev_cmd(paths: Paths, service: str, port: int, host: str) -> list[str]:
             "--port", str(port), "--host", host]  # fmt: skip
 
 
+def projector(rt: Runtime) -> str | None:
+    """The picture reader llama-server loads beside the model (`--mmproj`): only when the facts recorded for
+    the model in use say it reads pictures, so a model put in by hand never gets the one before it's."""
+    cfg = rt.llama
+    return cfg.projector_path if cfg.projector_path and "image" in cfg.profile.can else None
+
+
+def llama_flags(rt: Runtime, alias: str | None) -> LlamaFlags:
+    """The flags `alias` runs with: the story model's own (`story_flags`) in two-model mode when it has any,
+    else the one set."""
+    own = rt.llama.story_flags if rt.llama.story_model_path and (alias or "story") == "story" else None
+    return own or rt.llama.flags
+
+
 def _llama(
     rt: Runtime, paths: Paths, alias: str | None, *, mtp: bool = True, fit_target: int = FIT_TARGET_MB
 ) -> ServiceDef:
@@ -174,7 +191,7 @@ def _llama(
     build lists them. A build without `--fit`, the processor profile, or a layer count set on purpose:
     `-ngl` and `--n-cpu-moe` as stored (today's command). `mtp` False: the ladder's MTP-off step."""
     cfg = rt.llama
-    fl = cfg.flags
+    fl = llama_flags(rt, alias)
     story = cfg.story_model_path
     two_model = bool(story)
     eff = alias or "story"
@@ -182,8 +199,11 @@ def _llama(
     aliases = eff if two_model else ",".join(cfg.aliases)
     exe = paths.bin_llama / "llama-server.exe"
     caps = frozenset() if rt.dev_mode else llama_caps(paths, exe)
-    fit = "--fit" in caps and layers_automatic(rt)
+    fit = "--fit" in caps and layers_automatic(rt, fl)
+    sees = projector(rt) if model == cfg.model_path else None
     cmd = [str(exe), "-m", str(model), "--port", str(cfg.port), "--host", cfg.host]
+    if sees:
+        cmd += ["--mmproj", sees]
     if not fit:  # an older build, the processor profile, or a count chosen on purpose: passed as before
         cmd += ["-ngl", str(fl.n_gpu_layers)]
     cmd += ["-c", str(fl.ctx), "--alias", aliases]
@@ -206,6 +226,7 @@ def _llama(
     cmd += ["-np", "1"]
     if fl.threads:
         cmd += ["-t", str(fl.threads)]
+    facts = cfg.profile if model == cfg.model_path else ModelProfile()  # (none are kept of a second model)
     if rt.dev_mode:     # docs/DEV_MODE.md: no llama-server, no model, no GPU
         cmd = _dev_cmd(paths, "llama", cfg.port, cfg.host)
     return ServiceDef(
@@ -218,6 +239,8 @@ def _llama(
         model_alias=aliases,
         env=_env(paths),
         step="tuned" if mtp or not fl.spec_type else "mtp_off",
+        mtp_draft_mb=facts.mtp_draft_mb,
+        kv_mb_per_1k_ctx=facts.kv_mb_per_1k_ctx,
     )
 
 

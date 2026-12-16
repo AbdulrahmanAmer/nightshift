@@ -29,6 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
+from ns_common import story_model
 from ns_common.errors import NsError
 from ns_common.paths import Paths, repo_root
 
@@ -490,11 +491,7 @@ def install_pieces(
     pm = manifest["profiles"][profile]
     out: list[Piece] = []
     # ---- models
-    llm = pm["llm"]
-    if profile == "gpu":
-        llm = (
-            pm.get("llm_balanced") if tier == "balanced" else pm.get("llm_best") if tier == "best" else None
-        ) or llm
+    llm = story_model.entry(pm, profile, tier)
     if custom:
         out.append(
             Piece(
@@ -507,6 +504,9 @@ def install_pieces(
         )
     else:
         out.append(_hf(llm, paths.models_llm))
+        projector = story_model.projector_name(llm)
+        if projector:
+            out.append(_hf({**llm["projector"], "file": projector}, paths.models_llm))
     out.append(_hf(pm["embed"], paths.models_embed))
     if voice:
         out += [_hf(f, paths.models_tts) for f in pm["tts"]]

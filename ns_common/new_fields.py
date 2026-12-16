@@ -72,6 +72,20 @@ NEW_FIELDS: tuple[NewField, ...] = (
         False,
     ),
     NewField(
+        "LlamaCfg",
+        "model",
+        "0.1.16",
+        "T09: what the story model is and needs, copied from manifest.json by setup and the updater.",
+        None,
+    ),
+    NewField(
+        "LlamaCfg",
+        "projector_path",
+        "0.1.16",
+        "T09: the GGUF that lets the story model read pictures; none for a model that reads text.",
+        None,
+    ),
+    NewField(
         "InstallerAnswers",
         "fake_gpu",
         "0.1.16",

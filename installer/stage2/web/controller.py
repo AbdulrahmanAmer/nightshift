@@ -85,6 +85,8 @@ EXIT_BLOCKED = 10
 #: halfway" over a complete dev-mode install, and never reached Done).
 WINDOW_ONLY_STEPS = ("v01_samples",)
 
+#: The steps a change of the story model owes: the one that points runtime.json at it and tunes, and the test.
+MODEL_STEPS = ("s06_tune", "s08_smoke")
 UPDATE_STEPS = (
     "b02_home", "b03_setup_env", "s04_venvs", "s08_smoke", "s09_shortcuts_scheduler", "s10_summary",
 )
@@ -612,7 +614,8 @@ class SetupController:
                 raw = answers_view.read_answers(saved_answers)
             except (OSError, ValueError):
                 raw = prefill
-        default_tier = "small" if self.dev else plan.recommended_tier(float(self.pf.get("ram_gb") or 0))
+        default_tier = "small" if self.dev else plan.recommended_tier(
+            float(self.pf.get("ram_gb") or 0), self.manifest)
         view = None
         if locked:
             # s01 put the keys in Credential Manager and config/secrets.dpapi when it ran; say what is really
@@ -681,6 +684,14 @@ class SetupController:
                         st["status"], st["finishedAt"] = "pending", None
                 if not self._program_differs():
                     others_done = False
+            if others_done and self._former_model(tier, view) is not None:
+                # this version's model is here, runtime.json still names the one before it (10a-02): the
+                # tuning step points it at the new one, and the checks then run on that
+                for st in steps:
+                    if st["id"] in MODEL_STEPS:
+                        st["status"], st["finishedAt"] = "pending", None
+                if not self._program_differs():
+                    others_done = False
         if others_done:
             for st in steps:                               # a console install made no samples: not unfinished
                 if st["id"] in WINDOW_ONLY_STEPS and st["status"] == "pending":
@@ -717,6 +728,13 @@ class SetupController:
         if prefill is not None:
             self._keys.update(answers_view.keys_in(prefill))
         return state
+
+    def _former_model(self, tier: str, view: dict[str, Any] | None) -> Path | None:
+        """``modelmarks.former_model`` for this install (None on a dev install)."""
+        custom = (view or {}).get("llmCustom")
+        return None if self.dev else modelmarks.former_model(
+            self.home, self.manifest, profile=str(self.pf.get("profile") or "gpu"), tier=tier,
+            custom=custom if isinstance(custom, dict) else None)
 
     def _planned_models(
         self, tier: str, view: dict[str, Any] | None, raw: dict[str, Any] | None
@@ -948,7 +966,8 @@ class SetupController:
         except (OSError, ValueError) as e:
             return {"ok": False, "errors": [{"field": "homePath", "code": None,
                                              "message": f"That answers file could not be read: {e}"}]}
-        default_tier = "small" if self.dev else plan.recommended_tier(float(self.pf.get("ram_gb") or 0))
+        default_tier = "small" if self.dev else plan.recommended_tier(
+            float(self.pf.get("ram_gb") or 0), self.manifest)
         now = self.folder_now(self.home)
         view = answers_view.answers_to_view(
             raw, default_tier=default_tier, nightly_now=now["nightlySeen"], shortcuts_now=now["shortcutsNow"],
@@ -1177,7 +1196,8 @@ class SetupController:
         out = self.cfg.data_dir / "bootstrap" / "preflight.json"
         out.parent.mkdir(parents=True, exist_ok=True)
         ram = float(self.pf.get("ram_gb") or 0)
-        tier = (self.snapshot().get("answers") or {}).get("llmTier") or plan.recommended_tier(ram)
+        tier = (self.snapshot().get("answers") or {}).get("llmTier") or plan.recommended_tier(
+            ram, self.manifest)
         new = self.fx.probe(self.cfg.app_path, out, str(self.home))
         if new is None:
             self.log("warn", "The PC check could not run. Press Check again")
