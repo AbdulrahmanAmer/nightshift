@@ -26,7 +26,7 @@ MASTER_PROMPTS = [
     "long_plan",
     "chapter_draft",
     "continuity",
-    "expand",
+    "scene_edit",
     "long_seo",
     "shorts_select",
     "short_hook",
@@ -207,7 +207,7 @@ def test_every_json_fixture_validates_against_its_prompt_schema():
 
 
 def test_text_fixtures_exist_for_text_prompts():
-    for n in ("story_draft", "revise", "expand"):
+    for n in ("story_draft", "revise", "scene_edit"):
         assert (P.FIXTURES / f"{n}.txt").read_text(encoding="utf-8").strip()
 
 
@@ -242,14 +242,17 @@ def test_master_prompts_render_with_their_variables(tmp_home: Path):
     pol = P.render(P.load_prompt("policy_check"), **common, story="Text.", title="Ti")
     assert "real_people:" in pol and "Title: Ti" in pol and "Hook:" not in pol
     exp = P.render(
-        P.load_prompt("expand"),
+        P.load_prompt("scene_edit"),
         **common,
-        chapter=chapter,
         beats=["x"],
-        add_words=160,
-        chapter_text="Body.",
+        scenes=["One.", "Body."],
+        edit=1,
+        words_now=1,
+        words_want=40,
+        last=True,
     )
-    assert "Add about 160 words" in exp and "never fewer than 120" in exp
+    assert "[SCENE TO EDIT]\nBody.\n[END OF SCENE]" in exp and "about 40 words" in exp
+    assert "Add something that happens" in exp and "keep its last sentence" in exp
 
 
 def test_schema_name_override_is_used(tmp_home: Path):
@@ -268,7 +271,7 @@ def test_master_thinking_flags_match_spec():
         "long_plan": True,
         "chapter_draft": False,
         "continuity": True,
-        "expand": False,
+        "scene_edit": False,
         "long_seo": False,
         "shorts_select": True,
         "short_hook": False,
@@ -279,7 +282,7 @@ def test_master_thinking_flags_match_spec():
 
 
 def test_master_prompt_schemas():
-    assert P.load_prompt("expand").schema is None
+    assert P.load_prompt("scene_edit").schema is None
     expected = {
         "long_plan": "long_plan",
         "chapter_draft": "chapter_draft",

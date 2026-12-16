@@ -51,8 +51,14 @@ def make_video(
 
 def test_duration_check_bucket_and_cap():
     assert duration_check(50.0, "short", 50).passed
-    assert duration_check(57.4, "short", 50).passed and not duration_check(57.6, "short", 50).passed
-    assert duration_check(42.6, "short", 50).passed and not duration_check(42.4, "short", 50).passed
+    # P-18: three finished Shorts were thrown away for these lengths; a good video is not lost for its bucket
+    for seconds, bucket in ((45.7, 35), (105.6, 75), (58.85, 75)):
+        res = duration_check(seconds, "short", bucket)
+        assert res.passed and "aim" in (res.limit or "")
+    # half or twice the length asked for means something broke: words lost, or a part read twice
+    assert not duration_check(24.0, "short", 50).passed and not duration_check(101.0, "short", 50).passed
+    assert not duration_check(14.0, "short", 25).passed  # under 15 s no Short is worth a video
+    assert duration_check(3.1, "short", 3).passed  # inside its own bucket a tiny test video still passes
     assert not duration_check(180.0, "short", 175).passed  # 179 s cap wins over the bucket tolerance
     assert duration_check(120.0, "short", None).passed
 

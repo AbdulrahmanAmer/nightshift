@@ -113,7 +113,7 @@ def test_critic_validator_failure_is_e303(tmp_home: Path):
     class ShortExpand(FakeLlm):
         def complete_text(self, *, prompt_name: str, system: str, user: str, thinking: bool = False,
                           temperature: float = 0.8, max_tokens: int = 2048) -> str:
-            if prompt_name == "expand":
+            if prompt_name == "scene_edit":
                 self.calls.append({"prompt_name": prompt_name, "user": user})
                 return "Too short."
             return super().complete_text(prompt_name=prompt_name, system=system, user=user, thinking=thinking)
@@ -123,7 +123,7 @@ def test_critic_validator_failure_is_e303(tmp_home: Path):
         REGISTRY["critic_revise"].run(ctx)
     assert ei.value.code == "NS-E303"
     assert "length" in ei.value.detail and "after 2 length repairs" in ei.value.detail
-    assert len([c for c in ctx.services.llm.calls if c["prompt_name"] == "expand"]) == 2
+    assert len([c for c in ctx.services.llm.calls if c["prompt_name"] == "scene_edit"]) >= 2
 
 
 def test_critic_numbers_requires_all_scores():

@@ -26,6 +26,11 @@ All notable changes to Nightshift are recorded here. The format follows
   no USB stick and no step of the owner. The backup is saved first, in a folder only that Windows account can read.
 
 ### Fixed
+- A story that is too long or too short is fixed one scene at a time in a saved working file, instead of being typed
+  again as a whole; a short chapter gains an event, not filler.
+- A finished Short is kept when its length misses the one planned but is still sensible (half to twice of it).
+- A chapter changed for continuity is brought to its length instead of ending the job.
+- A stopped Short goes on from the drafts it had.
 - A game or browser that holds the graphics card's memory no longer undoes an update.
 - The night's time estimates forget the times of a former story model.
 - A part without a visual plan takes its footage from its own words and the channel's mood, not always "eerie".

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Sequence
+from dataclasses import replace
 from difflib import SequenceMatcher
 from functools import partial
 from typing import Any
@@ -66,6 +67,7 @@ from ns_studio.text.validators import (
     raise_if,
     validate_chapter,
 )
+from ns_studio.text.working_story import DEFAULT_SCENES, WorkingStory, fit_length
 from ns_studio.variation.short_draw import draw_short_combos, load_short_combos
 from ns_studio.voice_wpm import job_wpm
 
@@ -415,10 +417,20 @@ class ContinuityStage:
         budgets = {c.n: c.word_budget for c in plan.chapters}
         past = _past_openings(ctx)
         for n, chapter_fixes in sorted(fixes.items()):
-            text = call_text(ctx, "revise", story=by_n[n]["text"], fixes=chapter_fixes).strip()
+            budget = chapter_budget(budgets.get(n, 0) or plan.target_words // len(chapters), wpm, profile)
+            text = call_text(
+                ctx, "revise", story=by_n[n]["text"], fixes=chapter_fixes,
+                **window_vars(by_n[n]["text"], budget),
+            ).strip()  # fmt: skip
+            if not in_window(text, budget):  # P-07: it was failed for its length with no repair
+                text = repair_length(
+                    ctx, text, budget, attempt=1, chapter={"n": n, "title": by_n[n]["title"]},
+                    beats=next((list(c.beats) for c in plan.chapters if c.n == n), []),
+                    log_fields={"chapter": n},
+                )  # fmt: skip
             found = validate_chapter(
                 text,
-                chapter_budget(budgets.get(n, 0) or plan.target_words // len(chapters), wpm, profile),
+                budget,
                 chapter_n=n,
                 past_openings=past,
                 embed=ctx.services.embed,
@@ -878,8 +890,9 @@ def _remap_visual_plan(ctx: JobContext, n: int, mapping: dict[int, int], new_len
 def expand_chapter(ctx: JobContext, chapter_n: int, add_words: int) -> StoryChapter:
     """Lengthen chapter `chapter_n` by about `add_words` words and keep every plan consistent.
 
-    Calls `expand.md` (existing sentences stay verbatim, new ones are inserted), rewrites `story.json`
-    and the `stories` row, and remaps sentence indices in `shorts_plan.json` and `visual_plan.json`.
+    The chapter is held in scenes and the shortest ones gain an event (`fit_length`, `scene_edit.md`); every
+    other scene stays word for word. Rewrites `story.json` and the `stories` row, and remaps sentence indices
+    in `shorts_plan.json` and `visual_plan.json`.
     The caller must hold the `llama` tenant and re-voice the chapter. Raises NS-E303 when the model adds
     less than half of `add_words` or breaks banned-phrase / reading-level / sentence-length rules.
     """
@@ -892,14 +905,12 @@ def expand_chapter(ctx: JobContext, chapter_n: int, add_words: int) -> StoryChap
     if ctx.file("plan.json").exists():
         plan = parse_model(Plan, ctx.read_json("plan.json"), "plan.json")
         beats = next((c.beats for c in plan.chapters if c.n == chapter_n), [])
-    text = call_text(
-        ctx,
-        "expand",
-        chapter={"n": old.n, "title": old.title},
-        beats=beats,
-        add_words=add_words,
-        chapter_text=old.text,
-    ).strip()
+    goal = old.word_count + add_words
+    story_file = WorkingStory.hold(old.text, len(beats) or DEFAULT_SCENES, ctx.file(f"working/c{old.n}.json"))
+    fit_length(
+        ctx, story_file, replace(chapter_budget(goal, _wpm(ctx)), min_words=goal - add_words // 4), beats
+    )
+    text = story_file.text
     profile = profile_of(ctx)
     added = word_count(text) - old.word_count
     if added < add_words // profile.expand_divisor:

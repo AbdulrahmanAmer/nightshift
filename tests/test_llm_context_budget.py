@@ -191,11 +191,13 @@ def worst_vars(name: str) -> dict[str, Any]:
             "banned": load_banned(),
             "scope": "chapter 12 of 12 of part 40 of a series",
         },
-        "expand": {
-            "chapter": plan_chapter,
+        "scene_edit": {
             "beats": plan_chapter["beats"],
-            "add_words": 900,
-            "chapter_text": long_text,
+            "scenes": [long_text, "The last scene."],
+            "edit": 1,
+            "words_now": 3,
+            "words_want": 900,
+            "last": True,
         },  # fmt: skip
         "hook": {"part_text": long_text, "next_part_text": long_text, "part_n": 9, "parts_total": 9},
         "ideas": {"n": 8, "budget": {"words": 600}, "avoid_premises": [prose(45)] * 50},

@@ -15,7 +15,7 @@ import pytest
 
 import ns_studio.text.stages_shorts  # noqa: F401  (registers the shorts stages)
 from ns_common.errors import NsError
-from ns_common.llm_client import FakeLlm
+from ns_common.llm_client import FakeLlm, scene_asked
 from ns_studio import jobs
 from ns_studio.context import FIXTURES_LLM, JobContext
 from ns_studio.orchestrator import FORMAT_STAGES, run_job
@@ -46,7 +46,7 @@ def _llm(answers: Any) -> FakeLlm:
 
 
 class ExpandLlm(FakeLlm):
-    """FakeLlm whose `expand` answers with the shipped text plus one extra sentence."""
+    """FakeLlm whose scene edits are the shipped ones plus one extra sentence."""
 
     def __init__(self, extra: str, **kw: Any) -> None:
         super().__init__(FIXTURES_LLM, **kw)
@@ -63,7 +63,7 @@ class ExpandLlm(FakeLlm):
         max_tokens: int = 2048,
     ) -> str:
         text = super().complete_text(prompt_name=prompt_name, system=system, user=user, thinking=thinking)
-        return f"{text.rstrip()} {self.extra}" if prompt_name == "expand" else text
+        return f"{text.rstrip()} {self.extra}" if prompt_name == "scene_edit" else text
 
 
 def _master_job(monkeypatch: pytest.MonkeyPatch, tmp_home: Path):
@@ -105,11 +105,11 @@ def test_expanded_chapter_with_a_blocked_name_or_claim_is_refused(
 
 
 class KeepOldLlm(FakeLlm):
-    """FakeLlm whose `expand` answers with the chapter it was given plus `extra` (old sentences verbatim)."""
+    """FakeLlm whose scene edits are the scene it was given plus `extra` (old sentences verbatim)."""
 
-    def __init__(self, old_text: str, extra: str, **kw: Any) -> None:
+    def __init__(self, extra: str, **kw: Any) -> None:
         super().__init__(FIXTURES_LLM, **kw)
-        self.old_text, self.extra = old_text, extra
+        self.extra = extra
 
     def complete_text(
         self,
@@ -121,8 +121,9 @@ class KeepOldLlm(FakeLlm):
         temperature: float = 0.8,
         max_tokens: int = 2048,
     ) -> str:
-        if prompt_name == "expand":
-            return f"{self.old_text} {self.extra}"
+        if prompt_name == "scene_edit":
+            scene = scene_asked(user)[0]
+            return scene if self.extra in user else f"{scene} {self.extra}"
         return super().complete_text(prompt_name=prompt_name, system=system, user=user, thinking=thinking)
 
 
@@ -152,11 +153,11 @@ def test_old_sentences_with_a_scanned_phrase_do_not_fail_an_expansion(
     """The text gate scans metadata for claim phrases, not the story: old sentences must not trip E603 later."""
     ctx = _master_job(monkeypatch, tmp_home)
     ctx.write_json("policy_text.json", {"stage": "text", "passed": True, "checks": {}, "advice": {}})
-    old_text = _with_old_phrase(
+    _with_old_phrase(
         ctx,
         "The ceiling leaked again. On the radio a news report droned. Nothing in real life felt this wrong.",
     )
-    ctx.services.llm = KeepOldLlm(old_text, NEUTRAL_EXTRA)
+    ctx.services.llm = KeepOldLlm(NEUTRAL_EXTRA)
     new = M.expand_chapter(ctx, 1, 40)
     assert "ceiling leaked again" in new.text and "porch light flickered twice, and then" in new.text
 
@@ -166,8 +167,8 @@ def test_a_scanned_phrase_in_the_new_sentences_still_fails_an_expansion(
 ):
     ctx = _master_job(monkeypatch, tmp_home)
     ctx.write_json("policy_text.json", {"stage": "text", "passed": True, "checks": {}, "advice": {}})
-    old_text = _with_old_phrase(ctx, "The ceiling leaked again.")
-    ctx.services.llm = KeepOldLlm(old_text, NEUTRAL_EXTRA + " It is real footage.")
+    _with_old_phrase(ctx, "The ceiling leaked again.")
+    ctx.services.llm = KeepOldLlm(NEUTRAL_EXTRA + " It is real footage.")
     with pytest.raises(NsError) as ei:
         M.expand_chapter(ctx, 1, 40)
     assert (

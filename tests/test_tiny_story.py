@@ -17,7 +17,7 @@ import pytest
 import ns_studio.text.stages_shorts  # noqa: F401  (registers the shorts stages)
 from ns_common.embed_client import FakeEmbed
 from ns_common.errors import NsError
-from ns_common.llm_client import FakeLlm
+from ns_common.llm_client import FakeLlm, scene_asked
 from ns_common.models import Plan, Runtime, ShortsPlanItem, Story
 from ns_common.pacing import master_fixed_seconds, words_for_seconds
 from ns_common.textstats import fk_grade, word_count
@@ -40,14 +40,17 @@ TINY_MASTER_WORDS = words_for_seconds(4 * 60, 155, fixed_s=master_fixed_seconds(
 
 
 class SameLengthLlm(FakeLlm):
-    """A model that cannot change a text's length: a lengthening (`expand`) or a trim (`revise`) comes back as
+    """A model that cannot change a text's length: an edited scene or a rewrite comes back as
     the text it was given. Since card story-robust S2 the critic stages repair a text outside its window
     before NS-E303; a model that writes too little is one whose repair does not hold either (the shipped
-    `expand.txt` and `revise.txt` are full-scale texts of another story and would be accepted)."""
+    `scene_edit.txt` and `revise.txt` are full-scale texts of another story and would be accepted)."""
 
     def complete_text(self, *, prompt_name: str, system: str, user: str, thinking: bool = False,
                       temperature: float = 0.8, max_tokens: int = 2048) -> str:
-        marker = {"expand": "Chapter text:\n", "revise": "Text:\n"}.get(prompt_name)
+        if prompt_name == "scene_edit":
+            self._record(prompt_name=prompt_name, system=system, user=user, thinking=thinking, temperature=temperature)
+            return scene_asked(user)[0]
+        marker = {"revise": "Text:\n"}.get(prompt_name)
         if marker is None or marker not in user:
             return super().complete_text(prompt_name=prompt_name, system=system, user=user, thinking=thinking)
         self._record(prompt_name=prompt_name, system=system, user=user, thinking=thinking, temperature=temperature)
@@ -442,6 +445,15 @@ def logged(ctx: Any, event: str) -> list[dict[str, Any]]:
     return [r for r in out if r["event"] == event]
 
 
+class SameLengthRevise(ReviseLlm):
+    """`ReviseLlm` on a model that gives every scene back as it was."""
+
+    def complete_text(self, *, prompt_name: str, user: str, **kw: Any) -> str:
+        if prompt_name == "scene_edit":
+            return scene_asked(user)[0]
+        return super().complete_text(prompt_name=prompt_name, user=user, **kw)
+
+
 def test_a_continuity_revision_of_a_tiny_chapter_is_validated_by_the_profile(
     tmp_home: Path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -458,7 +470,9 @@ def test_a_continuity_revision_of_a_tiny_chapter_is_validated_by_the_profile(
     assert story.chapters[1].word_count == word_count(chapter_text(2, 15)) and story.revisions == 1
     assert ctx.read_json("continuity.json")["revised"] == [2]
 
-    ctx.runtime = Runtime.default("cpu-dev")  # the same revision with the switch off is a normal install's
+    # the same revision with the switch off is a normal install's: too short, and no scene edit helps
+    ctx.runtime = Runtime.default("cpu-dev")
+    ctx.services.llm = SameLengthRevise(FIXTURES_LLM, overrides=llm.overrides)
     with pytest.raises(NsError) as ei:
         REGISTRY["continuity"].run(ctx)
     assert ei.value.code == "NS-E303" and "length:" in ei.value.detail and "reading_level:" in ei.value.detail
@@ -495,7 +509,11 @@ def test_shorts_selection_asks_again_below_four_moments_normally_and_below_two_w
 
 
 class ExpandLlm(FakeLlm):
-    """Answers `expand` with the chapter plus six more plain sentences (60 words)."""
+    """Edits one scene once: it gains six more plain sentences (60 words)."""
+
+    def _grow(self, scene: str, more: str) -> str:
+        self.calls.append({"prompt_name": "scene_edit", "grew": True})
+        return f"{scene} {more}"
 
     def complete_text(
         self,
@@ -507,8 +525,9 @@ class ExpandLlm(FakeLlm):
         temperature: float = 0.8,
         max_tokens: int = 2048,
     ) -> str:
-        if prompt_name == "expand":
-            return chapter_text(1) + " " + " ".join(body_sentences(5, 6))
+        if prompt_name == "scene_edit":
+            scene, more = scene_asked(user)[0], " ".join(body_sentences(5, 6))
+            return scene if self.calls and self.calls[-1].get("grew") else self._grow(scene, more)
         return super().complete_text(prompt_name=prompt_name, system=system, user=user, thinking=thinking)
 
 
@@ -618,7 +637,7 @@ def test_a_prompt_rendered_without_a_profile_says_what_it_always_said(tmp_home: 
     common = {k: v for k, v in P._common_vars(ctx).items() if k != "story_profile"}
     out = P.render(P.load_prompt("long_plan"), **common, idea=idea, budget=master_budget(10, "standard"))
     assert "beats (2-4 concrete events)" in out
-    for name in ("long_plan", "story_draft", "critic", "revise", "ideas", "expand"):
+    for name in ("long_plan", "story_draft", "critic", "revise", "ideas", "scene_edit"):
         p = P.load_prompt(name)
         assert P.render_system(p, **common) == p.system  # a shipped system text is no template
     system = P.render_system(P.load_prompt("chapter_draft"), **common)

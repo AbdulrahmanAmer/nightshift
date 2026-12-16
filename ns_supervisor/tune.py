@@ -121,7 +121,7 @@ CONTEXT_USES: tuple[ContextUse, ...] = (
             "chapter_draft",
             "critic",
             "revise",
-            "expand",
+            "scene_edit",
             "split",
             "hook",
             "judge",

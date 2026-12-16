@@ -111,14 +111,14 @@ def test_expansion_scans_only_the_new_sentences_on_both_profiles(
     tmp_home: Path, monkeypatch: pytest.MonkeyPatch, profile: str
 ):
     ctx = _expand_ctx(monkeypatch, tmp_home, profile)
-    old_text = _with_old_phrase(
+    _with_old_phrase(
         ctx,
         "The ceiling leaked again. On the radio a news report droned. Nothing in real life felt this wrong.",
     )
-    ctx.services.llm = KeepOldLlm(old_text, NEUTRAL_EXTRA)
+    ctx.services.llm = KeepOldLlm(NEUTRAL_EXTRA)
     new = M.expand_chapter(ctx, 1, 40)
     assert "ceiling leaked again" in new.text
-    ctx.services.llm = KeepOldLlm(new.text, SECOND_EXTRA + " It is real footage.")
+    ctx.services.llm = KeepOldLlm(SECOND_EXTRA + " It is real footage.")
     with pytest.raises(NsError) as ei:
         M.expand_chapter(ctx, 1, 40)
     assert (
@@ -163,10 +163,9 @@ def test_the_profile_moves_the_word_floor_but_not_the_policy_gate(
     """
     clean = _expand_ctx(monkeypatch, tmp_home, "normal")
     original = clean.file("story.json").read_bytes()
-    old_text = clean.read_json("story.json")["chapters"][0]["text"]
     added = len(SHORT_EXTRA.split())
     assert 120 // 4 <= added < 120 // 2
-    clean.services.llm = KeepOldLlm(old_text, SHORT_EXTRA)
+    clean.services.llm = KeepOldLlm(SHORT_EXTRA)
     with pytest.raises(NsError) as normal_err:
         M.expand_chapter(clean, 1, 120)
     assert normal_err.value.code == "NS-E303"
@@ -180,9 +179,7 @@ def test_the_profile_moves_the_word_floor_but_not_the_policy_gate(
         ctx = clean  # a second job in one home would be refused as a repeated opening: put the story back
         ctx.file("story.json").write_bytes(original)
         before = ctx.file("story.json").read_bytes()
-        ctx.services.llm = KeepOldLlm(
-            ctx.read_json("story.json")["chapters"][0]["text"], f"{SHORT_EXTRA} {bad}"
-        )
+        ctx.services.llm = KeepOldLlm(f"{SHORT_EXTRA} {bad}")
         with pytest.raises(NsError) as ei:
             M.expand_chapter(ctx, 1, 120)
         assert ei.value.code == code

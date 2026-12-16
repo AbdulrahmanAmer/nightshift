@@ -8,6 +8,7 @@ from typing import Any, Protocol
 import httpx
 
 from ns_common.errors import NsError
+from ns_common.textstats import split_sentences, word_count
 
 _THINK = re.compile(r"<think>.*?</think>\s*", re.S)
 
@@ -130,6 +131,32 @@ def fit_map_fixture(data: dict, user: str) -> dict:
     return {**data, "parts": fitted}
 
 
+_SCENE = re.compile(r"\[SCENE TO EDIT\]\n(.*?)\n\[END OF SCENE\]", re.S)
+_SCENE_WORDS = re.compile(r"Write it in about (\d+) words")
+
+
+def scene_asked(user: str) -> tuple[str, int]:
+    """The scene a `scene_edit` prompt marks and the words it asks for ("" and 0 when it has none)."""
+    scene, want = _SCENE.search(user or ""), _SCENE_WORDS.search(user or "")
+    return (scene.group(1).strip(), int(want.group(1))) if scene and want else ("", 0)
+
+
+def fit_scene_fixture(lines: str, user: str) -> str:
+    """The stand-in's answer to `scene_edit`: the marked scene with whole sentences of the fixture added after
+    its first one, or with its middle sentences left out, until it has about the words that were asked for."""
+    scene, want = scene_asked(user)
+    said = split_sentences(scene)
+    if not said:
+        return lines
+    for extra in (s for s in split_sentences(lines) if s not in user):
+        if word_count(" ".join(said)) >= want:
+            break
+        said.insert(1, extra)
+    while len(said) > 1 and word_count(" ".join(said)) > want:
+        said.pop(len(said) // 2 if len(said) > 2 else 0)
+    return " ".join(said)
+
+
 def fit_clip_fixture(data: dict, user: str) -> dict:
     """The clip_select fixture's moments sit at 62-262 s of a test recording; on any other video (a dev-mode
     clip job on a 54 s Short) none of them fall inside the window and the selector ends with NS-E407 "the
@@ -204,7 +231,8 @@ class FakeLlm:
         self._record(prompt_name=prompt_name, system=system, user=user, thinking=thinking,
                      temperature=temperature)
         f = self.fixtures_dir / f"{prompt_name}.txt"
-        return f.read_text(encoding="utf-8") if f.exists() else f"FAKE TEXT for {prompt_name}"
+        text = f.read_text(encoding="utf-8") if f.exists() else f"FAKE TEXT for {prompt_name}"
+        return fit_scene_fixture(text, user) if prompt_name == "scene_edit" else text
 
     def health(self) -> bool:
         return True

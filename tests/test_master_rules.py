@@ -116,7 +116,7 @@ def test_a_story_below_the_floor_is_expanded_by_the_continuity_stage(
     total = _set_floor(ctx, 0)
     _set_floor(ctx, total + 100)  # 100 words short of the floor
     REGISTRY["continuity"].run(ctx)
-    assert len(_calls(ctx, "expand")) == 1
+    assert len(_calls(ctx, "scene_edit")) >= 1
     story = Story.model_validate(ctx.read_json("story.json"))
     assert sum(c.word_count for c in story.chapters) >= total + 100
     assert story.chapters[0].word_count > 400  # the shortest chapter (1) took the expansion
@@ -132,7 +132,7 @@ def test_a_story_that_stays_below_the_floor_after_three_expansions_is_ns_e303(
     with pytest.raises(NsError) as ei:
         REGISTRY["continuity"].run(ctx)
     assert ei.value.code == "NS-E303" and "floor" in ei.value.detail
-    assert len(_calls(ctx, "expand")) == M.FLOOR_MAX_EXPANSIONS
+    assert len(_calls(ctx, "scene_edit")) >= M.FLOOR_MAX_EXPANSIONS
 
 
 def test_a_story_at_the_floor_is_left_alone(tmp_home: Path, monkeypatch: pytest.MonkeyPatch):
@@ -140,7 +140,7 @@ def test_a_story_at_the_floor_is_left_alone(tmp_home: Path, monkeypatch: pytest.
     total = _set_floor(ctx, 0)
     _set_floor(ctx, total)
     REGISTRY["continuity"].run(ctx)
-    assert _calls(ctx, "expand") == []
+    assert _calls(ctx, "scene_edit") == []
 
 
 def test_no_plan_meta_means_no_floor(tmp_home: Path, monkeypatch: pytest.MonkeyPatch):
