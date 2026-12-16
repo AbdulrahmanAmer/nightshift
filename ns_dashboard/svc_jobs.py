@@ -12,6 +12,7 @@ from typing import Any, BinaryIO
 
 from pydantic import ValidationError
 
+from ns_common import diskneed
 from ns_common.db import claim_dir, claim_job_id, new_job_id
 from ns_common.devmode import fake_footage
 from ns_common.errors import NsError
@@ -535,7 +536,8 @@ class JobsService:
         )
         # the later stages only (selection, layout, captions, render, QC, outbox): the renders
         self._room(lambda: diskroom.require_clip_room(
-            self.s.paths, self.s.log, max_clips=max_clips, rerun=True, fake=self._fake()))
+            self.s.paths, self.s.log, max_clips=max_clips, rerun=True, fake=self._fake(),
+            job_dir=self.s.paths.job_dir(studio_job_id)))
         return rec, params
 
     def _studio_job_id(self, result: dict[str, Any]) -> str | None:
@@ -612,14 +614,18 @@ class JobsService:
         size = fh.tell()
         fh.seek(0)
         info = self.uploads.start(filename, size)
-        offset = 0
-        while offset < size:
-            block = fh.read(CHUNK)
-            if not block:
-                break
-            info = self.uploads.append(info.upload_id, offset, block)
-            offset += len(block)
-        return self.uploads.complete(info.upload_id)
+        try:
+            offset = 0
+            while offset < size:
+                block = fh.read(CHUNK)
+                if not block:
+                    break
+                info = self.uploads.append(info.upload_id, offset, block)
+                offset += len(block)
+            return self.uploads.complete(info.upload_id)
+        except BaseException:  # a full drive: half a video helps nobody
+            self.uploads.discard(info.upload_id)
+            raise
 
     def require_rights(self, body: dict[str, Any]) -> None:
         """Refuse to start without the owner's rights confirmation (spec 19.1); also blocks while draining."""
@@ -629,6 +635,22 @@ class JobsService:
                 400, "rights_required", "Please confirm that you own this video or are licensed to use it.",
                 hint="Tick 'I own or have rights to this video' before starting.",
             )
+
+    def create_clip_from_stream(self, body: dict[str, Any], filename: str, fh: BinaryIO) -> dict[str, Any]:
+        """Queue a Clipper job for a video sent with the request. Everything that can refuse the job is asked
+        before the video is stored (up to 64 GB), and it is deleted when the job is refused all the same."""
+        self._clip_options(body)
+        if Path(filename).suffix.lower() not in ALLOWED_EXT:
+            raise ApiError(400, "bad_file_type", f"'{filename}' is not a supported video file.")
+        size = fh.seek(0, 2)
+        need = diskneed.clip_need(_max_clips(body) or 1, source_bytes=size, video_s=0.0)  # what is known now
+        self._room(lambda: diskneed.require_room(need, self.s.paths.home, log=self.s.log))
+        uploaded = self.import_stream(filename, fh)
+        try:
+            return self.create_clip(body, uploaded)
+        except BaseException:
+            self.uploads.discard(uploaded.upload_id)
+            raise
 
     def create_clip(self, body: dict[str, Any], uploaded: UploadInfo | None = None) -> dict[str, Any]:
         """Queue a Clipper job. `uploaded` is a multipart file already stored via `import_stream`."""
@@ -646,10 +668,9 @@ class JobsService:
         """Refuse `create_clip` for what is wrong with it, queuing nothing (the Assistant's card gate)."""
         self._clip_params(body, None)
 
-    def _clip_params(
-        self, body: dict[str, Any], uploaded: UploadInfo | None
-    ) -> tuple[str, dict[str, Any], datetime | None, str]:
-        """Channel, stored params, start time and source id of a clip request; ApiError if it cannot run."""
+    def _clip_options(self, body: dict[str, Any]) -> tuple[str, dict[str, Any], datetime | None]:
+        """Channel, options and start time of a clip request, before its video is looked at; ApiError if one
+        of them is wrong."""
         self.require_rights(body)
         schedule_at = self._schedule(body)
         slug = str(body.get("channel") or "")
@@ -668,6 +689,13 @@ class JobsService:
             "caption_style": body.get("caption_style") or None,
             "rights_confirmed": True,
         }
+        return slug, params, schedule_at
+
+    def _clip_params(
+        self, body: dict[str, Any], uploaded: UploadInfo | None
+    ) -> tuple[str, dict[str, Any], datetime | None, str]:
+        """Channel, stored params, start time and source id of a clip request; ApiError if it cannot run."""
+        slug, params, schedule_at = self._clip_options(body)
         url = clean_url(body.get("url"))
         if url:
             if uploaded is not None or any(body.get(k) for k in ("path", "upload_id", "source_id")):
@@ -703,7 +731,8 @@ class JobsService:
                 if found is None:
                     code = "upload_incomplete" if key == "upload_id" else "not_found"
                     status = 409 if key == "upload_id" else 404
-                    raise ApiError(status, code, "That video has not finished uploading.")
+                    raise ApiError(status, code, "That video has not finished uploading, or it was removed "
+                                   "a week after its clips were made. Add it again.")
                 if key == "upload_id" and found.suffix.lower() not in ALLOWED_EXT:
                     raise ApiError(400, "bad_file_type", f"'{found.suffix}' is a voice recording.")
                 return str(sid), found, rerun

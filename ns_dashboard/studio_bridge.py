@@ -343,9 +343,7 @@ def run_clip(
     channel = get_channel(home, str(params["channel"]))
     clip_params = clip_params_of(source_path, channel.slug, params)
     clip_params.validate()
-    # the import copies the video into the clip's own folder, a linked video that was downloaded for this job
-    # too (`ImportStage` gets a file path, so it copies; the download is deleted after the import): both
-    # are on the drive twice for a moment, so `source_path` is always counted
+    # the real file is here now, a linked video's too: its length and size say what the job writes
     diskroom.require_clip_room(
         home, NsLogger("dashboard", home.logs, echo=False), max_clips=clip_params.max_clips,
         source=source_path, fake=fake,
@@ -393,7 +391,8 @@ def rerun_clip(
         new = dataclasses.replace(new, caption_style=str(style))
     new.validate()
     diskroom.require_clip_room(  # the later stages only: the renders
-        home, NsLogger("dashboard", home.logs, echo=False), max_clips=new.max_clips, rerun=True, fake=fake)
+        home, NsLogger("dashboard", home.logs, echo=False), max_clips=new.max_clips, rerun=True, fake=fake,
+        job_dir=home.job_dir(studio_job_id))
     ctx = with_acquirer(
         resume_clip_job(home, studio_job_id, get_channel(home, old.channel), fake=frozenset(fake)), acquirer
     )

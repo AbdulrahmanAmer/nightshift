@@ -17,7 +17,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from ns_common import ffmpeg, homeguard
+from ns_common import diskneed, ffmpeg, homeguard
 from ns_common.atomic import write_text_atomic
 from ns_common.config import load_runtime
 from ns_common.db import claim_dir, claim_job_id, open_studio_db
@@ -209,8 +209,13 @@ class ImportStage:
         existing = ctx.file("source.json")
         if existing.exists():
             prev = json.loads(existing.read_text(encoding="utf-8"))
-            if _same_origin(prev, p.source) and Path(prev["path"]).exists():
-                return  # re-run with new options: keep source.json byte-identical so nothing re-transcribes
+            if _same_origin(prev, p.source):
+                # a re-run with new options: source.json stays as it is, so nothing is transcribed again
+                if not Path(prev["path"]).exists() and not source.is_url(p.source):
+                    source.restore_source(prev)
+                if Path(prev["path"]).exists():
+                    source.mark_used(ctx.paths, prev["source_id"])
+                    return
         title: str | None = None
         dl_dir: Path | None = None
         if source.is_url(p.source):
@@ -225,6 +230,7 @@ class ImportStage:
 
             video = source.import_url(p.source, dl_dir, progress)
             title = source.read_download_title(dl_dir)
+            self._room_for(ctx, p, video, dl_dir)
         else:
             video = Path(p.source)
         info = source.import_source(
@@ -234,7 +240,6 @@ class ImportStage:
             channel=ctx.channel.slug,
             rights_confirmed=True,
             template=p.template,
-            link=dl_dir is not None,
             title=title,
             original_name=f"{title}{video.suffix}" if title else None,
             origin=p.source,
@@ -242,6 +247,18 @@ class ImportStage:
         if dl_dir is not None:
             shutil.rmtree(dl_dir, ignore_errors=True)
         ctx.write_json("source.json", asdict(info))
+
+    @staticmethod
+    def _room_for(ctx: JobContext, p: ClipParams, video: Path, download: Path) -> None:
+        """A link was accepted on a guess of its length: now that the video is here, ask again whether the
+        clips fit, before an hour of work ends on a full drive. If not, its download is given back."""
+        seconds = float(source.probe_source(video)["duration_s"])
+        need = diskneed.clip_need(p.target(seconds), video_s=seconds)
+        try:
+            diskneed.require_room(need, ctx.paths.home, log=ctx.log)
+        except NsError:
+            shutil.rmtree(download, ignore_errors=True)
+            raise
 
 
 def _short_hash(text: str) -> str:
@@ -258,8 +275,12 @@ class AudioStage:
     outputs: tuple[str, ...] = ("audio.wav",)
 
     def run(self, ctx: JobContext) -> None:
-        """Run FFmpeg on the imported source."""
-        source.extract_audio(Path(_source(ctx)["path"]), ctx.file("audio.wav"))
+        """Run FFmpeg on the imported source; its copy is brought back first when it was let go."""
+        info = _source(ctx)
+        source.mark_used(ctx.paths, info["source_id"])
+        if not Path(info["path"]).exists():
+            source.restore_source(info)
+        source.extract_audio(Path(info["path"]), ctx.file("audio.wav"))
 
 
 # ---------- C3 transcribe ----------
@@ -1180,7 +1201,16 @@ class OutboxStage:
             raise NsError("NS-E404", f"no clip passed the metadata and quality checks ({reasons})")
         write_text_atomic(dest_dir / "clip report.txt", report.report_text(told), newline=None)
         source.set_source_status(ctx.db, info["source_id"], "done")
+        source.mark_used(ctx.paths, info["source_id"])
         ctx.log.info("clip_outbox_done", job_id=ctx.job_id, items=list(manifest))
+        self.recheck_on_skip(ctx)
+        source.release_old_sources(ctx.paths, ctx.log)
+
+    def recheck_on_skip(self, ctx: JobContext) -> None:
+        """The audio (115 MB an hour) is not needed once the clips are out; a re-run takes it from the video
+        again in seconds, byte for byte the same, so it repeats nothing. Also when a resume that had nothing
+        to do took it again."""
+        ctx.file("audio.wav").unlink(missing_ok=True)
 
 
 # ---------- registry ----------

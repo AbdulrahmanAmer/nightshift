@@ -143,22 +143,21 @@ def test_a_file_source_is_counted_unless_it_is_already_in_the_home(tmp_home: Pat
     assert diskroom.clip_need(paths, rerun=True, source=outside).total < diskroom.clip_need(paths).total
 
 
-def test_a_video_downloaded_for_the_job_is_copied_by_the_import_so_it_counts(tmp_home: Path):
-    """`ImportStage` is given the downloaded file's path (`link=False`): `import_source` copy2s it into the
-    clip's own folder before the download is deleted, so it is on the drive twice for a moment."""
+def test_a_video_downloaded_for_the_job_is_not_counted_twice(tmp_home: Path):
+    """The import gives the downloaded file a second name on the same drive (`source.bring`), no copy."""
     paths = Paths.from_env()
     paths.ensure()
     download = paths.home / "imports" / "clipper" / "_downloads" / "dl-abc" / "video.mp4"
     download.parent.mkdir(parents=True)
     download.write_bytes(b"x" * 4096)
-    assert diskroom.source_copy_bytes(paths, download) == 4096
+    assert diskroom.source_copy_bytes(paths, download) == 0
     adopted = paths.home / "imports" / "clipper" / "src-abc" / "source.mp4"
     adopted.parent.mkdir(parents=True)
     adopted.write_bytes(b"x" * 4096)
     assert diskroom.source_copy_bytes(paths, adopted) == 0  # an adopted upload is already in place
 
 
-def test_a_dashboard_clip_from_a_link_counts_the_copy_of_the_downloaded_video(
+def test_a_dashboard_clip_from_a_link_is_measured_again_when_its_video_is_here(
     tmp_home: Path, monkeypatch: pytest.MonkeyPatch
 ):
     from ns_dashboard import studio_bridge
@@ -169,13 +168,14 @@ def test_a_dashboard_clip_from_a_link_counts_the_copy_of_the_downloaded_video(
     download.parent.mkdir(parents=True)
     download.write_bytes(b"x" * 2048)
     params = {"channel": "after-dark", "rights_confirmed": True, "max_clips": 6}
-    without_copy = diskroom.clip_need(paths, max_clips=6).total
-    # room for the clip job but not for the second copy of the video: refused, nothing created
-    free_space(monkeypatch, without_copy + 1024)
+    monkeypatch.setattr(diskroom, "video_seconds", lambda source: 7200.0)
+    hour = diskroom.clip_need(paths, max_clips=6).total - 3600 * diskneed.CLIP_JOB_BYTES_PER_S
+    # room for the clips of the hour a link is taken to be, not of the two hours it is: nothing is created
+    free_space(monkeypatch, hour + 1024)
     with pytest.raises(NsError) as ei:
         studio_bridge.run_clip(download, params, lambda *a: None, paths=paths, fake=("clips",))
     assert ei.value.code == "NS-E104"
-    assert ei.value.data["need_bytes"] == without_copy + 2048
+    assert ei.value.data["need_bytes"] == hour + 3600 * diskneed.CLIP_JOB_BYTES_PER_S
     assert not paths.jobs_dir.exists() or not list(paths.jobs_dir.iterdir())
     assert download.exists()  # the refusal came before the download was touched
 
@@ -439,7 +439,7 @@ def test_the_dashboards_clip_job_is_checked_too(
         dash.jobs.create_clip(body)
     assert ei.value.status == 507 and "has 40 MB free" in ei.value.message
     assert dash.state.store.next_queued() is None
-    free_space(monkeypatch, 1 * GIB)
+    free_space(monkeypatch, 2 * GIB)
     assert dash.jobs.create_clip(body)["status"] == "queued"
     link = {"url": "https://example.com/watch?v=1", "channel": "after-dark", "rights_confirmed": True}
     with pytest.raises(ApiError) as long:  # a link adds the downloaded video (1.5 GB)

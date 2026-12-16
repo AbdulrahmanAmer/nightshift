@@ -154,7 +154,8 @@ def _reselect(
         new.validate()
     except ValueError as e:
         raise typer.BadParameter(str(e)) from e
-    require_clip_room(paths, NsLogger("studio", paths.logs), max_clips=new.max_clips, rerun=True, fake=fake)
+    require_clip_room(paths, NsLogger("studio", paths.logs), max_clips=new.max_clips, rerun=True, fake=fake,
+                      job_dir=paths.job_dir(job_id))
     ctx = resume_clip_job(paths, job_id, load_channel(paths, channel or old.channel), fake=fake)
     new.save(ctx.job_dir)
     ran = run_job(ctx)

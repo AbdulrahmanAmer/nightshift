@@ -8,7 +8,8 @@ Run from the repo root on a checkout BEFORE the formats-as-data change:
 this folder were generated from origin/main d50d4ad (the code before package P10a); they say what the shipped
 presets must keep producing. Two clip graphs were written again for T13: a following crop now rests until its
 glide starts and its conditions are halved instead of nested (`podcast_single`, `talking_head`); the
-`whole_frame` cases are new. Every function used here is pure: no FFmpeg, no network.
+`whole_frame` cases are new, and the clip graphs name the fonts folder as the story graphs do. Every
+function used here is pure: no FFmpeg, no network.
 
 Paths are normalised before writing and before comparing: the temporary folder becomes `<TMP>` and the shipped
 fonts folder `<FONTS>`, so Windows and Linux compare equal.
