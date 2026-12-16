@@ -73,10 +73,12 @@ class ReportingEnv(Env):
 
 def test_a_failed_update_says_which_check_failed_and_rolls_back(tmp_path: Path) -> None:
     paths = Paths(tmp_path / "ns")
-    e = ReportingEnv(paths, [{"name": "llama.vram", "passed": False, "log": f"NS-E208: {NEED}"}])
+    e = ReportingEnv(paths, [{"name": "llama.vram", "passed": False, "log": f"NS-E208: {NEED}"},
+                             # (the card's memory alone undoes no update: 08a-02, test_model_swap)
+                             {"name": "embed.start", "passed": False, "log": "NS-E202: exit code 1"}])
     with pytest.raises(NsError) as ei:
         update.update_app(make_zip(tmp_path), make_app(tmp_path), e.env(), paths=paths)
-    assert ei.value.code == "NS-E702"
+    assert ei.value.code == "NS-E702" and "embed.start: NS-E202: exit code 1" in ei.value.detail
     assert f"ns verify --quick failed on the new version: llama.vram: NS-E208: {NEED}" in ei.value.detail
     assert "failed at the check of the new version" in ei.value.detail
     assert e.calls == ["stop", "sync", "verify", "sync"]       # still put back

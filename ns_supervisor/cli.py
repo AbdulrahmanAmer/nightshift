@@ -20,6 +20,7 @@ from ns_supervisor import (
     doctor,
     homecheck,
     models_get,
+    modelswap,
     notify,
     relaunch,
     releases,
@@ -167,6 +168,8 @@ def cmd_verify(
         raise typer.Exit(1) from e
     if quick:
         _settle_schedule(paths)
+        if _adopt_model(paths):
+            rt = control.read_runtime(paths)
     started_here = not client.is_up()
     try:
         ensure_running(client, paths, headless=True)
@@ -240,6 +243,24 @@ def _settle_schedule(paths: Paths) -> None:
         schedule.sync_record(paths, log=NsLogger("verify", paths.logs))
     except Exception:  # a check of the engine must not fail on the task
         return
+
+
+def _adopt_model(paths: Paths) -> bool:
+    """Inside an update: move the install to the story model of the version just put in place, before the
+    check, so that the check runs on it (08a-01; `modelswap` says why here). Outside an update (`ns verify`
+    by hand) nothing is downloaded. True when `runtime.json` changed. It never raises: an install that could
+    not be moved is checked, and goes on, on its former model."""
+    if update_job.busy(paths) is None:
+        return False
+    try:
+        swap = modelswap.adopt(paths, control.app_path(paths), echo)
+    except Exception as e:  # noqa: BLE001 - the former model is in runtime.json and works
+        NsLogger("models", paths.logs).error("model_swap_failed", f"{type(e).__name__}: {e}")
+        echo(f"The story model was not changed: {e}", err=True)
+        return False
+    if swap.said:
+        echo(swap.said)
+    return swap.state == modelswap.MOVED
 
 
 def _stop_engine(paths: Paths) -> None:
@@ -615,15 +636,16 @@ def cmd_notify(title: str, message: str) -> None:
 
 @models_app.command("get")
 def models_get_cmd(
-    what: Annotated[str, typer.Argument(help="voicedesign | story_llm")],
+    what: Annotated[str, typer.Argument(help="voicedesign | story_llm | language")],
     everything: Annotated[
         bool, typer.Option("--all", help="voicedesign: the GGUF talker and the PyTorch engine's weights.")
     ] = False,
 ) -> None:
-    """Download an optional model (pinned in manifest.json, resumable, SHA256-checked).
+    """Download a model (pinned in manifest.json, resumable, SHA256-checked).
 
     voicedesign follows the voice engine in runtime.json: the GGUF talker for qwentts, the Hugging Face
-    weights for the PyTorch (reference) engine. --all fetches both.
+    weights for the PyTorch (reference) engine. --all fetches both. language is this version's story model,
+    for an install that an update left on the former one.
     """
     if what not in models_get.KINDS:
         raise _die(f"unknown model {what!r}; choose one of: {', '.join(models_get.KINDS)}", 2)

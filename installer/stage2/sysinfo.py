@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ns_common import diskneed
+from ns_common import diskneed, story_model
 
 
 @dataclass(frozen=True)
@@ -23,9 +23,9 @@ class Drive:
     type: str = "Unknown"
 
 
-def recommended_tier(ram_gb: float) -> str:
-    """The tier setup preselects: Balanced (recommended) from 32 GB of RAM, else Small (the fallback)."""
-    return "balanced" if ram_gb >= 31 else "small"
+def recommended_tier(ram_gb: float, manifest: Any = None) -> str:
+    """The tier setup preselects, from the manifest's own facts (``story_model.recommended_tier``)."""
+    return story_model.recommended_tier(ram_gb, manifest)
 
 
 def required_free_gb(tier: str, custom_bytes: int | None = None) -> int:

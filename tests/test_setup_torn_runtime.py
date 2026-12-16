@@ -686,7 +686,7 @@ def expected(ctx: Any, existing: dict[str, Any] | None, change: str) -> dict[str
         return fresh
     out = json.loads(json.dumps(existing))
     if change == "tier":
-        for name in ("model_path", "flags"):
+        for name in ("model_path", "flags", "model"):
             out["llama"][name] = fresh["llama"][name]
     if change == "engine":
         out["fake_footage"], out["tiny_story"] = fresh["fake_footage"], fresh["tiny_story"]
