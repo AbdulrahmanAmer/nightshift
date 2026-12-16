@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -376,6 +377,7 @@ def diagnose(
     rows.append(launch_reach.doctor_row(paths))
     rows.append(updater_copy.doctor_row(paths))
     rows.append(task_limit_row(paths))
+    rows.append(task_settings_row(paths))
     rows.append(commands_row(paths))
     rows += stock_key_rows(paths)
     app = Path(st.app_path) if st.app_path else repo_root()
@@ -688,6 +690,104 @@ def task_limit_row(
         return (LIMIT_ROW, True, f"Windows {allows}; each night is still planned inside {_hours(planned)}")
     return (LIMIT_ROW, True, f"{WARN}Windows stops the nightly task after {_hours(task.limit_s)}, but each "
             f"night is planned inside {_hours(planned)}, so a long night can be stopped half way. {way}")
+
+
+SETTINGS_ROW = "nightly task settings"
+
+#: Power Options > Change plan settings > Advanced > Sleep > Allow wake timers (0 disable, 1 enable,
+#: 2 important wake timers only). With 0 the PC does not wake for the task whatever the task asks (WakeToRun).
+WAKE_TIMERS_GUID = "BD3B718A-0680-4D9D-8AB2-E1D2B4AC806D"
+_POWER_INDEX = re.compile(r"Current (AC|DC) Power Setting Index:\s*0x([0-9a-fA-F]+)")
+
+
+def parse_wake_timers(text: str) -> tuple[int | None, int | None]:
+    """(plugged in, on battery) of `powercfg /query` for "Allow wake timers"; None where it printed nothing
+    (a desktop has no battery line, an error prints none)."""
+    found: dict[str, int] = {}
+    for m in _POWER_INDEX.finditer(text):
+        found[m.group(1)] = int(m.group(2), 16)
+    return found.get("AC"), found.get("DC")
+
+
+def read_wake_timers() -> tuple[int | None, int | None]:
+    """The wake timer setting of the active power plan; (None, None) when Windows did not say."""
+    try:
+        r = subprocess.run(
+            ["powercfg", "/query", "SCHEME_CURRENT", "SUB_SLEEP", WAKE_TIMERS_GUID],
+            capture_output=True, text=True, timeout=20, check=False, creationflags=window_flags(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return (None, None)
+    return parse_wake_timers(r.stdout) if r.returncode == 0 else (None, None)
+
+
+def task_settings_row(
+    paths: Paths,
+    read: Callable[[], schedule.TaskState | None] | None = None,
+    wake_timers: Callable[[], tuple[int | None, int | None]] | None = None,
+) -> tuple[str, bool, str]:
+    """The row "nightly task settings" (08a-05): what can stop a scheduled night on this PC, said before the
+    night: the task switched off, a task that does not wake the PC, does not run a start it missed, stops on
+    battery, runs only while the owner is signed in, or starts in another folder than the install home; and a
+    power plan whose "Allow wake timers" is off, which makes the wake setting of the task do nothing. Read
+    only. A test run that gave no readers asks neither Task Scheduler nor the power settings (`testguard`)."""
+    if read is None:
+        if testguard.under_test():
+            return (SETTINGS_ROW, True, "not read: a test run does not ask Task Scheduler")
+        read = partial(schedule.read_task, timeout_s=schedule.READ_TIMEOUT_S)
+    try:
+        task = read()
+    except schedule.ScheduleError as e:
+        return (SETTINGS_ROW, True, f"{WARN}Windows did not say ({e}); run ns doctor again")
+    if task is None:
+        return (SETTINGS_ROW, True, "no nightly task (Automatic runs are off)")
+    problems: list[str] = []
+    if not task.enabled:
+        problems.append("the task is switched off in Windows, so no night starts by itself")
+    if task.wake is False:
+        problems.append("the task does not wake the PC: a night starts only when the PC is already awake")
+    if task.catch_up is False:
+        problems.append(
+            "the task does not run a start it missed: a PC that was off at the time skips the night"
+        )
+    if task.runs_on_battery is False:
+        problems.append("the task does not run on battery: an unplugged laptop skips the night")
+    if task.interactive:
+        problems.append(
+            "the task runs only while you are signed in: signed out or locked out, no night starts"
+        )
+    if task.workdir and Path(task.workdir.rstrip("\\/")) != paths.home:
+        problems.append(
+            f"the working folder of the task is {task.workdir}, not the install folder: "
+            "it can block an update"
+        )
+    ac, dc = (wake_timers or (lambda: (None, None) if testguard.under_test() else read_wake_timers()))()
+    if task.wake is not False:
+        if ac == 0:
+            problems.append(
+                "the power plan's Allow wake timers is off while plugged in: the PC will not wake"
+            )
+        if dc == 0:
+            problems.append("the power plan's Allow wake timers is off on battery: the PC will not wake")
+    if problems:
+        way = (
+            "To fix the wake setting: Control Panel > Power Options > Change plan settings > Change advanced "
+            "power settings > Sleep > Allow wake timers > Enable (plugged in and on battery). For the task's "
+            "own settings, switch Automatic runs off and on again in Settings > Schedule"
+        )
+        return (SETTINGS_ROW, True, f"{WARN}" + "; ".join(problems) + ". " + way)
+    notes = ["wakes the PC", "runs a start it missed", "runs on battery"]
+    if task.interactive is False:
+        notes.append("runs signed out")
+    said = ", ".join(notes) if task.wake is not None else "the task's own settings were not read"
+    if (ac, dc) == (None, None):
+        said += "; the power plan's wake setting could not be read"
+    elif 2 in (ac, dc):
+        said += (
+            "; the power plan says Important Wake Timers Only, and whether Task Scheduler's wake counts as "
+            "important is not verified: if a night did not start after sleep, set Allow wake timers to Enable"
+        )
+    return (SETTINGS_ROW, True, said)
 
 
 #: The log events that say the start check, an update or a rollback changed something beside the program.
