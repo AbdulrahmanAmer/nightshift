@@ -38,6 +38,23 @@
           ],
           "default": null,
           "title": "Speaking"
+        },
+        "template": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Template"
+        },
+        "cut": {
+          "default": false,
+          "title": "Cut",
+          "type": "boolean"
         }
       },
       "required": [

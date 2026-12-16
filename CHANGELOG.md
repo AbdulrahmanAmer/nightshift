@@ -8,11 +8,33 @@ All notable changes to Nightshift are recorded here. The format follows
 ## [Unreleased]
 
 ### Added
+- `ns verify --voices` makes, hears and removes one voice of each kind; setup and the full `ns verify` do it too.
+- A failed clip job can be tried again from the same video or link.
+- The number of clips follows the length of the video (up to 40) unless a limit is set, and a finished clip job says how
+  many it made and why the other moments were left out.
+- A clip layout that shows the whole picture at full width, for screens and slides.
+- The GPU kit cuts a real recording at volume and reports time, drops and footage.
+- `ns doctor` says what would stop a scheduled night on this PC (waking, missed start, battery, sign-in), and the logs
+  say how long each step of a start took.
+- The top bar has a channel switch: all channels, one of them, or a new one. Queue, Library, Create, Results, Channels
+  and the Assistant follow it, and the choice is kept.
 - `dev/bench.py`: a real GPU bench. It runs a checkout on an install's real models and card, on a data folder and
   ports of its own, and `prove` says whether every engine took its turn (docs/DEV_MODE.md).
 - The dashboard's header names what is not real: fake engines, a fake voice, placeholder footage or a test copy.
 
 ### Changed
+- A designed or cloned voice narrates the whole job, or the job says why before it writes the story.
+- Hearing, designing and cloning a voice show progress, what they wait for, and Cancel. "Hear a sample" plays the chosen
+  narrator, and a voice made again no longer plays its old sample.
+- A Repair keeps a designed or cloned voice. Slow thumbnails no longer hold up the Dashboard.
+- After Cancel a job keeps showing its stage, and a job waiting for the graphics card says what holds it and for how long.
+- An unexpected failure reads as a sentence with a code and a hint; the raw text is under Details.
+- Lists show their true totals, and the calendar uses each video's own publish time.
+- One bad moment, answer or render costs only that clip, not the clip job. Edited videos are framed shot by shot.
+- Clips' captions keep one colour unless the speakers are known.
+- A clip job asks for the room its video's length needs. A refused job stores nothing and a failed one keeps the upload.
+- Nightshift's copy of a clip video goes a week after its last use, only when the same original is still on this PC.
+- A video or channel in a language the installed speech model does not know is refused before any work.
 - The card's needs are measured while an engine works, and two models stay on the card together only when their
   measured needs fit; an estimate never counts.
 - A clip job writes its titles beside the selection, so the story model is loaded once.
@@ -31,8 +53,19 @@ All notable changes to Nightshift are recorded here. The format follows
   no USB stick and no step of the owner. The backup is saved first, in a folder only that Windows account can read.
 
 ### Fixed
+- An update does not start under a running night or job: it names the work and changes nothing.
+- `ns stop` and Stop All say what they stop and that the work is kept, and show a failure instead of closing.
+- Nightshift Code says who has the graphics card, and gives it back when OpenCode or its model ends.
+- Old copies left by updates are removed, and two updates can no longer get in each other's way.
+- The window no longer closes itself on a busy dashboard, and the Studio shortcut keeps spaces inside quotes.
 - A hand-over of the card that fails leaves no lease and no half-started engine, and its time limits come from one place.
 - The final wording is checked before it is voiced, while the story model is still loaded.
+- Setup marks a step done only when it was checked: a warning keeps the step open, any failing check stops the smoke
+  test, the nightly task is "unchecked" when Windows gave no answer, and the last page lists only files that arrived.
+- Stopping setup, or a time limit, ends `ns tune` and `ns verify` with everything they started.
+- Setup's sample video is called what it is, an encoder check; the demo never stands in for a real server; a key that
+  could not be checked does not block Install.
+- Uninstall deletes the same folders from the window and from the console, and always keeps the written stories.
 - A list the dashboard could not load says so, with Try again, instead of looking empty; the last good list stays.
 - Create keeps what was typed and chosen through a reload or a page change, until the job starts or it is cleared.
 - A cancelled job says it is stopping, and a job waiting for the graphics card says so and who holds it.

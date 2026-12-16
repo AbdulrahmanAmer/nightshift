@@ -361,28 +361,31 @@ class SettingsService:
         return logs_tail.tail(self.s.paths.logs, n=1)["components"]
 
     # --- learn ---
-    def learn_summary(self) -> dict[str, Any]:
-        """What the weights learned; the adapter's summary when C7 provides one, else computed from the DB."""
+    def learn_summary(self, channel: str | None = None) -> dict[str, Any]:
+        """What the weights learned; the adapter's summary when C7 provides one, else computed from the DB.
+
+        With `channel` the Results numbers (videos, daily views, the week-8 check) and the learned pools cover that channel only.
+        """
         try:
             base = dict(self.s.adapters.learn.summary())
         except AdapterUnavailable:
             base = {}
         if not base:  # the real adapter has nothing extra: compute it from pool_weights
-            base = self._db_summary()
+            base = self._db_summary(channel)
         last = self.s.store.list_jobs(status="done", kind="learn", limit=1)
         base.setdefault("last_import", last[0].result if last else None)
         base.setdefault("unmatched_uploads", self._unmatched_uploads())
         base.setdefault("summary", self._sentences(base))
-        return {**base, **self._results_page(last[0] if last else None)}
+        return {**base, **self._results_page(last[0] if last else None, channel)}
 
-    def _results_page(self, last: Any) -> dict[str, Any]:
+    def _results_page(self, last: Any, channel: str | None = None) -> dict[str, Any]:
         """The fields the Results page draws: the last import, top and bottom videos, daily views, milestone."""
         from ns_dashboard import learn_view
         from ns_dashboard.svc_jobs import learn_response
 
         shown = learn_response(last.result or {}) if last is not None else {}
-        top, bottom = learn_view.top_bottom(self.s.db)
-        channels = [c.slug for c in self.engine.channels.load_all()]
+        top, bottom = learn_view.top_bottom(self.s.db, channel)
+        channels = [channel] if channel else [c.slug for c in self.engine.channels.load_all()]
         return {
             "imported_at": last.finished_at if last is not None else None,
             "matched": shown.get("matched"),
@@ -390,7 +393,7 @@ class SettingsService:
             "changes": shown.get("changes", []),
             "top": top,
             "bottom": bottom,
-            "daily": learn_view.daily(self.s.db),
+            "daily": learn_view.daily(self.s.db, channel),
             "milestone": learn_view.milestone(self.s.db, channels),
         }
 
@@ -401,12 +404,14 @@ class SettingsService:
         )
         return [r["output_id"] for r in rows]
 
-    def _db_summary(self) -> dict[str, Any]:
+    def _db_summary(self, channel: str | None = None) -> dict[str, Any]:
         weights = [
             dict(r)
             for r in self.s.db.query(
                 "SELECT channel, pool, option, weight, updated_at FROM pool_weights"
-                " ORDER BY pool, weight DESC"
+                + (" WHERE channel = ?" if channel else "")
+                + " ORDER BY pool, weight DESC",
+                (channel,) if channel else (),
             )
         ]
         pools: dict[str, dict[str, list[dict[str, Any]]]] = {}
@@ -416,7 +421,12 @@ class SettingsService:
                 continue
             counts = {
                 r["v"]: int(r["n"])
-                for r in self.s.db.query(f"SELECT {column} AS v, COUNT(*) AS n FROM combos GROUP BY {column}")
+                for r in self.s.db.query(
+                    f"SELECT {column} AS v, COUNT(*) AS n FROM combos"
+                    + (" WHERE channel = ?" if channel else "")
+                    + f" GROUP BY {column}",
+                    (channel,) if channel else (),
+                )
             }
             items = [
                 {"option": w["option"], "score": w["weight"], "n": counts.get(w["option"], 0)}

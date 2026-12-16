@@ -7,18 +7,20 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useApp, useLoad } from "../lib/app";
 import { api } from "../lib/api";
 import { jobNow } from "../lib/jobWords";
-import { capList, moreWords, SERVER_CAPS } from "../lib/limits";
+import { capList, cutNote, emptyList, type Listed, moreWords, SERVER_CAPS } from "../lib/limits";
 import { JobError } from "../ui/JobError";
 import { LoadFailure } from "../ui/LoadFailure";
 import { dayInline, doneWords, fmtClock, fmtDur, fmtWhen, POOL_LABELS, stageWords, stoppedAt, stagesOf, store } from "../lib/format";
 import type { ChannelSummary, Idea, Job, Output, Template } from "../lib/types";
+import { CLIP_LIMIT_CHOICES, clipCountWords, clipLimit, clipReportWords, type ClipReport } from "../lib/clipReport";
 import { CLIP_LIMITS, clearDraft, dayOffsetOf, emptyDraft, hasEntries, isoDayOf, loadDraft, saveDraft, type CreateDraft, type DraftStorage } from "../lib/createDraft";
 import { cx } from "../ui/kit";
 import { LayoutDiagram } from "../visuals/charts";
 import {
-  AppGrid, Badge, Button, Card, CardHeader, Checkbox, ChoiceChip, DashGrid, DayChips, DropTile, EmptyState, Field, Icon, Input, IntakeStepper,
+  AppGrid, Badge, Button, Card, CardHeader, Checkbox, ChoiceChip, DashGrid, DropTile, EmptyState, Field, Icon, Input, IntakeStepper,
   LinkButton, MetaItem, NotificationItem, ProgressBar, SegmentedControl, Select, SPAN, StatusDot, StepRail, TextArea, TimeChip, type SegmentOption,
 } from "../components/ref12";
+import { followSwitch, startChannel } from "../lib/channelChoice";
 import { Poster, jobTitle } from "./Queue";
 
 type Kind = "story" | "clips";
@@ -32,13 +34,13 @@ const ls: DraftStorage = { getItem: (k) => localStorage.getItem(k), setItem: (k,
 const voiceOf = (c?: ChannelSummary) => (!c ? "" : typeof c.voice === "string" ? c.voice : c.voice?.name || c.voice?.speaker || "Built-in voice");
 
 export default function Create() {
-  const { status, route, toast, refresh, channelName } = useApp();
+  const { status, route, toast, refresh, channelName, channel: chosen } = useApp();
   const chans = status?.channels || [];
   const [kind, setKind] = useState<Kind>((route.query.get("kind") as Kind) || store.get<Kind>("ns-create-kind", "story"));
   // What the owner typed and chose before leaving or reloading this page (lib/createDraft.ts); the link's own channel and format win.
   const [kept] = useState(() => ({ story: loadDraft(ls, "story"), clips: loadDraft(ls, "clips") }));
   const draft0 = kept[kind];
-  const jobs = useLoad<Job[]>(() => api.get("/jobs"), [], []);
+  const jobs = useLoad<Listed<Job>>(() => api.list<Job>("/jobs"), [], emptyList<Job>());
   const clips = useLoad<Output[]>(() => api.get("/outputs?status=pending"), [], []);
   const running = jobs.data.filter((j) => ["queued", "running"].includes(j.status));
   useEffect(() => {
@@ -53,7 +55,8 @@ export default function Create() {
   // wizard state: every field from the previous StoryFlow and ClipFlow
   const [step, setStep] = useState(route.query.get("kind") ? Math.max(1, draft0.step) : draft0.step);
   const [reached, setReached] = useState(step);
-  const [storyChannel, setStoryChannel] = useState(route.query.get("channel") || kept.story.channel || chans.find((c) => c.status === "active")?.slug || chans[0]?.slug || "");
+  // Where the form starts: a link's ?channel=, else the channel chosen in the top bar, else what the form remembered, else the first active one (as before).
+  const [storyChannel, setStoryChannel] = useState(() => startChannel({ link: route.query.get("channel"), chosen, remembered: kept.story.channel, fallback: chans.find((c) => c.status === "active")?.slug || chans[0]?.slug || "" }));
   const [format, setFormat] = useState<"master_first" | "shorts_only">(route.query.get("format") ? (route.query.get("format") === "shorts_only" ? "shorts_only" : "master_first") : kept.story.format);
   const [busy, setBusy] = useState(false);
   // "Use my own story text": when the box holds text, the job is made from it (POST /jobs/run script, script_title) and the model writes nothing.
@@ -64,7 +67,7 @@ export default function Create() {
   // A chosen file cannot be kept by the browser: its name is, so the page can ask for it again.
   const [lostFile, setLostFile] = useState<string | null>(kept.clips.fileName);
   const [url, setUrl] = useState(kept.clips.url);
-  const [clipChannel, setClipChannel] = useState(kept.clips.channel || chans.find(isClipChannel)?.slug || chans[0]?.slug || "");
+  const [clipChannel, setClipChannel] = useState(() => startChannel({ link: route.query.get("channel"), chosen, remembered: kept.clips.channel, fallback: chans.find(isClipChannel)?.slug || chans[0]?.slug || "" }));
   const [template, setTemplate] = useState(kept.clips.template);
   const [maxClips, setMaxClips] = useState(kept.clips.maxClips); const [minS, setMinS] = useState(kept.clips.minS); const [maxS, setMaxS] = useState(kept.clips.maxS);
   // "" = Automatic: nothing is sent and the Clipper picks a look per clip from the channel's caption styles.
@@ -86,11 +89,21 @@ export default function Create() {
     ...(kind === "story" ? { channel: storyChannel, format, title: ownTitle, text: ownText } : { channel: clipChannel, template, url, maxClips, minS, maxS, caption, fileName: file ? file.name : lostFile }) };
   const draftKey = JSON.stringify(draftNow);
   useEffect(() => { saveDraft(ls, kind, draftNow); }, [kind, draftKey]); // eslint-disable-line react-hooks/exhaustive-deps
-  // The channels arrive after the page opens on a reload: the first active one is the default until the owner picks.
+  // The channels arrive after the page opens on a reload: the chosen one, else the first active one, is the default until the owner picks.
+  // A channel the status does not list (a kept choice or draft of a channel that was deleted) is replaced the same way, so nothing is started on it.
   useEffect(() => {
-    if (!storyChannel) setStoryChannel(chans.find((c) => c.status === "active")?.slug || chans[0]?.slug || "");
-    if (!clipChannel) setClipChannel(chans.find(isClipChannel)?.slug || chans[0]?.slug || "");
+    const gone = (slug: string) => !slug || (chans.length > 0 && !chans.some((c) => c.slug === slug));
+    if (gone(storyChannel)) setStoryChannel(chosen || chans.find((c) => c.status === "active")?.slug || chans[0]?.slug || "");
+    if (gone(clipChannel)) setClipChannel(chosen || chans.find(isClipChannel)?.slug || chans[0]?.slug || "");
   }, [chans.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The top bar's switch moves the form's channel (nothing else the owner typed). A pick in the form's own step stands until the switch is changed again.
+  // Not on the first render: the form has just started where startChannel put it (a link's channel wins).
+  const seenChoice = useRef(chosen);
+  useEffect(() => {
+    if (seenChoice.current === chosen) return;
+    seenChoice.current = chosen;
+    setStoryChannel((c) => followSwitch(chosen, c)); setClipChannel((c) => followSwitch(chosen, c));
+  }, [chosen]);
   /** The owner clears what they typed and chose for this kind of job: back to the first step with the defaults. */
   const clearEntries = () => {
     const e = emptyDraft(kind);
@@ -110,9 +123,9 @@ export default function Create() {
       if (file) {
         // chunked and resumable like the voice samples (8 MB pieces, then one small request): nothing is spooled to the system drive
         setUpload(0); const up = await api.uploadFile(file, setUpload);
-        await api.post("/jobs/clip", { upload_id: up.upload_id, channel: clipChannel, template, max_clips: maxClips, min_s: minS, max_s: maxS, caption_style: caption || null, rights_confirmed: true, schedule_at: scheduleIso }); setFile(null); setLostFile(null);
+        await api.post("/jobs/clip", { upload_id: up.upload_id, channel: clipChannel, template, max_clips: clipLimit(maxClips), min_s: minS, max_s: maxS, caption_style: caption || null, rights_confirmed: true, schedule_at: scheduleIso }); setFile(null); setLostFile(null);
       } else {
-        await api.post("/jobs/clip", { url: url.trim(), channel: clipChannel, template, max_clips: maxClips, min_s: minS, max_s: maxS, caption_style: caption || null, rights_confirmed: true, schedule_at: scheduleIso }); setUrl("");
+        await api.post("/jobs/clip", { url: url.trim(), channel: clipChannel, template, max_clips: clipLimit(maxClips), min_s: minS, max_s: maxS, caption_style: caption || null, rights_confirmed: true, schedule_at: scheduleIso }); setUrl("");
       }
       setRights(false); started();
     } catch (e: any) { toast(e.message, "bad"); }
@@ -166,7 +179,7 @@ export default function Create() {
       );
       if (step === 3) return (
         <div className="flex flex-col gap-6">
-          <Field label="How many clips, at most" hint={`Up to ${CLIP_LIMITS.maxClips[1]} clips from one video`}><DayChips label="How many clips, at most" days={Array.from({ length: CLIP_LIMITS.maxClips[1] }, (_, i) => ({ value: i + 1, label: String(i + 1), ariaLabel: `${i + 1} clips` }))} selected={[maxClips]} onToggle={setMaxClips} /></Field>
+          <Field label="How many clips" hint="Automatic follows the length of the video. Weak moments are left out, so there can be fewer"><div className="flex flex-wrap gap-2">{[...new Set([...CLIP_LIMIT_CHOICES, maxClips])].sort((a, b) => a - b).map((n) => <ChoiceChip key={n} on={maxClips === n} onChange={() => setMaxClips(n)}>{n ? `${n} at most` : "Automatic"}</ChoiceChip>)}</div></Field>
           <div className="flex flex-wrap gap-x-8 gap-y-4">
             <Stepper label="Shortest" value={minS} onChange={(v) => setMinS(Math.min(v, maxS - 5))} min={CLIP_LIMITS.minS[0]} max={CLIP_LIMITS.minS[1]} suffix=" s" />
             <Stepper label="Longest" value={maxS} onChange={(v) => setMaxS(Math.max(v, minS + 5))} min={CLIP_LIMITS.maxS[0]} max={CLIP_LIMITS.maxS[1]} suffix=" s" />
@@ -180,7 +193,7 @@ export default function Create() {
     const ch = channelName(channel);
     const rows: [string, ReactNode][] = kind === "story"
       ? [["Make", format === "master_first" ? "Full video + Shorts" : "One Short"], ["Channel", ch || "None picked"], ["Story", ownWords ? `Your own text, ${ownWords.toLocaleString("en-US")} words${ownTitle.trim() ? `: ${ownTitle.trim()}` : ""}` : "Written by Nightshift"], ["Voice", voiceOf(chans.find((c) => c.slug === storyChannel))], ["Starts", scheduleIso ? fmtWhen(scheduleIso) : "Now, after the model loads"]]
-      : [["Video", file ? file.name : url.trim() || "None yet"], ["Channel", ch || "None picked"], ["Layout", templates.data.find((t) => t.id === template)?.label || template], ["Clips", `Up to ${maxClips}, ${minS} to ${maxS} s`], ["Captions", caption ? POOL_LABELS.caption_styles.opts[caption] || caption : "Automatic"], ["Starts", scheduleIso ? fmtWhen(scheduleIso) : "After the upload"]];
+      : [["Video", file ? file.name : url.trim() || "None yet"], ["Channel", ch || "None picked"], ["Layout", templates.data.find((t) => t.id === template)?.label || template], ["Clips", `${clipCountWords(maxClips)}, ${minS} to ${maxS} s each`], ["Captions", caption ? POOL_LABELS.caption_styles.opts[caption] || caption : "Automatic"], ["Starts", scheduleIso ? fmtWhen(scheduleIso) : "After the upload"]];
     return (
       <div className="flex flex-col gap-5">
         <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-6 gap-y-3 rounded-ds-lg bg-ds-sunken p-4 shadow-ds-inset-sm">
@@ -237,7 +250,7 @@ export default function Create() {
             <CardHeader id="c-earlier" title="Earlier" />
             {earlier.length ? <ul className="flex flex-col gap-3">{earlier.map((j) => <EarlierRow key={j.job_id} j={j} channelName={channelName} templates={templates.data} onChanged={jobs.reload} />)}</ul> : jobs.error && !jobs.data.length ? <p className="text-ds-sm text-ds-text-2">The earlier jobs could not be loaded</p> : <p className="text-ds-sm text-ds-text-2">No earlier jobs</p>}
             {(earlierMore > 0 || allEarlier) && <Button size="sm" variant="ghost" className="mt-2 -ml-2" onClick={() => setAllEarlier(!allEarlier)}>{allEarlier ? "Show fewer" : `${moreWords(earlierMore)}. Show them`}</Button>}
-            {jobs.data.length >= SERVER_CAPS.jobs && <p className="mt-2 text-ds-2xs text-ds-muted">Only the newest {SERVER_CAPS.jobs} jobs are listed</p>}
+            {cutNote(jobs.data, SERVER_CAPS.jobs, "jobs") && <p className="mt-2 text-ds-2xs text-ds-muted">{cutNote(jobs.data, SERVER_CAPS.jobs, "jobs")}</p>}
           </Card>
         </div>
 
@@ -384,6 +397,18 @@ function JobRow({ j, channelName, onCancel }: { j: Job; channelName: (s?: string
   );
 }
 
+/** What a finished clip job made and what it left out (the job's clip report); nothing for jobs from before there was one. */
+function ClipsMade({ report }: { report?: Partial<ClipReport> | null }) {
+  const w = clipReportWords(report); if (!w) return null;
+  if (!w.left.length) return <p className="mt-1 text-ds-xs text-ds-text-2">{w.made}.</p>;
+  return (
+    <details className="mt-1 text-ds-xs text-ds-text-2">
+      <summary className="ds-focus cursor-pointer rounded-ds-sm">{w.made}. What was left out</summary>
+      <ul className="mt-1 flex list-disc flex-col gap-1 pl-5">{w.left.map((l, i) => <li key={i} className="break-words">{l}</li>)}</ul>
+    </details>
+  );
+}
+
 function EarlierRow({ j, channelName, templates, onChanged }: { j: Job; channelName: (s?: string | null) => string; templates: Template[]; onChanged: () => void }) {
   const { toast } = useApp();
   const [open, setOpen] = useState(false); const [tpl, setTpl] = useState("");
@@ -400,8 +425,9 @@ function EarlierRow({ j, channelName, templates, onChanged }: { j: Job; channelN
       {failed && <JobError j={j} />}
       <div className="mt-1 pl-1"><Button size="sm" variant="ghost" leadingIcon="x" onClick={hide}>Hide</Button></div>
       {j.kind === "clip" && j.status === "done" && j.result?.layout && (
-        <p className="mt-1 text-ds-xs text-ds-text-2">Layout used: <span className="font-semibold">{templates.find((t) => t.id === j.result!.layout!.template)?.label || j.result.layout.template}</span>.{j.result.layout.no_facecam ? " No face cam was found, so the frame was cropped to the middle. Pick another layout below if that is not what you wanted." : ""}</p>
+        <p className="mt-1 text-ds-xs text-ds-text-2">Layout used: <span className="font-semibold">{templates.find((t) => t.id === j.result!.layout!.template)?.label || j.result.layout.template}</span>.{[...new Set(Object.values(j.result.layout.notes || {}))].map((n) => ` ${n}`)}</p>
       )}
+      {j.kind === "clip" && j.status === "done" && <ClipsMade report={j.result?.report} />}
       {canRerun && (open ? (
         <div className="mt-2 flex flex-wrap items-center gap-2 pl-1">
           <Select aria-label="Layout for the new clips" className="!h-9 !w-auto" value={tpl} onChange={(e) => setTpl(e.target.value)}>

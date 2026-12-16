@@ -926,10 +926,9 @@ def test_an_upload_is_moved_to_the_import_folder_not_copied(tmp_home: Path):
     moved = adopt_upload(paths, upload)
     digest = hashlib.sha256(b"v" * 5000).hexdigest()
     assert moved == clipper_dir(paths) / f"src-{digest[:10]}" / "source.mp4" and moved.read_bytes() == b"v" * 5000
-    assert not upload.parent.exists()  # no second copy left behind
-    assert [p.name for p in clipper_dir(paths).iterdir()] == [f"src-{digest[:10]}"]
+    assert [p.name for p in upload.parent.iterdir()] == ["upload.json"]  # no second copy, only the note
     again = finished_upload(paths)  # the same video uploaded again
-    assert adopt_upload(paths, again) == moved and not again.parent.exists()
+    assert adopt_upload(paths, again) == moved and not again.exists()
 
 
 def test_a_path_that_is_not_an_upload_is_left_alone(tmp_home: Path, tmp_path: Path):
@@ -966,7 +965,7 @@ def test_the_clip_adapter_hands_the_moved_upload_to_the_studio(tmp_home: Path, t
     ids = adapter.clip(ctl, upload, "src-20261102-aaaa", {"template": "auto"})
     assert ids == ["clip-1/c1"]
     sent = json.loads((tmp_path / "args.json").read_text(encoding="utf-8"))["source_path"]
-    assert "src-20261102" not in sent and Path(sent).is_file() and not upload.parent.exists()
+    assert "src-20261102" not in sent and Path(sent).is_file() and not upload.exists()
 
 
 def test_a_failed_link_download_job_leaves_nothing_behind(tmp_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -1238,4 +1237,5 @@ def test_adopt_upload_moves_a_dev_transcript_sidecar_along(tmp_home: Path):
     (folder / "upload.json").write_text(json.dumps(meta), encoding="utf-8")
     (folder / "source.transcript.json").write_text("{}", encoding="utf-8")
     moved = adopt_upload(paths, upload)
-    assert moved.with_name("source.transcript.json").is_file() and not folder.exists()
+    assert moved.with_name("source.transcript.json").is_file()
+    assert [p.name for p in folder.iterdir()] == ["upload.json"]

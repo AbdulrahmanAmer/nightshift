@@ -3,6 +3,7 @@
    channel's target, or watched to the end against the 55% target while no video has been checked yet), the formats it may use as Badges, and its voice and caption settings as a settings list.
    The editor keeps every field and the same calls (GET /channels, POST/PUT, pause/resume, validate). */
 import { useEffect, useMemo, useRef, useState } from "react";
+import { chosenFirst } from "../lib/channelChoice";
 import { useApp, useLoad } from "../lib/app";
 import { LoadFailure } from "../ui/LoadFailure";
 import { VoiceJobNote } from "../ui/VoiceJobNote";
@@ -25,10 +26,12 @@ const RETENTION_TARGET = 55;
 const QC_TARGET = 0.9;
 
 export default function Channels() {
-  const { route, refresh, toast, status } = useApp();
+  const { route, refresh, toast, status, channel, setChannel, go } = useApp();
   const chans = useLoad<ChannelCard[]>(() => api.get("/channels"), [], []);
   const formats = useLoad<Format[]>(() => api.get("/library/formats"), [], []);
-  const [editing, setEditing] = useState<string | null>(route.query.get("edit"));
+  // The editor is the address's (#/channels?edit=new, ?edit=<id>): the switch's "Add a channel", a link, Back and the browser's back button all end in the same place.
+  const editing = route.query.get("edit") || null;
+  const setEditing = (slug: string | null) => go(slug ? `#/channels?edit=${encodeURIComponent(slug)}` : "#/channels");
   const toggle = async (c: ChannelCard, on: boolean) => {
     chans.setData((l) => l.map((x) => (x.slug === c.slug ? { ...x, status: on ? "active" : "paused" } : x)));
     try { await api.post(`/channels/${encodeURIComponent(c.slug)}/${on ? "resume" : "pause"}`); toast(on ? `${c.display_name} runs again from tonight` : `${c.display_name} is paused`, "ok"); refresh(); }
@@ -36,7 +39,7 @@ export default function Channels() {
   };
   if (editing) {
     const done = () => { setEditing(null); chans.reload(); refresh(); };
-    return editing === "new" ? <Editor initial={null} onDone={done} /> : <EditLoader slug={editing} onDone={done} onBack={() => setEditing(null)} />;
+    return editing === "new" ? <Editor initial={null} onDone={done} onSaved={setChannel} /> : <EditLoader slug={editing} onDone={done} onBack={() => setEditing(null)} />;
   }
   const pendingOf = (slug: string) => status?.channels.find((x) => x.slug === slug)?.pending;
   return (
@@ -48,7 +51,7 @@ export default function Channels() {
       <LoadFailure what="your channels" load={chans} kept={chans.data.length > 0} />
       {chans.data.length ? (
         <DashGrid label="Channels">
-          {chans.data.map((c) => {
+          {chosenFirst(chans.data, channel).map((c) => {
             const on = c.status === "active"; const st: Partial<ChannelStats> = c.stats || {}; const pending = pendingOf(c.slug) ?? c.pending;
             const plan = c.masters_per_week; const week = st.week ?? 0;
             const spark = st.spark; const delta = spark && spark.length > 1 ? Math.round(spark[spark.length - 1]! - spark[0]!) : null;
@@ -81,7 +84,10 @@ export default function Channels() {
                   <SettingRow title="Caption looks" sub={c.caption_styles.map((k) => POOL_LABELS.caption_styles.opts[k] || k).join(", ") || "Default"} />
                   <SettingRow title="Posts between" sub={<span className="ds-num">{c.publish_window.replace("-", " – ")}</span>} />
                 </div>
-                <Button variant="soft" leadingIcon="edit" className="mt-auto self-start" onClick={() => setEditing(c.slug)}>Edit channel</Button>
+                <div className="mt-auto flex flex-wrap items-center gap-2">
+                  <Button variant="soft" leadingIcon="edit" onClick={() => setEditing(c.slug)}>Edit channel</Button>
+                  {channel === c.slug ? <Badge tone="accent" size="md">Working on this channel</Badge> : <Button variant="ghost" leadingIcon="channels" onClick={() => { setChannel(c.slug); toast(`Working on ${c.display_name}`, "ok"); }}>Work on this channel</Button>}
+                </div>
               </Card>
             );
           })}
@@ -103,7 +109,7 @@ function EditLoader({ slug, onDone, onBack }: { slug: string; onDone: () => void
   return <Editor initial={detail.data.profile} onDone={onDone} />;
 }
 
-function Editor({ initial, onDone }: { initial: ChannelProfile | null; onDone: () => void }) {
+function Editor({ initial, onDone, onSaved }: { initial: ChannelProfile | null; onDone: () => void; onSaved?: (slug: string) => void }) {
   const { toast, confirm } = useApp(); const isNew = !initial;
   const voices = useLoad<Voice[]>(() => api.get("/voices"), [], []);
   const [c, setC] = useState<ChannelProfile>(() => initial ?? BLANK);
@@ -147,7 +153,7 @@ function Editor({ initial, onDone }: { initial: ChannelProfile | null; onDone: (
     const payload: ChannelProfile = { ...c, voice: { ...c.voice, speed: Number(c.voice.speed || 1) } };
     try {
       if (isNew) await api.post("/channels", payload); else await api.put(`/channels/${encodeURIComponent(c.slug)}`, payload);
-      toast("Channel saved", "ok"); onDone();
+      toast("Channel saved", "ok"); if (isNew) onSaved?.(payload.slug); onDone();
     } catch (e: any) { toast(e.message, "bad"); }
     setSaving(false);
   };

@@ -28,7 +28,9 @@ from ns_supervisor import (
     ownvoices,
     relaunch,
     releases,
+    running_work,
     schedule,
+    stopping,
     tune,
     update,
     update_job,
@@ -88,8 +90,30 @@ def _root(ctx: typer.Context) -> None:
 def cmd_stop() -> None:
     """Stop the engine and every model process (what 'Nightshift - Stop All' runs)."""
     paths = Paths.from_env()
-    for line in control.stop(paths, _client(paths), say=echo):    # (setup's Repair stops Nightshift here)
+    failed: list[str] = []
+    try:
+        works = running_work.running(paths)
+    except Exception as e:  # noqa: BLE001 - a record that cannot be read must not stop the stop
+        works = []
+        echo(f"Could not read which jobs run ({type(e).__name__}); stopping the engine anyway.")
+    if works:
+        # a person asked: say what goes with it, and that nothing is lost (a stopped run or job continues from
+        # the stage it reached: Retry on its card in the Queue, or the next night's run)
+        echo(f"Running now: {running_work.describe(works)}.")
+        echo("Stopping it too. The work done so far is kept; it continues from where it stopped "
+             "(Retry on its card in the Queue, or the next night's run while Automatic runs are on).")
+        ended = running_work.end(paths, works, family=stopping.family())
+        for line in ended.lines:
+            echo(line)
+        failed += ended.not_ended
+        for item in ended.not_ended:
+            echo(f"Could not end {item}.")
+    report = control.stop_report(paths, _client(paths), say=echo)    # (setup's Repair stops Nightshift here)
+    for line in report.lines:
         echo(line)
+    failed += report.failed
+    if failed:
+        raise _die("Nightshift is NOT stopped: " + "; ".join(failed) + ".")
 
 
 @app.command("doctor")
@@ -289,6 +313,9 @@ def _stop_engine(paths: Paths) -> None:
     """D-46: an update, rollback or resync stops Nightshift as one sequence (`stopping`): ask the engine, wait
     for it AND every program of the environments (the holder check's list), end what is ours by its recorded
     process, and only then does the holder check refuse, naming what is left. Each line goes to the log."""
+    refusal = running_work.update_refusal(paths)     # a job that began after the command looked (08a-03)
+    if refusal is not None:
+        raise NsError("NS-E706", refusal)
     for line in control.stop(paths, _client(paths), holders=lambda: update.holders(paths), say=echo):
         echo(line)
 
@@ -430,7 +457,7 @@ def cmd_update(
     if worker:
         def discard_copy() -> None:
             """After a successful relaunch: have a helper delete the venv copy this worker runs from."""
-            updater_copy.discard_own_copy(paths, spawn=update_job.spawn_detached)
+            updater_copy.discard_own_copy(paths, spawn=update_job.spawn_detached, log=log)
 
         code = update_job.run_worker(
             paths, lambda: _apply_update(paths, zip_path, rollback, github, git, channel), log=log,
@@ -465,6 +492,9 @@ def cmd_update(
     running = update_job.busy(paths)                     # one update, rollback or repair at a time
     if running is not None:
         raise _die(NsError("NS-E705", running))
+    working = running_work.update_refusal(paths)         # never under a running night or job (08a-03)
+    if working is not None:
+        raise _die(NsError("NS-E706", working))
     background = detach or update_job.under_engine()
     if watched or wait or not background:               # somebody shows this run's result as it ends
         forwarded.append("--watched")

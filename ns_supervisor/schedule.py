@@ -278,6 +278,14 @@ class TaskState:
     logon: str | None = None
     #: `ExecutionTimeLimit` in seconds: how long Windows lets the task run (0: no limit; None: not said).
     limit_s: int | None = None
+    #: 08a-05: the settings a night depends on, as Windows has them now (None: Windows did not say).
+    #: `wake`: the task may wake the PC (WakeToRun); `catch_up`: a start missed while the PC was off runs when
+    #: it is back (StartWhenAvailable); `runs_on_battery`: it starts and keeps running on battery; `workdir`:
+    #: the working folder of its action (the install home: a process in the program folder blocks an update).
+    wake: bool | None = None
+    catch_up: bool | None = None
+    runs_on_battery: bool | None = None
+    workdir: str | None = None
 
 
 #: `2026-11-09T04:15:00`; `Z` or `+02:00` follows the seconds when the trigger synchronizes across time zones.
@@ -314,7 +322,13 @@ def build_read_script(task_name: str = TASK_NAME) -> str:
             "if ($t.Principal) { Write-Output ('logon: ' + $t.Principal.LogonType) }",
             "if ($t.Settings -and $t.Settings.ExecutionTimeLimit) { Write-Output ('limit: ' + "
             "$t.Settings.ExecutionTimeLimit) }",
+            "if ($t.Settings) { Write-Output ('settings: wake=' + $t.Settings.WakeToRun + ' catch_up=' + "
+            "$t.Settings.StartWhenAvailable + ' battery_start=' + "
+            "(-not $t.Settings.DisallowStartIfOnBatteries) + ' battery_stop=' + "
+            "$t.Settings.StopIfGoingOnBatteries) }",
             "$a = @($t.Actions) | Select-Object -First 1",
+            "if ($a -and $a.WorkingDirectory) { Write-Output ('workdir64: ' + [Convert]::ToBase64String("
+            "[Text.Encoding]::UTF8.GetBytes([string]$a.WorkingDirectory))) }",
             "if ($a -and $a.Arguments) { Write-Output ('args64: ' + [Convert]::ToBase64String("
             "[Text.Encoding]::UTF8.GetBytes([string]$a.Arguments))) }",
         ]
@@ -355,6 +369,8 @@ def parse_task_state(out: str, local_tz: tzinfo | None = None) -> TaskState | No
     stub = False
     logon: str | None = None
     limit_s: int | None = None
+    flags: dict[str, bool] = {}
+    workdir: str | None = None
     for line in out.splitlines():
         key, _, value = line.partition(":")
         if key.strip() == "error":
@@ -365,6 +381,16 @@ def parse_task_state(out: str, local_tz: tzinfo | None = None) -> TaskState | No
             run_time = _local_clock(value, local_tz)
         elif key.strip() == "limit":
             limit_s = duration_s(value)
+        elif key.strip() == "settings":
+            for pair in value.split():
+                name, _, flag = pair.partition("=")
+                if flag.lower() in ("true", "false"):
+                    flags[name] = flag.lower() == "true"
+        elif key.strip() == "workdir64":
+            try:
+                workdir = base64.b64decode(value.strip(), validate=True).decode("utf-8") or None
+            except ValueError:
+                workdir = None
         elif key.strip() == "logon" and value.strip():
             logon = value.strip()
             interactive = logon.lower() in SIGNED_IN_ONLY_LOGONS
@@ -379,7 +405,13 @@ def parse_task_state(out: str, local_tz: tzinfo | None = None) -> TaskState | No
             stub = is_stub_action(value)
     if not state:
         return None
-    return TaskState(state.lower() != "disabled", run_time, interactive, home or None, stub, logon, limit_s)
+    on_battery = None
+    if "battery_start" in flags and "battery_stop" in flags:
+        on_battery = flags["battery_start"] and not flags["battery_stop"]
+    return TaskState(
+        state.lower() != "disabled", run_time, interactive, home or None, stub, logon, limit_s,
+        wake=flags.get("wake"), catch_up=flags.get("catch_up"), runs_on_battery=on_battery, workdir=workdir,
+    )
 
 
 #: An ISO 8601 duration as Task Scheduler writes `ExecutionTimeLimit` (`PT6H`, `PT21600S`, `P3D`, `PT0S`).

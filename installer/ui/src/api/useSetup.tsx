@@ -1,7 +1,7 @@
 // The one hook that owns the connection: the long poll on /api/state, the uninstall view, the action helpers, the toasts
 // and the text the single aria-live region announces. Screens read it through useSetup().
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { HttpError, NotJsonError, demoScreen, httpApi, loadDemoApi, wantsDemo, type Api } from "./client";
+import { demoScreen, httpApi, loadDemoApi, wantsDemo, type Api } from "./client";
 import type { ActionBody, ActionName, ActionResult, SetupState, UiStep, UninstallView } from "./types";
 
 export type Conn = "connecting" | "ok" | "lost";
@@ -27,7 +27,6 @@ export interface SetupApi {
 }
 
 const sleep = (ms: number) => new Promise<void>((r) => window.setTimeout(r, ms));
-const isNoServer = (e: unknown) => e instanceof NotJsonError || (e instanceof HttpError && e.status === 404);
 
 export function useSetupProvider(): SetupApi {
   const [api, setApi] = useState<Api | null>(null);
@@ -57,7 +56,10 @@ export function useSetupProvider(): SetupApi {
     let alive = true;
     const ac = new AbortController();
     (async () => {
-      let a: Api = wantsDemo ? await loadDemoApi() : httpApi;
+      // The scripted installer (fake sizes, a made-up "Nightshift is ready") runs ONLY when the page was opened with ?demo or ?screen.
+      // An answer from a server (a 404, an error page, anything that is not JSON) or no answer at all is never taken for "no server,
+      // show the demo": the window says it lost setup (conn "lost") and keeps trying (10b-05).
+      const a: Api = wantsDemo ? await loadDemoApi() : httpApi;
       let failSince: number | null = null;
       const fail = () => {
         failSince ??= Date.now();
@@ -68,8 +70,7 @@ export function useSetupProvider(): SetupApi {
       while (alive && view === undefined) {
         try {
           view = await a.getUninstall();
-        } catch (e) {
-          if (!a.demo && isNoServer(e)) { a = await loadDemoApi(); continue; }
+        } catch {
           fail();
           await sleep(2000);
         }
@@ -97,9 +98,8 @@ export function useSetupProvider(): SetupApi {
           setState(s);
           setConn("ok");
           failSince = null;
-        } catch (e) {
+        } catch {
           if (!alive) break;
-          if (!a.demo && isNoServer(e)) { a = await loadDemoApi(); apiRef.current = a; setApi(a); revRef.current = 0; continue; }
           fail();
           await sleep(2000);
         }

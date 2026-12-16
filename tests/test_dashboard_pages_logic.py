@@ -21,6 +21,8 @@ from typing import Any
 
 import pytest
 
+from ns_common.models import CLIP_MAX_S, CLIP_MIN_S, CLIPS_MAX
+
 UI = Path(__file__).resolve().parents[1] / "ns_dashboard" / "ui"
 SRC = UI / "src"
 ESBUILD = UI / "node_modules" / "esbuild" / "bin" / "esbuild"
@@ -163,12 +165,12 @@ def test_a_broken_or_foreign_draft_is_ignored_and_numbers_are_clamped(tmp_path: 
     got = run_ts(tmp_path, 'import { loadDraft, saveDraft, emptyDraft } from "@/lib/createDraft";' + MEM + """
 const now = new Date(2026, 11, 16, 10, 0, 0);
 const a = mem(); a.setItem("ns-create-draft-story", "{not json");
-const b = mem(); b.setItem("ns-create-draft-clips", JSON.stringify({ step: 99, maxClips: 40, minS: 1, maxS: 9999, format: "weird", text: 5, channel: ["x"] }));
+const b = mem(); b.setItem("ns-create-draft-clips", JSON.stringify({ step: 99, maxClips: 99, minS: 1, maxS: 9999, format: "weird", text: 5, channel: ["x"] }));
 const c = mem(); c.setItem("ns-create-draft-story", JSON.stringify({ step: -3, format: "weird", title: 7 }));
 console.log(JSON.stringify({ a: loadDraft(a, "story", now), b: loadDraft(b, "clips", now), c: loadDraft(c, "story", now) }));
 """)
     assert got["a"]["text"] == "" and got["a"]["step"] == 0
-    assert got["b"]["maxClips"] == 10 and got["b"]["minS"] == 5 and got["b"]["maxS"] == 179
+    assert got["b"]["maxClips"] == 40 and got["b"]["minS"] == 5 and got["b"]["maxS"] == 179
     assert got["b"]["step"] == 5 and got["b"]["channel"] == ""
     assert got["c"]["format"] == "master_first" and got["c"]["title"] == "" and got["c"]["step"] == 0
 
@@ -274,6 +276,56 @@ console.log(JSON.stringify({
     assert got["known"] == {"code": "NS-E312", "explain": None, "hint": "Use a longer recording"}
     assert got["knownNoHint"] == {"code": "NS-E201", "explain": None, "hint": None}
     assert got["noResult"] == {"code": None, "explain": None, "hint": None}
+
+
+def test_the_server_says_what_holds_a_waiting_job_and_since_when_and_the_page_shows_how_long(tmp_path: Path):
+    got = run_ts(tmp_path, 'import { jobNow, sinceWords } from "@/lib/jobWords";' + JOB + """
+const now = Date.parse("2026-12-16T02:00:00Z");
+const at = (min: number) => new Date(now - min * 60000).toISOString();
+const wait = (o: any) => job({ stage: null, step: null, steps: null, message: "Waiting for GPU", waiting_for: "studio:ab12", waiting_since: at(12), ...o });
+console.log(JSON.stringify({
+  field: jobNow(wait({}), null, now),
+  fieldBeatsMessage: jobNow(wait({ message: "Waiting for GPU (held by Nightshift Code)" }), null, now).note,
+  hours: jobNow(wait({ waiting_since: at(65) }), null, now).note,
+  fresh: jobNow(wait({ waiting_since: at(0) }), null, now).note,
+  noSince: jobNow(wait({ waiting_since: null }), null, now).note,
+  cleared: jobNow(job({ waiting_for: null, waiting_since: null }), null, now).state,
+  queuedStaysQueued: jobNow(wait({ status: "queued" }), null, now).state,
+  words: [sinceWords(at(1), now), sinceWords(at(120), now), sinceWords(null, now), sinceWords("nonsense", now)],
+}));
+""")
+    assert got["field"] == {"state": "gpu_wait", "label": "Waiting for the GPU", "cancelling": False, "note": "Held by a video job for 12 minutes"}
+    assert got["fieldBeatsMessage"] == "Held by a video job for 12 minutes", "the server's field is read before the message"
+    assert got["hours"] == "Held by a video job for 1 hour 5 minutes"
+    assert got["fresh"] == "Held by a video job for less than a minute"
+    assert got["noSince"] == "Held by a video job"
+    assert got["cleared"] == "working"
+    assert got["queuedStaysQueued"] == "queued"
+    assert got["words"] == ["1 minute", "2 hours", "", ""]
+
+
+def test_a_cancelled_job_shows_the_stage_the_server_kept(tmp_path: Path):
+    got = run_ts(tmp_path, 'import { jobNow } from "@/lib/jobWords";' + JOB + """
+// the server now keeps stage/step/steps after Cancel: the page needs no stage of its own memory
+console.log(JSON.stringify({ kept: jobNow(job({ message: "Cancelling after the current stage...", cancel_requested: true }), null) }));
+""")
+    assert got["kept"]["label"] == "Stopping after recording narration" and got["kept"]["cancelling"] is True
+
+
+def test_an_unexpected_failure_shows_its_details_and_a_clip_job_can_try_again(tmp_path: Path):
+    got = run_ts(tmp_path, 'import { errorDetail, jobErrorView, retryView } from "@/lib/jobWords";' + JOB + """
+const failed = (kind: string, error: any, extra: any = {}) => job({ kind, status: "failed", message: "A job stopped on an unexpected problem.", result: { error, ...extra } });
+const coded = failed("run", { code: "NS-E327", hint: "Open the log", detail: "KeyError: 'voice_id'" });
+console.log(JSON.stringify({
+  view: jobErrorView(coded), detail: errorDetail(coded), none: errorDetail(failed("run", { code: "NS-E201" })), blank: errorDetail(failed("run", { code: "x", detail: "  " })),
+  clip: retryView(failed("clip", { code: "NS-E327" })), runNoIds: retryView(failed("run", {})), runIds: retryView(failed("run", {}, { studio_job_ids: ["a"] })), learn: retryView(failed("learn", {})),
+}));
+""")
+    assert got["view"] == {"code": "NS-E327", "explain": None, "hint": "Open the log"}
+    assert got["detail"] == "KeyError: 'voice_id'" and got["none"] is None and got["blank"] is None
+    assert got["clip"] == {"can": True, "label": "Try again"}
+    assert got["runNoIds"]["can"] is False and got["learn"]["can"] is False
+    assert got["runIds"] == {"can": True, "label": "Retry from where it stopped"}
 
 
 # ---------------------------------------------------------------- 09-11 dismissing is the server's
@@ -389,6 +441,43 @@ console.log(JSON.stringify({
     assert got["caps"] == {"jobs": 50, "outputs": 100, "stories": 50, "footage": 60, "ideas": 200}
 
 
+def test_a_list_with_the_servers_total_counts_by_the_total(tmp_path: Path):
+    got = run_ts(tmp_path, 'import { countWords, cutNote, emptyList, withTotal, SERVER_CAPS } from "@/lib/limits";' + """
+const some = (n: number) => Array.from({ length: n }, (_, i) => i);
+console.log(JSON.stringify({
+  total: withTotal(some(2), "80").total, none: withTotal(some(2), null).total, junk: withTotal(some(2), "many").total, neg: withTotal(some(2), "-3").total, blank: withTotal(some(2), " ").total, empty: emptyList().total,
+  keepsItems: [...withTotal(some(3), "9")],
+  words: [countWords(50, 50, "stories", 80), countWords(12, 50, "stories", 12), countWords(50, 50, "stories", 50), countWords(50, 50, "stories", null), countWords(50, 50, "stories"), countWords(0, 50, "stories", 0)],
+  cut: [cutNote(withTotal(some(50), "80"), SERVER_CAPS.jobs, "jobs"), cutNote(withTotal(some(50), "50"), SERVER_CAPS.jobs, "jobs"), cutNote(withTotal(some(50), null), SERVER_CAPS.jobs, "jobs"), cutNote(withTotal(some(3), null), SERVER_CAPS.jobs, "jobs"), cutNote(some(50), SERVER_CAPS.jobs, "jobs")],
+}));
+""")
+    assert got["total"] == 80 and got["none"] is None and got["junk"] is None and got["neg"] is None and got["blank"] is None and got["empty"] is None
+    assert got["keepsItems"] == [0, 1, 2]
+    assert got["words"] == ["50 of 80 stories", "12 stories", "50 stories", "50 or more stories", "50 or more stories", "0 stories"]
+    assert got["cut"] == ["Only the newest 50 of 80 jobs are listed", "", "Only the newest 50 jobs are listed", "", "Only the newest 50 jobs are listed"]
+
+
+def test_api_list_reads_the_total_from_the_header_and_leaves_the_list_a_list(tmp_path: Path):
+    got = run_ts(tmp_path, 'import { api } from "@/lib/api";' + """
+const answer = (body: unknown, total?: string) => async () => new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json", ...(total ? { "X-Total-Count": total } : {}) } });
+const out: any = {};
+(globalThis as any).fetch = answer([{ a: 1 }, { a: 2 }], "80"); const withHeader: any = await api.list("/jobs?limit=2");
+(globalThis as any).fetch = answer([{ a: 1 }]); const without: any = await api.list("/jobs");
+(globalThis as any).fetch = async () => new Response("{}", { status: 500, statusText: "Server Error" });
+let failed = ""; try { await api.list("/jobs"); } catch (e: any) { failed = e.message; }
+console.log(JSON.stringify({ isArray: Array.isArray(withHeader), items: [...withHeader], total: withHeader.total, without: without.total, failed }));
+""")
+    assert got == {"isArray": True, "items": [{"a": 1}, {"a": 2}], "total": 80, "without": None, "failed": "Server Error"}
+
+
+def test_the_pages_count_by_the_servers_total():
+    create, library, queue = (SRC / "pages" / f"{n}.tsx" for n in ("Create", "Library", "Queue"))
+    c, lib, q = (f.read_text(encoding="utf-8") for f in (create, library, queue))
+    assert 'api.list<Job>("/jobs")' in c and "cutNote(jobs.data" in c
+    assert "api.list<Story>(" in lib and "stories.data.total" in lib and "api.list<Footage>(" in lib and "clips.data.total" in lib
+    assert "api.list<Output>(" in q and "cutNote(list.data" in q
+
+
 def test_the_server_limits_in_limits_ts_are_the_servers():
     """The page's caps are the defaults the dashboard server really uses (read from server.py, not retyped from memory)."""
     server = (UI.parent / "server.py").read_text(encoding="utf-8")
@@ -475,12 +564,26 @@ console.log(JSON.stringify({
 
 
 def test_the_clip_option_limits_are_the_servers(tmp_path: Path):
-    """The Create steppers may go as far as POST /jobs/clip accepts (svc_jobs.py: max_clips 1-10, min_s 5-178, max_s 6-179), not narrower."""
+    """The Create steppers may go as far as POST /jobs/clip accepts (ns_common/models.py), not narrower."""
     got = run_ts(tmp_path, 'import { CLIP_LIMITS } from "@/lib/createDraft";console.log(JSON.stringify(CLIP_LIMITS));')
-    server = (UI.parent / "svc_jobs.py").read_text(encoding="utf-8")
-    assert f'"max_clips", 6, {got["maxClips"][0]}, {got["maxClips"][1]}' in server
-    assert f'"min_s", 20, {got["minS"][0]}, {got["minS"][1]}' in server
-    assert f'"max_s", 60, {got["maxS"][0]}, {got["maxS"][1]}' in server
+    assert got["maxClips"] == [1, CLIPS_MAX]
+    assert got["minS"] == [CLIP_MIN_S, CLIP_MAX_S - 1] and got["maxS"] == [CLIP_MIN_S + 1, CLIP_MAX_S]
+
+
+def test_the_length_of_the_video_decides_the_number_of_clips_unless_the_owner_does(tmp_path: Path):
+    got = run_ts(tmp_path, 'import { emptyDraft } from "@/lib/createDraft";import { clipLimit, clipCountWords } from "@/lib/clipReport";'
+                 'const e = emptyDraft("clips").maxClips;console.log(JSON.stringify([e, clipLimit(e), clipLimit(12), clipCountWords(e), clipCountWords(1), clipCountWords(12)]));')
+    assert got == [0, None, 12, "As many as the video is good for", "1 at most", "12 at most"]
+
+
+def test_a_finished_clip_job_says_what_it_made_and_what_it_left_out(tmp_path: Path):
+    got = run_ts(tmp_path, """import { clipReportWords } from "@/lib/clipReport";
+const row = { k: 1, title: "The door", start_s: 3725, end_s: 3760 };
+const r = { target: 12, duration_s: 7200, kept: [row, row], dropped: [{ ...row, why: "too short" }], unused: [row], lost_windows: [{ start_s: 0, end_s: 600, why: "the answer could not be read" }], framing_notes: {} };
+console.log(JSON.stringify([clipReportWords(r), clipReportWords({ ...r, target: 2, dropped: [], lost_windows: [] }), clipReportWords(null), clipReportWords({})]));""")
+    assert got[0] == {"made": "2 of 12 clips made", "left": ["1:02:05 to 1:02:40, The door: too short", "0:00:00 to 0:10:00 was not searched: the answer could not be read"]}
+    assert got[1] == {"made": "2 of 2 clips made", "left": []}
+    assert got[2] is None and got[3] is None
 
 
 # ---------------------------------------------------------------- 09-06, 09-07 the narrator that is heard, and what it waits for

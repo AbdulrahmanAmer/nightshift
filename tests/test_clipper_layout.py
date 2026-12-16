@@ -33,7 +33,7 @@ def inside(r: Rect, outer: Rect = FRAME) -> bool:
 
 
 # ---------- templates ----------
-def test_six_templates_load() -> None:
+def test_every_template_loads() -> None:
     tpls = lay.load_templates()
     assert set(tpls) == set(TEMPLATE_NAMES)
     for t in tpls.values():
@@ -189,9 +189,10 @@ def test_templates_are_thin_views_of_the_format_presets() -> None:
     from ns_studio.media.formats import get_format
 
     for name in TEMPLATE_NAMES:
-        assert lay.format_id_for(name) == f"clip_{name}" == lay.format_id_for(f"clip_{name}")
+        preset = "clip_center_crop" if name == "whole_frame" else f"clip_{name}"  # the same panels, refitted
+        assert lay.format_id_for(name) == preset == lay.format_id_for(f"clip_{name}")
         fmt = lay.format_for(name)
-        assert fmt == get_format(f"clip_{name}") and fmt.kind == "clip"
+        assert fmt == get_format(preset) and fmt.kind == "clip"
         tpl = lay.load_templates()[name]
         assert [r.id for r in tpl.regions] == [r.name for r in fmt.layout.regions]
         assert (tpl.safe_top, tpl.safe_bottom) == (fmt.safe_margins.top, fmt.safe_margins.bottom)

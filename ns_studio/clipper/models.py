@@ -7,6 +7,7 @@ in e0c34f5). They are re-exported here for one release (deprecated; import them 
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, ClassVar, Literal
@@ -18,6 +19,9 @@ from ns_common.errors import NsError
 from ns_common.models import (
     CANVAS_H,
     CANVAS_W,
+    CLIP_MAX_S,
+    CLIP_MIN_S,
+    CLIPS_MAX,
     JOB_ID_RE,
     SLUG_RE,
     ClipLayout,
@@ -63,6 +67,7 @@ TEMPLATE_NAMES: tuple[str, ...] = (
     "talking_head",
     "center_crop",
     "screen_plus_cam",
+    "whole_frame",
 )
 
 
@@ -71,6 +76,16 @@ ClipItem = ClipPlanItem
 
 
 # ---------- job parameters ----------
+CLIP_EVERY_S = 240.0    # one clip for every four minutes of video when the owner set no number
+CLIPS_FLOOR = 6         # and at least this many are looked for, also in a short one
+
+
+def auto_clips(duration_s: float) -> int:
+    """How many clips a video of `duration_s` is searched for when the owner set no limit. It is a target, not
+    a promise: fewer good moments give fewer clips."""
+    return min(CLIPS_MAX, max(CLIPS_FLOOR, math.ceil(duration_s / CLIP_EVERY_S)))
+
+
 @dataclass
 class ClipParams:
     """Clip job parameters, stored at `<job_dir>/clip_params.json`."""
@@ -78,7 +93,7 @@ class ClipParams:
     source: str
     channel: str
     template: str = "auto"
-    max_clips: int = 6
+    max_clips: int | None = None  # the owner's limit; None: the length of the video decides (`target`)
     min_s: float = 20.0
     max_s: float = 60.0
     spacing_s: float = 60.0
@@ -90,14 +105,18 @@ class ClipParams:
 
     FILE: ClassVar[str] = "clip_params.json"
 
+    def target(self, duration_s: float) -> int:
+        """The number of clips to make: the owner's limit, else by the length of the video."""
+        return self.max_clips if self.max_clips is not None else auto_clips(duration_s)
+
     def validate(self) -> None:
         """Raise ValueError for impossible parameter combinations."""
         if self.template != "auto" and self.template not in TEMPLATE_NAMES:
             raise ValueError(f"unknown template {self.template!r}")
-        if not 1 <= self.max_clips <= 20:
-            raise ValueError("max_clips must be 1..20")
-        if not 5 <= self.min_s < self.max_s <= 179:
-            raise ValueError("need 5 <= min_s < max_s <= 179")
+        if self.max_clips is not None and not 1 <= self.max_clips <= CLIPS_MAX:
+            raise ValueError(f"max_clips must be 1..{CLIPS_MAX}")
+        if not CLIP_MIN_S <= self.min_s < self.max_s <= CLIP_MAX_S:
+            raise ValueError(f"need {CLIP_MIN_S} <= min_s < max_s <= {CLIP_MAX_S}")
         if self.spacing_s < 0:
             raise ValueError("spacing_s must be >= 0")
         if self.caption_style:
@@ -169,6 +188,14 @@ class Loudness(Strict):
     peaks: list[LoudPeak] = []
 
 
+class SeenFrame(Strict):
+    """Every face the detector found at second `t`, and how much its mouth region moved since the last one."""
+
+    t: float = Field(ge=0)
+    boxes: list[Rect] = []
+    motion: list[float] = []
+
+
 class Analysis(Strict):
     """`analysis.json`: what FFmpeg and the face detector saw in the whole source video."""
 
@@ -185,3 +212,4 @@ class Analysis(Strict):
     faces: list[FaceFrame] = []  # one entry per sampled second (1 fps), stable faces only
     n_stable_faces: int = 0
     faces_detected: bool = False  # False when OpenCV or the YuNet model was missing
+    seen: list[SeenFrame] | None = None  # every face per sampled second; None in an analysis made before

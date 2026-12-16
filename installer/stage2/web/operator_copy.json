@@ -46,7 +46,7 @@
   "NS-W301": {"title": "Using the backup voice engine", "whatToDo": "Voices sound the same and take a little longer. Nothing to do"},
   "NS-W302": {"title": "The speed boost did not help here", "whatToDo": "Nothing to do"},
   "NS-W401": {"title": "Using the slower video encoder", "whatToDo": "Update the NVIDIA driver when you can. Videos still work"},
-  "NS-W403": {"title": "The setup test video could not be made", "whatToDo": "Setup is complete. Make your first video from the dashboard. If that also fails, send the help file from the Nightshift - Diagnostics shortcut"},
+  "NS-W403": {"title": "The encoder check video could not be made", "whatToDo": "Setup is complete. Make your first video from the dashboard. If that also fails, send the help file from the Nightshift - Diagnostics shortcut"},
   "NS-W404": {"title": "Captions will be slow", "whatToDo": "Speech recognition runs on the processor because the graphics card could not run it. Videos still work. Send the help file if you want it fixed"},
   "answers.json": {"title": "Something unexpected stopped setup", "whatToDo": "Press Retry once. If it stops again, press Save a help file and send that file"},
   "unexpected": {"title": "Something unexpected stopped setup", "whatToDo": "Press Retry once. If it stops again, press Save a help file and send that file"}

@@ -14,6 +14,8 @@ guess from the text, and a wrong guess is a different accent for a whole channel
 
 from __future__ import annotations
 
+import re
+
 QWEN_LANGUAGES: tuple[str, ...] = (
     "Chinese", "English", "German", "Italian", "Portuguese", "Spanish", "Japanese", "Korean", "French",
     "Russian",
@@ -50,3 +52,21 @@ def qwen_language(code: str | None) -> tuple[str, bool]:
     if primary in _BY_CODE:
         return _BY_CODE[primary], True
     return "English", False
+
+
+# faster-whisper's names of the speech models made for English alone: "small.en", "distil-medium.en",
+# "distil-large-v3". Every other name is taken for a multilingual model.
+_ENGLISH_EARS = re.compile(r".+\.en|distil-large-v\d+(\.\d+)?", re.IGNORECASE)
+_NO_LANGUAGE = frozenset({"", "und", "mul", "mis", "zxx", "qaa"})  # ISO 639: undetermined, several, none
+
+
+def speech_model_hears(model: str, language: str | None) -> bool:
+    """False when speech model `model` cannot transcribe `language` (ISO code, locale tag or English name).
+
+    An unmarked or unknown-by-design tag ("und") is heard: nothing is known against it.
+    """
+    low = (language or "").strip().lower()
+    primary = low.replace("_", "-").split("-")[0]
+    if primary in _NO_LANGUAGE or primary in {"en", "eng", "english"}:
+        return True
+    return _ENGLISH_EARS.fullmatch(model.strip()) is None

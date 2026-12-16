@@ -1,4 +1,8 @@
-"""v01_samples: a spoken sample and a short test render for the setup window's Verify screen (component C1).
+"""v01_samples: a spoken sample and a short encoder check render for the setup window (component C1).
+
+The render is an ENCODER CHECK, and the window says so: it runs with stand-in story, voice and footage, so it
+proves that FFmpeg and the video encoder (NVENC or libx264) make a video, and nothing about the story model,
+the narrator or stock footage (10a-08). The spoken sample is the real voice (``studio voice preview``).
 
 Optional, and it never blocks: when either part fails the step ends with the warning ``NS-W403`` and setup
 continues. The voice part runs ``studio voice preview``; the render part runs the same fake-services render
@@ -39,13 +43,14 @@ class V01Samples(Step):
     """Make the voice sample and the test render."""
 
     id = "v01_samples"
-    title = "Test samples"
+    title = "Encoder check and voice sample"
     optional = True
+    warning_codes = ("NS-W403",)
     clears_on_run = ("samples",)
 
     def check(self, ctx: StepContext) -> bool:
-        """True once the step ran (a failed attempt is not repeated on resume)."""
-        return ctx.flag("samples") in ("done", "failed")
+        """True once the samples were made; a failed attempt (NS-W403) is tried again on the next run."""
+        return ctx.flag("samples") == "done"
 
     def run(self, ctx: StepContext) -> None:
         """Voice first, then the render; raise NS-W403 at the end if either failed."""
@@ -83,6 +88,8 @@ class V01Samples(Step):
     def _render(self, ctx: StepContext, out: Path) -> str | None:
         if ctx.simulate:
             return None                     # no encoder in CI; the window shows its "not made" note
+        ctx.ui.say("The sample video checks the video encoder only: its story, voice and footage are "
+                   "stand-ins, so it does not test the story model, the narrator or your footage.")
         ans = ctx.ensure_answers()
         scratch = out / "home"
         shutil.rmtree(scratch, ignore_errors=True)

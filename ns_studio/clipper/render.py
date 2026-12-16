@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from ns_common import ffmpeg
@@ -22,7 +22,8 @@ from ns_studio.clipper import layout
 from ns_studio.media import audio
 from ns_studio.media.diskfull import run_ffmpeg
 from ns_studio.media.layout import SourceSpec, build_regions_graph, fit_facecam_height
-from ns_studio.media.render import escape_filter_path
+from ns_studio.media.presets import FONTS_DIR
+from ns_studio.media.render import ass_filter
 
 TARGET_LUFS = -14.0
 TARGET_TP = -1.5
@@ -53,11 +54,6 @@ class RenderSpec:
 
 
 # ---------- helpers ----------
-def filter_path(p: Path) -> str:
-    """Escape a path for use inside a single-quoted FFmpeg filter option (Windows drive colons)."""
-    return escape_filter_path(p)[1:-1]  # the quoting is added by the caller; apostrophes handled once, in C6
-
-
 def relative_crops(crops: list[Crop], start: float, end: float) -> list[Crop]:
     """Crops overlapping [start, end], clipped to it and shifted so the clip starts at 0."""
     out: list[Crop] = []
@@ -87,11 +83,20 @@ def lerp_expr(points: list[tuple[float, float]]) -> str:
     ]
     if len(slim) == 1 or all(v == slim[0][1] for _, v in slim):
         return f"{slim[0][1]:g}"
-    expr = f"{slim[-1][1]:g}"
-    for (t0, v0), (t1, v1) in reversed(list(zip(slim, slim[1:], strict=False))):
-        seg = f"{v0:g}" if v0 == v1 else f"{v0:g}+({v1:g}-{v0:g})*(t-{t0:.3f})/{t1 - t0:.3f}"
-        expr = f"if(lt(t,{t1:.3f}),{seg},{expr})"
-    return f"if(lt(t,{slim[0][0]:.3f}),{slim[0][1]:g},{expr})"
+    parts = [
+        (t1, f"{v0:g}" if v0 == v1 else f"{v0:g}+({v1:g}-{v0:g})*(t-{t0:.3f})/{t1 - t0:.3f}")
+        for (t0, v0), (t1, v1) in zip(slim, slim[1:], strict=False)
+    ]
+
+    def choose(lo: int, hi: int) -> str:
+        """The branch for parts[lo:hi], halved each time: FFmpeg refuses a hundred nested conditions, which
+        a face that moves for half a minute reached."""
+        if lo == hi:
+            return f"{slim[-1][1]:g}" if lo == len(parts) else parts[lo][1]
+        mid = (lo + hi) // 2
+        return f"if(lt(t,{parts[mid][0]:.3f}),{choose(lo, mid)},{choose(mid + 1, hi)})"
+
+    return f"if(lt(t,{slim[0][0]:.3f}),{slim[0][1]:g},{choose(0, len(parts))})"
 
 
 def _crop(r_x: int, r_y: int, r_w: int, r_h: int) -> str:
@@ -119,11 +124,24 @@ def _rect(r: Rect) -> tuple[int, int, int, int]:
     return r.x, r.y, r.w, r.h
 
 
-def region_sources(spec: RenderSpec, crops: list[Crop]) -> dict[str, SourceSpec]:
-    """What each region source of the template's format shows, from the planned crops (clip-relative)."""
+def _pan(crops: list[Crop]) -> str:
+    """The x position of a following crop over time. Each crop starts at its position and holds it until the
+    planner's next step, so a still stretch stays still and only the glide after it moves."""
+    pts: list[tuple[float, float]] = []
+    for c in crops:
+        x = float(c.region.x)
+        pts += [(c.t_start, x), (max(c.t_start, c.t_end - layout.TRACK_STEP_S), x)]
+    return lerp_expr(pts)
+
+
+def region_sources(spec: RenderSpec, kind: str, crops: list[Crop], src: str) -> dict[str, SourceSpec]:
+    """What each region source of a layout shows of the pad `src`, from the planned crops (shot-relative)."""
+    specs = _region_sources(spec.src_w, spec.src_h, kind, crops)
+    return {name: replace(s, label=src) for name, s in specs.items()}
+
+
+def _region_sources(w: int, h: int, kind: str, crops: list[Crop]) -> dict[str, SourceSpec]:
     first = crops[0]
-    w, h = spec.src_w, spec.src_h
-    kind = spec.template.layout
     if kind in ("gaming", "screen_cam"):
         assert first.region_b is not None
         cam = SourceSpec(w, h, crop=_rect(first.region_b))
@@ -135,44 +153,79 @@ def region_sources(spec: RenderSpec, crops: list[Crop]) -> dict[str, SourceSpec]
         return {"face:0": SourceSpec(w, h, crop=_rect(first.region)),
                 "face:1": SourceSpec(w, h, crop=_rect(first.region_b)), "full": SourceSpec(w, h)}
     if kind == "tracked":
-        pts = [((c.t_start + c.t_end) / 2.0, float(c.region.x)) for c in crops]
-        pts = [(0.0, pts[0][1]), *pts, (spec.duration, pts[-1][1])]
-        window = SourceSpec(w, h, crop=_rect(first.region), x_expr=lerp_expr(pts))
+        window = SourceSpec(w, h, crop=_rect(first.region), x_expr=_pan(crops))
         return {"face:0": window, "full": window}
     return {"full": SourceSpec(w, h, crop=_rect(first.region))}  # center: the blurred fill ignores the crop
 
 
-def clip_format(spec: RenderSpec, first: Crop) -> Format:
-    """The template's format preset with the facecam panel sized to the camera's aspect (spec 19.3)."""
-    fmt = layout.format_for(spec.template.name)
+def clip_format(tpl: ClipTemplate, first: Crop) -> Format:
+    """The template's format preset with the facecam panel sized to the camera's aspect (spec 19.3), or the
+    centre panel to the whole frame."""
+    fmt = layout.format_for(tpl.name)
+    if tpl.layout == "whole":
+        panel = layout.canvas_panels(tpl, first)["fg"]
+        regions = [r.model_copy(update={"x": panel.x, "y": panel.y, "w": panel.w, "h": panel.h})
+                   if r.name == "fg" else r for r in fmt.layout.regions]  # fmt: skip
+        return fmt.model_copy(update={"layout": fmt.layout.model_copy(update={"regions": regions})})
     if first.region_b is not None and any(r.source == "facecam" for r in fmt.layout.regions):
         fmt = fit_facecam_height(fmt, first.region_b.w, first.region_b.h)
     return fmt
 
 
 # ---------- graph ----------
+def shots_of(crops: list[Crop]) -> list[list[Crop]]:
+    """The crops of each shot; a shot starts at a crop marked `cut`."""
+    out: list[list[Crop]] = []
+    for c in crops:
+        if c.cut or not out:
+            out.append([])
+        out[-1].append(c)
+    return out
+
+
+def _shot_graph(
+    spec: RenderSpec, crops: list[Crop], src: str, out: str, *, end: list[str], prefix: str = ""
+) -> list[str]:
+    """The fragments that draw one shot from the pad `src` (its own clock) to the pad `out`, through the
+    filters `end`."""
+    tpl = layout.load_templates()[crops[0].template] if crops[0].template else spec.template
+    t0 = crops[0].t_start
+    own = [c.model_copy(update={"t_start": max(0.0, c.t_start - t0), "t_end": c.t_end - t0}) for c in crops]
+    parts = build_regions_graph(
+        clip_format(tpl, own[0]), region_sources(spec, tpl.layout, own, src), out_label=f"{prefix}v0",
+        duration_s=own[-1].t_end, prefix=prefix,
+    )
+    borders = _speaker_borders(own, tpl.speaker_border_px) if tpl.layout == "stacked" else []
+    parts.append(f"[{prefix}v0]" + ",".join([*borders, *end]) + f"[{out}]")
+    return parts
+
+
 def build_filter_graph(spec: RenderSpec) -> str:
     """The video part of `-filter_complex`; its output pad is `[vout]`.
 
-    The regions come from the template's format preset and are drawn by the generic engine
+    The regions come from the format preset of each shot's layout and are drawn by the generic engine
     (`ns_studio.media.layout`); this function only supplies the sources, the speaker border and the captions.
+    A clip with several shots is drawn shot by shot and put back together, so the framing jumps on the same
+    frame as the picture.
     """
-    tpl = spec.template
     crops = relative_crops(spec.crops, spec.start, spec.end)
     if not crops:
         raise NsError("NS-E401", "no crops for the clip")
-    first = crops[0]
-    fmt = clip_format(spec, first)
     parts: list[str] = [f"[0:v]setpts=PTS-STARTPTS,fps={FPS},setsar=1[src]"]
-    parts += build_regions_graph(fmt, region_sources(spec, crops), out_label="v0", duration_s=spec.duration)
-    tail = ",".join(_speaker_borders(crops, tpl.speaker_border_px)) if tpl.layout == "stacked" else ""
-    chain = ["[v0]"]
-    if tail:
-        chain.append(tail + ",")
-    chain.append("format=yuv420p")
-    if spec.ass is not None:
-        chain.append(f",ass='{filter_path(spec.ass)}'")
-    parts.append("".join(chain) + "[vout]")
+    captions = [ass_filter(spec.ass, FONTS_DIR)] if spec.ass is not None else []
+    shots = shots_of(crops)
+    n = len(shots)
+    if n == 1:
+        return ";".join(parts + _shot_graph(spec, crops, "src", "vout", end=["format=yuv420p", *captions]))
+    firsts = [round(s[0].t_start * FPS) for s in shots]
+    parts.append(f"[src]split={n}" + "".join(f"[in{i}]" for i in range(n)))
+    for i, shot in enumerate(shots):
+        last = f":end_frame={firsts[i + 1]}" if i + 1 < n else ""
+        parts.append(f"[in{i}]trim=start_frame={firsts[i]}{last},setpts=PTS-STARTPTS[s{i}src]")
+        end = ["setsar=1", "format=yuv420p"]  # concat wants the same pixel shape from every shot
+        parts += _shot_graph(spec, shot, f"s{i}src", f"shot{i}", end=end, prefix=f"s{i}")
+    joined = ",".join([f"concat=n={n}:v=1:a=0", *captions])
+    parts.append("".join(f"[shot{i}]" for i in range(n)) + f"{joined}[vout]")
     return ";".join(parts)
 
 

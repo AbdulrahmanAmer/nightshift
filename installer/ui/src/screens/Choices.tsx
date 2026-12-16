@@ -1,6 +1,6 @@
 // 2.3 Choices: everything s01_questions asks, on one screen. Validated here for instant feedback with the rules of the spec;
 // the server's FieldError[] stays authoritative.
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Button, Card, CardHeader, SegmentedControl, Switch, TimeChip } from "@ref12";
 import { cx } from "@dash/ui/kit";
 import { choices as t } from "../copy";
@@ -18,8 +18,14 @@ import { SetupIcon } from "../parts/icons";
 const VOICES: PresetVoice[] = ["Ryan", "Aiden", "Serena", "Vivian"];
 const RUN_PRESETS = ["01:00", "03:00", "05:00"];
 
-type KeyStatus = { status: "idle" | "checking" | "ok" | "bad"; message?: string; checked?: string };
+// "unchecked": the check could not run (no internet, the site is slow); the key is kept, setup checks it again when it installs.
+type KeyStatus = { status: "idle" | "checking" | "ok" | "bad" | "unchecked"; message?: string; checked?: string };
 type Errors = Partial<Record<ChoicesField, string>>;
+
+/** A choice the server stops taking once setup has started (answersLocked): disabled, so a change is never made and then dropped without a word. */
+function Frozen({ locked, children }: { locked: boolean; children: ReactNode }) {
+  return <fieldset disabled={locked} className="contents [&:disabled>*]:opacity-60">{children}</fieldset>;
+}
 
 function useDismiss(open: boolean, close: () => void, ref: React.RefObject<HTMLElement>) {
   useEffect(() => {
@@ -141,7 +147,8 @@ export function Choices() {
 
   const keyBlocking = (k: "pexels" | "pixabay") => {
     const val = (k === "pexels" ? d.pexelsKey : d.pixabayKey)?.trim();
-    return !!val && keys[k].status !== "ok";
+    // only a key the site refused (or one still being checked) blocks; "could not check" is a warning, setup checks it again (10b-07)
+    return !!val && (keys[k].status === "bad" || keys[k].status === "checking" || keys[k].status === "idle");
   };
   const valid = Object.keys(errors).length === 0 && !keyBlocking("pexels") && !keyBlocking("pixabay") && !diskBusy;
   const shown = (f: ChoicesField): string | undefined => serverErrors[f] ?? (showAll || touched.has(f) ? errors[f] : undefined);
@@ -172,12 +179,12 @@ export function Choices() {
     const val = (k === "pexels" ? d.pexelsKey : d.pixabayKey)?.trim() ?? "";
     touch(k === "pexels" ? "pexelsKey" : "pixabayKey");
     if (!val) { setKeys((p) => ({ ...p, [k]: { status: "idle" } })); return; }
-    if (keys[k].checked === val && keys[k].status !== "checking") return;
+    if (keys[k].checked === val && keys[k].status !== "checking" && keys[k].status !== "unchecked") return;
     setKeys((p) => ({ ...p, [k]: { status: "checking", checked: val } }));
     try {
       const r = await api.checkKey(k, val);
       setKeys((p) => (p[k].checked === val ? { ...p, [k]: r.ok ? { status: "ok", message: r.message ?? undefined, checked: val } : { status: "bad", message: r.message ?? "The key was not accepted", checked: val } } : p));
-    } catch { setKeys((p) => ({ ...p, [k]: { status: "bad", message: "Setup could not check the key", checked: val } })); }
+    } catch { setKeys((p) => (p[k].checked === val ? { ...p, [k]: { status: "unchecked", checked: val } } : p)); }
   };
 
   const install = async () => {
@@ -213,7 +220,7 @@ export function Choices() {
     const err = st.status === "bad" ? st.message : shown(field);
     return (
       <LabeledField inline label={k === "pexels" ? t.keys.pexels : t.keys.pixabay} type="password" autoComplete="off" spellCheck={false} value={val} disabled={locked}
-        placeholder={keySet[k] ? "••••••••" : ""} hint={st.status === "ok" && st.message ? st.message : keySet[k] && !val ? t.keys.pexelsKept : !val ? (k === "pexels" ? t.keys.pexelsOptional : t.keys.pixabayOptional) : undefined} error={err}
+        placeholder={keySet[k] ? "••••••••" : ""} hint={st.status === "ok" && st.message ? st.message : st.status === "unchecked" ? t.keys.notChecked : keySet[k] && !val ? t.keys.pexelsKept : !val ? (k === "pexels" ? t.keys.pexelsOptional : t.keys.pixabayOptional) : undefined} error={err}
         onChange={(e) => { const v = e.target.value; set(field, v); setKeys((p) => ({ ...p, [k]: { status: "idle" } })); }} onBlur={() => void checkKey(k)}
         trailing={st.status === "ok" && !st.message ? <span className="flex shrink-0 items-center gap-1 text-ds-xs text-ds-success-ink"><SetupIcon name="check" size={14} />{t.keys.works}</span> : st.status === "checking" ? <span className="shrink-0 text-ds-xs text-ds-text-2">{t.keys.checking}</span> : undefined} />
     );
@@ -232,20 +239,20 @@ export function Choices() {
                 <div className="flex flex-col gap-2">
                   <LabeledField label={t.more.folder} value={d.homePath} disabled={locked} onChange={(e) => set("homePath", e.target.value)} onBlur={() => touch("homePath")} error={shown("homePath")} inputClassName="font-mono text-ds-xs" trailing={browse("install")} />
                   {disk?.message && !errors.homePath && <p className="text-ds-xs text-ds-text-2 ds-num">{disk.message}</p>}
-                  <SegmentedControl label={t.more.drive} variant="plain" size="sm" value={(d.homePath[0] ?? "").toUpperCase()} onChange={(v) => set("homePath", `${v}:\\Nightshift`)}
-                    options={state.machine.drives.map((x) => ({ value: x.letter, label: `${x.letter}:` }))} />
+                  <Frozen locked={locked}><SegmentedControl label={t.more.drive} variant="plain" size="sm" value={(d.homePath[0] ?? "").toUpperCase()} onChange={(v) => set("homePath", `${v}:\\Nightshift`)}
+                    options={state.machine.drives.map((x) => ({ value: x.letter, label: `${x.letter}:` }))} /></Frozen>
                 </div>
                 <div className="flex flex-col gap-1.5">
                   <span className="text-ds-sm font-medium text-ds-text-2">{t.more.perWeek}</span>
-                  <SegmentedControl label={t.more.perWeek} value={String(d.mastersPerWeek)} onChange={(v) => set("mastersPerWeek", Number(v) as 1 | 2 | 3)} options={[{ value: "1", label: "1" }, { value: "2", label: "2" }, { value: "3", label: "3" }]} />
+                  <Frozen locked={locked}><SegmentedControl label={t.more.perWeek} value={String(d.mastersPerWeek)} onChange={(v) => set("mastersPerWeek", Number(v) as 1 | 2 | 3)} options={[{ value: "1", label: "1" }, { value: "2", label: "2" }, { value: "3", label: "3" }]} /></Frozen>
                   <span className="text-ds-xs text-ds-muted">{t.more.perWeekCaption}</span>
                 </div>
-                <ChoiceRow type="checkbox" checked={d.installCode} onChange={(v) => set("installCode", v)} label={t.more.code} className="-mx-3" />
+                <ChoiceRow type="checkbox" checked={d.installCode} disabled={locked} onChange={(v) => set("installCode", v)} label={t.more.code} className="-mx-3" />
                 <ChoiceRow type="checkbox" checked={d.includeVoicedesign} disabled={locked} onChange={(v) => set("includeVoicedesign", v)} label={t.more.voicedesign} hint={d.includeVoicedesign ? t.more.voicedesignOn : t.more.voicedesignHint} className="-mx-3" />
                 <div className="flex flex-col gap-1.5">
                   <span className="text-ds-sm font-medium text-ds-text-2">{t.more.theme}</span>
-                  <SegmentedControl label={t.more.theme} value={d.theme} onChange={(v) => { document.documentElement.dataset.theme = v; set("theme", v); }}
-                    options={[{ value: "dark", label: t.more.dark, icon: "moon" }, { value: "light", label: t.more.light, icon: "sun" }]} />
+                  <Frozen locked={locked}><SegmentedControl label={t.more.theme} value={d.theme} onChange={(v) => { document.documentElement.dataset.theme = v; set("theme", v); }}
+                    options={[{ value: "dark", label: t.more.dark, icon: "moon" }, { value: "light", label: t.more.light, icon: "sun" }]} /></Frozen>
                 </div>
               </Card>
             )}
@@ -305,8 +312,8 @@ export function Choices() {
             <TimeChip value={hh ?? "--"} unit={t.run.hours} /><TimeChip value={mm ?? "--"} unit={t.run.minutes} />
           </p>
           <div className="mt-4">
-            <SegmentedControl label={t.run.label} variant="filled" value={otherTime ? "other" : d.runTime} onChange={(v) => { if (v === "other") setOtherTime(true); else { setOtherTime(false); set("runTime", v); } }}
-              options={[...RUN_PRESETS.map((v) => ({ value: v, label: v })), { value: "other", label: t.run.other }]} />
+            <Frozen locked={locked}><SegmentedControl label={t.run.label} variant="filled" value={otherTime ? "other" : d.runTime} onChange={(v) => { if (v === "other") setOtherTime(true); else { setOtherTime(false); set("runTime", v); } }}
+              options={[...RUN_PRESETS.map((v) => ({ value: v, label: v })), { value: "other", label: t.run.other }]} /></Frozen>
           </div>
           {otherTime && <LabeledField className="mt-3" label={t.run.otherLabel} inputMode="numeric" pattern="([01]\d|2[0-3]):[0-5]\d" placeholder="03:00" value={d.runTime} disabled={locked} error={shown("runTime")} onChange={(e) => set("runTime", e.target.value)} onBlur={() => touch("runTime")} inputClassName="w-28 font-mono" />}
           <p className="mt-3 text-ds-xs leading-ds-normal text-ds-muted">{d.nightly ? t.run.caption : t.run.captionOff}</p>
@@ -315,7 +322,7 @@ export function Choices() {
       <Area area="voice">
         <Card as="section" padding="lg" aria-label={t.voice.title}>
           <CardHeader title={t.voice.title} level={2} />
-          <SegmentedControl label={t.voice.label} variant="plain" value={d.voice.speaker} onChange={(v) => set("voice", { speaker: v })} options={VOICES.map((v) => ({ value: v, label: v }))} />
+          <Frozen locked={locked}><SegmentedControl label={t.voice.label} variant="plain" value={d.voice.speaker} onChange={(v) => set("voice", { speaker: v })} options={VOICES.map((v) => ({ value: v, label: v }))} /></Frozen>
           <p className="mt-3 text-ds-sm font-medium">{t.voice.lines[d.voice.speaker]}</p>
           <p className="mt-1 text-ds-xs leading-ds-normal text-ds-muted">{t.voice.caption}</p>
         </Card>

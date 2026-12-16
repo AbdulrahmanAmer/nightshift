@@ -74,7 +74,7 @@ def _template_regions(fmt: Format) -> list[Region]:
 
 @lru_cache(maxsize=1)
 def load_templates() -> dict[str, ClipTemplate]:
-    """`ClipTemplate`s keyed by name: the clipper's view of the six `clip_*` format presets.
+    """`ClipTemplate`s keyed by name: the clipper's view of the `clip_*` format presets.
 
     Geometry, caption anchor and safe margins come from the preset; `clip_templates.yaml` only adds what a
     preset does not describe (layout kind, detection needs, tracking constants).
@@ -149,6 +149,15 @@ def game_source(cam: Rect, src_w: int, src_h: int, aspect: float) -> Rect:
     return center_crop(area, aspect)
 
 
+def whole_frame_rect(x: int, y: int, w: int, h: int, src_w: int, src_h: int) -> Rect:
+    """Where the whole source frame goes in `whole_frame`: as wide as the canvas lets it be inside the rows of
+    the centre panel (x, y, w, h), in the middle of them."""
+    k = min(CANVAS_W / src_w, h / src_h)
+    out_w, out_h = _even(src_w * k), _even(src_h * k)
+    mid = y + (h - out_h) // 2
+    return Rect(x=(CANVAS_W - out_w) // 2, y=mid, w=out_w, h=out_h)
+
+
 def cam_panel_height(cam_src: Rect, max_h: int) -> int:
     """Output height of the camera panel (1080 px wide), even and at most `max_h`."""
     return min(_even(CANVAS_W * cam_src.h / cam_src.w), max_h - (max_h % 2))
@@ -168,6 +177,9 @@ def canvas_panels(tpl: ClipTemplate, crop: Crop) -> dict[str, Rect]:
         y = cam_h if r.y == "seam" else r.y
         h = cam_h if r.h == "auto" else (CANVAS_H - y if r.h == "rest" else r.h)
         out[r.id] = Rect(x=r.x, y=y, w=r.w, h=h)
+    if tpl.layout == "whole":
+        p = out["fg"]
+        out["fg"] = whole_frame_rect(p.x, p.y, p.w, p.h, crop.region.w, crop.region.h)
     return out
 
 
@@ -345,8 +357,7 @@ def plan_layout(
 ) -> list[Crop]:
     """Per-time source regions for `template` over [t_start, t_end] (source seconds).
 
-    Raises ValueError when the detection data does not support the template (callers then fall back to
-    `center_crop` and log NS-W402).
+    Raises ValueError when the detection data does not support the template.
     """
     tpl = load_templates()[template]
     t1 = t_end if t_end is not None else max([f.t for f in layout.faces], default=t_start) + 1.0
@@ -358,6 +369,9 @@ def plan_layout(
         return _plan_stacked(source_w, source_h, layout, t_start, t1)
     if tpl.layout == "tracked":
         return _plan_tracked(tpl, source_w, source_h, layout, t_start, t1)
+    if tpl.layout == "whole":
+        whole = Rect(x=0, y=0, w=source_w - source_w % 2, h=source_h - source_h % 2)
+        return [Crop(t_start=t_start, t_end=t1, region=whole)]
     return _plan_center(source_w, source_h, t_start, t1)
 
 

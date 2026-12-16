@@ -794,11 +794,13 @@ def _find_in_source(root: Path, name: str, max_depth: int = 4) -> list[Path]:
 
 
 def copy_from_source(
-    models_source: Path | str, dest: Path, sha256: str | None, *, progress: ProgressFn | None = None
+    models_source: Path | str, dest: Path, sha256: str | None, *, progress: ProgressFn | None = None,
+    size: int | None = None,
 ) -> bool:
     """Copy ``dest.name`` from a pre-downloaded folder when its SHA256 matches. True when copied.
 
-    A file with no pinned hash matches on name alone. A mismatching candidate is ignored (the caller then
+    A file with no pinned hash matches on name alone, and on its size when that is known (``size``). A
+    mismatching candidate is ignored (the caller then
     downloads the file), never copied. The copy itself is ``filesdir.copy_checked``: to ``<file>.copy``,
     hashed while it is written, renamed after the check, removed when Stop is pressed mid-copy.
     """
@@ -808,7 +810,7 @@ def copy_from_source(
         return False
     for src in _find_in_source(root, dest.name):
         try:
-            digest = copy_checked(src, dest, sha256, progress)
+            digest = copy_checked(src, dest, sha256, progress, size)
         except OSError as e:
             if is_disk_full(e):
                 raise disk_full_error(dest, e) from e
@@ -1334,7 +1336,8 @@ def run_plan(
                     tell("files_folder_taken", f"{item.name}: taken from {label(root, src)} (SHA256 checked)")
                     return True
             if models_source and (item.kind == "file" or pinned):
-                return copy_from_source(models_source, item.dest, item.sha256, progress=copy_progress)
+                return copy_from_source(
+                    models_source, item.dest, item.sha256, progress=copy_progress, size=item.size)
             return False
 
         try:

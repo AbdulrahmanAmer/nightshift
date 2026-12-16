@@ -45,7 +45,7 @@ export function createDemoApi({ screen }: { screen: string | null }): Api {
     s06_tune: "Trying the story model at different settings, 54 tokens/s",
     s07_configs: "Writing your settings and keys",
     s08_smoke: "Loading each model once",
-    v01_samples: "Making a test video and a voice sample",
+    v01_samples: "Checking the video encoder and making a voice sample",
   };
   const LOG: Partial<Record<StepId, string>> = {
     s04_venvs: "uv pip install: 41 packages",
@@ -53,7 +53,7 @@ export function createDemoApi({ screen }: { screen: string | null }): Api {
     s06_tune: "ns tune: llm ctx 16384, 54.2 tokens/s",
     s07_configs: "config\\runtime.json written",
     s08_smoke: "ns verify: 5 of 6 passed",
-    v01_samples: "voice sample 4 s, test render 6 s",
+    v01_samples: "voice sample 4 s, encoder check video 6 s",
     s09_shortcuts_scheduler: "Nightly task set for 03:00",
     s10_summary: "Diagnostics zip written to the Desktop",
   };

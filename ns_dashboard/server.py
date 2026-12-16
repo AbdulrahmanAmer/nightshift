@@ -235,6 +235,13 @@ def ok(data: Any, status: int = 200) -> SafeJSONResponse:
     return SafeJSONResponse(data, status_code=status)
 
 
+def listed(data: list[Any], total: int) -> SafeJSONResponse:
+    """A list answer: the list as it always was (a bare JSON array), and how many there are without the
+    request's `limit` in the `X-Total-Count` header, so a page can say "12 of 80" instead of counting what it
+    got."""
+    return SafeJSONResponse(data, headers={"X-Total-Count": str(total)})
+
+
 def create_app(
     paths: Paths | None = None,
     *,
@@ -394,7 +401,14 @@ def create_app(
             query_int(request, "limit", 100),
             query_int(request, "offset", 0),
         )
-        return ok(data)
+        total = await run_in_threadpool(
+            dash.outputs.count_outputs, q.get("status"), q.get("kind"), q.get("channel")
+        )
+        return listed(data, total)
+
+    @app.get("/api/outputs/counts")
+    async def outputs_counts(request: Request) -> SafeJSONResponse:
+        return ok(await run_in_threadpool(dash.outputs.counts, request.query_params.get("channel") or None))
 
     @app.post("/api/outputs/{output_id:path}/approve")
     async def outputs_approve(output_id: str) -> SafeJSONResponse:
@@ -484,7 +498,6 @@ def create_app(
 
     @app.post("/api/jobs/clip")
     async def jobs_clip(request: Request) -> SafeJSONResponse:
-        uploaded = None
         form_types = ("multipart/form-data", "application/x-www-form-urlencoded")
         if request.headers.get("content-type", "").startswith(form_types):
             form = await read_form(request)
@@ -492,12 +505,17 @@ def create_app(
             body["rights_confirmed"] = str(body.get("rights_confirmed", "")).strip().lower() in TRUE_WORDS
             upload = form.get("file")
             if upload is not None and getattr(upload, "filename", None):
-                dash.jobs.require_rights(body)
-                uploaded = await run_in_threadpool(dash.jobs.import_stream, upload.filename, upload.file)
+                try:
+                    job = await run_in_threadpool(
+                        dash.jobs.create_clip_from_stream, body, upload.filename, upload.file
+                    )
+                finally:
+                    await form.close()
+                return ok(job, 201)
             await form.close()
         else:
             body = await body_json(request)
-        return ok(await run_in_threadpool(dash.jobs.create_clip, body, uploaded), 201)
+        return ok(await run_in_threadpool(dash.jobs.create_clip, body), 201)
 
     @app.post("/api/jobs/clip/rerun")
     async def jobs_clip_rerun(request: Request) -> SafeJSONResponse:
@@ -509,7 +527,7 @@ def create_app(
         data = await run_in_threadpool(
             dash.jobs.list_jobs, q.get("status"), q.get("kind"), query_int(request, "limit", 50)
         )
-        return ok(data)
+        return listed(data, await run_in_threadpool(dash.jobs.count_jobs, q.get("status"), q.get("kind")))
 
     @app.get("/api/jobs/{job_id}")
     async def jobs_get(job_id: str) -> SafeJSONResponse:
@@ -567,8 +585,9 @@ def create_app(
         return ok(result)
 
     @app.get("/api/learn/summary")
-    async def learn_summary() -> SafeJSONResponse:
-        return ok(await run_in_threadpool(dash.settings.learn_summary))
+    async def learn_summary(request: Request) -> SafeJSONResponse:
+        channel = request.query_params.get("channel") or None
+        return ok(await run_in_threadpool(dash.settings.learn_summary, channel))
 
     # ------------------------------------------------------------ settings
     @app.get("/api/settings")
@@ -695,14 +714,15 @@ def create_app(
         data = await run_in_threadpool(
             dash.library.stories, q.get("q"), q.get("channel"), query_int(request, "limit", 50)
         )
-        return ok(data)
+        return listed(data, await run_in_threadpool(dash.library.count_stories, q.get("q"), q.get("channel")))
 
     @app.get("/api/library/footage")
     async def library_footage(request: Request) -> SafeJSONResponse:
         data = await run_in_threadpool(
             dash.library.footage, request.query_params.get("q"), query_int(request, "limit", 60)
         )
-        return ok(data)
+        total = await run_in_threadpool(dash.library.count_footage, request.query_params.get("q"))
+        return listed(data, total)
 
     @app.post("/api/library/footage/fetch")
     async def library_footage_fetch(request: Request) -> SafeJSONResponse:

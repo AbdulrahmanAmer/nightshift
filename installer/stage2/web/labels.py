@@ -16,7 +16,7 @@ STEP_TITLES: dict[str, str] = {
     "s06_tune": "Finding the best settings for your graphics card",
     "s07_configs": "Settings and keys",
     "s08_smoke": "Test the story model, voice and video",
-    "v01_samples": "Make a test voice and video",
+    "v01_samples": "Make a voice sample and check the video encoder",
     "s09_shortcuts_scheduler": "Shortcuts and nightly task",
     "s10_summary": "Summary and diagnostics zip",
 }

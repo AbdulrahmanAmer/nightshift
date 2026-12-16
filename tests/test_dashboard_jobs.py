@@ -141,10 +141,12 @@ def test_failure_paths_record_message(tmp_home: Path):
         worker.run_next()
     ra, rb, rc = (store.get(j.job_id) for j in (a, b, c))
     assert ra is not None and rb is not None and rc is not None
-    assert ra.status == "failed" and "ValueError: kaput" in ra.message
+    # an exception nobody expected ends as the code's own sentence (09-08); its raw text is the job's detail
+    assert ra.status == "failed" and ra.message == "A job stopped on an unexpected problem."
+    assert ra.result is not None and ra.result["error"]["detail"] == "ValueError: kaput"
     assert rb.status == "failed" and "NS-E201" in rb.message
     assert rb.result is not None and rb.result["error"]["code"] == "NS-E201"
-    assert rc.status == "failed" and "no handler" in rc.message
+    assert rc.status == "failed" and rc.result is not None and "no handler" in rc.result["error"]["detail"]
 
 
 def test_a_hint_attached_to_the_error_reaches_the_failed_job(tmp_home: Path):
