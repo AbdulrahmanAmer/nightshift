@@ -931,7 +931,9 @@ class SetupController:
             if value:
                 self._keys[key_name] = value
         self._accepted = draft
-        raw = answers_view.draft_to_answers(draft, allow_cpu=self._allow_cpu())
+        raw = answers_view.draft_to_answers(
+            draft, allow_cpu=self._allow_cpu(), earlier=self._prefill_raw()
+        )
         view = answers_view.answers_to_view(
             raw, pexels_set=bool(self._keys["pexels_api_key"]) or self._keys_stored["pexelsKey"],
             pixabay_set=bool(self._keys["pixabay_api_key"]) or self._keys_stored["pixabayKey"],
@@ -1710,7 +1712,9 @@ class SetupController:
                 return
             data = raw
         else:
-            data = answers_view.draft_to_answers(self._accepted, allow_cpu=self._allow_cpu())
+            data = answers_view.draft_to_answers(
+                self._accepted, allow_cpu=self._allow_cpu(), earlier=self._prefill_raw()
+            )
         target = self.home / "config" / "answers.json"
         if self.snapshot()["answersLocked"] and target.is_file():
             return
