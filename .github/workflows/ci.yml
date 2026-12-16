@@ -1,7 +1,7 @@
 name: ci
 
 # Owner: C10 (docs/ENGINEERING.md section 7). Required status checks on main: lint, types, test, ui-build, powershell-parse, scope-check.
-# `test` is the job that gathers the test shards (test-shard (1/14) ... (12/14)); see the comment above it.
+# `test` is the job that gathers the test shards (test-shard (1/14) ... (14/14)); see the comment above it.
 # A pull request that changes documents only (H-11, dev/ci_changes.py) runs the light path: the `changes` job decides,
 # `test-docs` runs the tests that read documents, types and ui-build say "not applicable", the shards, test-collect
 # and bundle do not run, and every required check still reports. Any doubt runs everything.
@@ -268,7 +268,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # THE required check `test` (branch protection names it; the shards are test-shard (1/14) ... (12/14)). The job
+  # THE required check `test` (branch protection names it; the shards are test-shard (1/14) ... (14/14)). The job
   # runs whatever happened before it (`always()`): a skipped required check would count as passed. Its steps
   # run unless the run was cancelled (`!cancelled()`), so a superseded run costs one step, not a checkout, a
   # Python and the gate; the last step then fails the job, so a cancelled run never shows a green `test`. The
