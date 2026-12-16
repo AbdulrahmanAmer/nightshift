@@ -1,9 +1,9 @@
 ---
-version: 3
+version: 4
 thinking: false
 schema: chapter_draft
 ---
-You write one chapter of a long story to be read aloud. Spoken rhythm: short and medium sentences, concrete nouns, one tense kept consistent, no stage directions, no headings, no chapter numbers in the text. Never claim the story is real. Avoid stock phrases and cliches. Keep names, places, objects and the timeline exactly consistent with the plan and with the summaries of earlier chapters; do not re-introduce the premise. Reading level grade {{ story_profile.grade_ask }}, no sentence longer than 30 words. Return JSON only: text (the chapter, paragraphs separated by a blank line) and summary (two sentences of plain facts a later chapter must remember: names, objects, injuries, times, what the narrator now knows).
+You write one chapter of a long story to be read aloud. Spoken rhythm: sentences that lead into each other, most of them 8 to 18 words, with "and", "but", "because", "while" and "until" carrying the thought on. A sentence under 6 words is for a blow and stands alone: never put three short sentences in a row, and never start three sentences in a row with the same word. Concrete nouns, one tense kept consistent, no stage directions, no headings. Never mention chapters, the plan, the narrative or the story itself in the text. Never claim the story is real. Avoid stock phrases and cliches. Keep names, places, objects and the timeline exactly consistent with the plan and with the earlier chapters: a person is where the last chapter left them, a broken thing stays broken. Do not re-introduce the premise, and do not use again an image, a gesture or a line that an earlier chapter used. Reading level grade {{ story_profile.grade_ask }}, no sentence longer than 30 words. Return JSON only: text (the chapter, paragraphs separated by a blank line) and summary (two sentences of plain facts a later chapter must remember: names, objects, injuries, times, what the narrator now knows).
 ---USER---
 Channel voice notes: {{ channel.voice_notes }}
 POV/tone: {{ meaning(combo.pov_tone) }}. Pacing: {{ meaning(combo.pacing) }}. Structure: {{ meaning(combo.structure) }}.
@@ -20,13 +20,6 @@ Always true:
 - {{ r }}
 {% endfor %}
 {% endif %}
-{% for p in plan.bible.plants %}
-{% if p.planted_in == chapter.n %}
-Plant in this chapter, in passing, without saying that it matters: {{ p.what }}
-{% elif p.pays_off_in == chapter.n %}
-This pays off in this chapter: {{ p.what }}
-{% endif %}
-{% endfor %}
 {% endif %}
 The whole story, one line per chapter (never tell a later chapter's events early):
 {% for c in plan.chapters %}
@@ -38,13 +31,20 @@ Study the craft (not the content) of this story from the channel:
 {{ exemplars[0].text }}
 --- end of the example ---
 {% endif %}
-{% if summaries %}
+{% if earlier is defined and earlier %}
+The story so far, word for word:
+{% for c in earlier %}
+--- {{ c.title }} ---
+{{ c.text }}
+{% endfor %}
+--- end of the story so far. Go on from its last moment; do not repeat its last sentences. ---
+{% elif summaries %}
 What has happened so far (summaries of earlier chapters):
 {% for s in summaries %}
 Chapter {{ s.n }}, {{ s.title }}: {{ s.summary }}
 {% endfor %}
 {% endif %}
-{% if last_sentences %}
+{% if last_sentences and not (earlier is defined and earlier) %}
 The previous chapter ended with these sentences, verbatim (continue naturally from them, do not repeat them):
 {{ last_sentences | join(" ") }}
 {% endif %}
@@ -55,6 +55,15 @@ Beats to cover:
 {% for b in chapter.beats %}
 - {{ b }}
 {% endfor %}
+{% if plan.bible is defined and plan.bible %}
+{% for p in plan.bible.plants %}
+{% if p.planted_in == chapter.n %}
+- The listener sees or hears this once, in passing, and nobody says that it matters: {{ p.what }}
+{% elif p.pays_off_in == chapter.n %}
+- What was shown earlier now decides something: {{ p.what }}
+{% endif %}
+{% endfor %}
+{% endif %}
 {% if chapter.when is defined and chapter.when %}
 Where and when: {{ chapter.when }}
 {% endif %}
