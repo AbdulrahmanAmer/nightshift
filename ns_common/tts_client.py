@@ -143,6 +143,8 @@ class TtsClient:
             r = self.client.post(f"{self.base_url}/v1/audio/speech", json=body)
             _raise_voice_mismatch(r)
             r.raise_for_status()
+        except httpx.TimeoutException as e:
+            raise self._late("tts: no answer in time", e) from e
         except httpx.HTTPError as e:
             raise NsError("NS-E310", f"tts: {e}") from e
         out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -181,19 +183,21 @@ class TtsClient:
             _raise_voice_mismatch(r)
             r.raise_for_status()
         except httpx.TimeoutException as e:
-            stopped = self.cancel_batch()
-            note = "asked the service to cancel it" if stopped else "could not ask the service to cancel it"
-            raise NsError(
-                "NS-E310", f"tts batch: no answer after {limit:.0f}s ({note}): {e}", timed_out=True
-            ) from e
+            raise self._late(f"tts batch: no answer after {limit:.0f}s", e) from e
         except httpx.HTTPError as e:
             raise NsError("NS-E310", f"tts batch: {e}") from e
         body = r.json()
         files = [TtsFile(f["id"], Path(f["path"]), float(f["seconds"])) for f in body["files"]]
         return TtsBatch(files, read_stamps(body.get("stamps")))
 
+    def _late(self, what: str, e: httpx.TimeoutException) -> NsError:
+        """No answer in time: the service is asked to stop, so nothing waits behind work nobody wants."""
+        stopped = self.cancel_batch()
+        note = "asked the service to cancel it" if stopped else "could not ask the service to cancel it"
+        return NsError("NS-E310", f"{what} ({note}): {e}", timed_out=True)
+
     def cancel_batch(self) -> bool:
-        """Ask the service to stop the batch it is running (kills its `qwen-tts` process); True if it did."""
+        """Ask the service to stop what it is running (kills its program); True if it did."""
         try:
             r = self.client.post(f"{self.base_url}/v1/audio/speech/cancel", timeout=10)
             return r.status_code == 200 and bool(r.json().get("cancelled"))

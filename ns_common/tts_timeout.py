@@ -8,7 +8,9 @@ finish. A `line` is one sentence (the studio's count) or one synthesis chunk (th
 The 3 s per line assume a voice engine at about half real time or faster. `ns verify` measures the real speed
 of this PC (real-time factor, seconds of work per second of speech) and stores it in `config/tts_speed.json`
 (`save_rtf`); the voice stage then passes `rtf` to `batch_timeout_s`, and a slower engine gets a longer limit
-(gap L4). Without a measurement the figures are the ones above.
+(gap L4). Without a measurement the figures are the ones above. The stored speed is of speaking only: the
+start of the voice program is `TTS_TIMEOUT_BASE_S`, once. (Until T11 it was one sentence with the cold start
+in it, ten times the real figure: a hung voice then held the card for 15 minutes instead of 4.)
 """
 
 from __future__ import annotations
@@ -32,6 +34,10 @@ TTS_TIMEOUT_CAP_S = 7200.0  # two hours, whatever the batch
 TTS_LINE_AUDIO_S = 6.0  # seconds of speech in one line (12 to 14 words and the pause after it)
 TTS_RTF_MARGIN = 1.5  # slack on top of the measured speed (a long batch runs hotter than a probe)
 SPEED_FILE = "tts_speed.json"
+SPEAKING = "speaking"  # what a stored figure measured; one without this is from a cold start and is not used
+#: Making a voice starts two programs (the render or the recording's encoding, then the codec or the sample),
+#: each with a model of about 2 GB to read; twice the start allowance each, for a disk that never read it.
+VOICE_MAKE_TIMEOUT_S = 4 * TTS_TIMEOUT_BASE_S
 
 
 def per_line_s(rtf: float | None = None) -> float:
@@ -66,11 +72,13 @@ def speed_path(paths: Paths) -> Path:
 
 
 def save_rtf(paths: Paths, rtf: float, *, quick: bool) -> None:
-    """Store the real-time factor `ns verify` measured (the slowest voice mode). Best effort."""
+    """Store the real-time factor `ns verify` measured while the voice was speaking (a batch, its start left
+    out). Best effort."""
     if not math.isfinite(rtf) or rtf <= 0:
         return
     doc = {
         "rtf": round(rtf, 3),
+        "of": SPEAKING,
         "quick": quick,
         "measured_at": datetime.now(UTC).isoformat(timespec="seconds"),
     }
@@ -81,9 +89,11 @@ def save_rtf(paths: Paths, rtf: float, *, quick: bool) -> None:
 
 
 def load_rtf(paths: Paths) -> float | None:
-    """The stored real-time factor, or None when no measurement exists or the file is unreadable."""
+    """The stored real-time factor, or None when no measurement exists, the file is unreadable or its
+    figure holds a cold start."""
     try:
-        value = json.loads(read_text_retry(speed_path(paths), "utf-8-sig")).get("rtf")
+        doc = json.loads(read_text_retry(speed_path(paths), "utf-8-sig"))
+        value = doc.get("rtf") if doc.get("of") == SPEAKING else None
     except (OSError, ValueError, AttributeError):
         return None
     if isinstance(value, bool) or not isinstance(value, int | float):

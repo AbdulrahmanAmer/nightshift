@@ -34,6 +34,8 @@ from ns_common.languages import qwen_language
 from ns_common.logging import NsLogger
 from ns_common.models import VOICE_NAME_PATTERN, VOICE_NAME_RULE, Channel, suggest_voice_name
 from ns_common.paths import Paths
+from ns_common.tts_client import TtsClient
+from ns_common.tts_timeout import VOICE_MAKE_TIMEOUT_S
 from ns_studio.context import JobContext
 from ns_studio.errors import StudioError
 from ns_studio.jobs import Env
@@ -72,7 +74,10 @@ def _check_name(paths: Paths, name: str) -> None:
 def http_post(base_url: str, route: str, body: dict[str, Any]) -> dict[str, Any]:
     """POST to the TTS service; a missing model, a refusal and a dead service become coded errors."""
     try:
-        r = httpx.post(f"{base_url.rstrip('/')}{route}", json=body, timeout=1800)
+        r = httpx.post(f"{base_url.rstrip('/')}{route}", json=body, timeout=VOICE_MAKE_TIMEOUT_S)
+    except httpx.TimeoutException as e:
+        TtsClient(base_url).cancel_batch()  # nothing may wait behind a voice nobody waits for
+        raise NsError("NS-E310", f"no answer from the voice service in {VOICE_MAKE_TIMEOUT_S:.0f} s") from e
     except httpx.HTTPError as e:
         raise NsError("NS-E310", f"voice service: {e}") from e
     if r.status_code == 409 and "missing_model" in r.text:

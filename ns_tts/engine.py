@@ -701,10 +701,10 @@ class QwenttsEngine:
         self.last_stamps: list[tuple[float, float]] | None = None
 
     def cancel(self) -> bool:
-        """Kill the batch process that is running, if any (the studio's client timed out and asked for it).
+        """Kill the tool that is running, if any (a client gave up or the owner pressed Cancel).
 
         Returns True when a process was stopped. `synth_batch` then raises `BatchInterrupted(cancelled=True)`
-        carrying the utterances finished so far.
+        carrying the utterances finished so far; a single sentence, a design or a clone raises `NsError`.
         """
         with self._proc_lock:
             proc = self._proc
@@ -858,14 +858,7 @@ class QwenttsEngine:
         limit = timeout_s if timeout_s is not None else self.timeout_s
         t0 = time.perf_counter()
         try:
-            proc = subprocess.run(
-                cmd,
-                input=data,
-                capture_output=True,
-                timeout=limit,
-                check=False,
-                creationflags=_NO_WINDOW,
-            )
+            proc = self._to_end(cmd, data, limit)
         except subprocess.TimeoutExpired as e:
             self._said(tool, "timed out", e.stderr, time.perf_counter() - t0, lines=0)
             raise NsError(code, f"{tool} timed out after {limit:.0f}s", cmd=cmd) from e
@@ -873,6 +866,9 @@ class QwenttsEngine:
             self._said(tool, "did not start", None, time.perf_counter() - t0, lines=0)
             raise NsError(code, f"cannot start {tool}: {e}", cmd=cmd) from e
         wall = time.perf_counter() - t0
+        if proc is None:
+            self._said(tool, "cancelled", None, wall, lines=0)
+            raise NsError(code, f"{tool} was cancelled", cancelled=True, cmd=cmd)
         if proc.returncode != 0:
             self._said(tool, f"exit {proc.returncode}", proc.stderr, wall, lines=0)
             raw = (proc.stderr or proc.stdout or b"").decode("utf-8", errors="replace")
@@ -882,6 +878,28 @@ class QwenttsEngine:
         lines = None if wav is None else (1 if audio else 0)  # qwen-codec makes no lines of speech
         self._said(tool, "ok", proc.stderr, wall, lines=lines, audio_s=audio)
         return proc.stdout or b""
+
+    def _to_end(
+        self, cmd: list[str], data: bytes, limit: float
+    ) -> subprocess.CompletedProcess[bytes] | None:
+        """`subprocess.run` that `cancel()` can stop: None when it did."""
+        with subprocess.Popen(
+            cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            creationflags=_NO_WINDOW,
+        ) as proc:  # fmt: skip
+            with self._proc_lock:
+                self._proc = proc
+                self._cancelled = False
+            try:
+                out, err = proc.communicate(data, timeout=limit)
+            except BaseException:
+                proc.kill()  # `with` waits for it
+                raise
+            finally:
+                with self._proc_lock:
+                    self._proc = None
+                    cancelled = self._cancelled
+        return None if cancelled else subprocess.CompletedProcess(cmd, proc.returncode, out, err)
 
     def _said(
         self, tool: str, outcome: str, stderr: bytes | str | None, wall_s: float, *,
