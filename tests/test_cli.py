@@ -17,7 +17,7 @@ from ns_studio import jobs
 from ns_studio.cli import app
 from ns_studio.orchestrator import FORMAT_STAGES
 from ns_studio.stages import REGISTRY, register
-from tests.helpers import make_channel
+from tests.helpers import make_channel, open_test_env
 
 runner = CliRunner()
 CALLS: list[str] = []
@@ -270,7 +270,7 @@ def test_full_fake_shorts_pipeline_with_policy_gates(tmp_home: Path, monkeypatch
 
 
 def test_fake_llm_jobs_pin_the_fixture_budget(tmp_home: Path):
-    env = jobs.open_env(frozenset({"llm"}))
+    env = open_test_env(frozenset({"llm"}))
     ch = jobs.ensure_demo_channel(env)
     for _ in range(12):
         ctx = jobs.make_job(env, ch, "shorts_only")
@@ -280,7 +280,7 @@ def test_fake_llm_jobs_pin_the_fixture_budget(tmp_home: Path):
 
 
 def test_real_llm_jobs_are_not_pinned(tmp_home: Path):
-    env = jobs.open_env(frozenset({"tts"}))
+    env = open_test_env(frozenset({"tts"}))
     ch = jobs.ensure_demo_channel(env)
     seen = {jobs.make_job(env, ch, "shorts_only").combo.length_bucket for _ in range(30)}
     assert len(seen) > 1

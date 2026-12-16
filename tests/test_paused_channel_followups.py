@@ -40,7 +40,7 @@ from ns_dashboard.jobs import JobControl, JobStore, JobWorker
 from ns_dashboard.state import open_db
 from ns_studio import jobs, review
 from ns_studio.channels import crud
-from tests.helpers import make_channel
+from tests.helpers import make_channel, open_test_env
 
 ROOT = Path(__file__).resolve().parents[1]
 CH = "after-dark"
@@ -535,7 +535,7 @@ def test_a_paused_job_gives_its_gpu_tenant_back_and_takes_no_other(
     for stage in (LlamaA(), LlamaB(), Whisper()):
         monkeypatch.setitem(REGISTRY, stage.name, stage)
     monkeypatch.setitem(FORMAT_STAGES, "shorts_only", [LlamaA.name, LlamaB.name, Whisper.name])
-    env = jobs.open_env(frozenset({"llm", "tts", "whisper", "embed", "clips"}))
+    env = open_test_env(frozenset({"llm", "tts", "whisper", "embed", "clips"}))
     ctx = jobs.make_job(env, crud.get_channel(paths, CH), "shorts_only")
     ctx = replace(ctx, services=replace(ctx.services, acquirer=Recorder()))
     StubA.pause_on = CH
@@ -580,7 +580,7 @@ def test_a_job_paused_at_the_end_of_a_group_asks_for_no_further_tenant(
     for stage in (LlamaA(), Next()):
         monkeypatch.setitem(REGISTRY, stage.name, stage)
     monkeypatch.setitem(FORMAT_STAGES, "shorts_only", [LlamaA.name, Next.name])
-    env = jobs.open_env(frozenset({"llm", "tts", "whisper", "embed", "clips"}))
+    env = open_test_env(frozenset({"llm", "tts", "whisper", "embed", "clips"}))
     ctx = jobs.make_job(env, crud.get_channel(paths, CH), "shorts_only")
     ctx = replace(ctx, services=replace(ctx.services, acquirer=Recorder()))
     StubA.pause_on = CH
@@ -600,7 +600,7 @@ def test_a_clipper_job_of_a_paused_channel_is_not_stopped_between_its_stages(
 
     paths, db = two_channels
     monkeypatch.setitem(FORMAT_STAGES, "clip", [StubA.name, StubB.name])
-    env = jobs.open_env(frozenset({"llm", "tts", "whisper", "embed", "clips"}))
+    env = open_test_env(frozenset({"llm", "tts", "whisper", "embed", "clips"}))
     story = jobs.make_job(env, crud.get_channel(paths, CH), "shorts_only")
     review.pause(paths, db, CH, "warning")
     with pytest.raises(Exception) as ei:
@@ -842,7 +842,7 @@ def test_a_pause_during_the_wait_for_the_gpu_starts_no_stage_of_that_group(
 
     monkeypatch.setitem(REGISTRY, OnGpu.name, OnGpu())
     monkeypatch.setitem(FORMAT_STAGES, "shorts_only", [StubA.name, OnGpu.name])
-    env = jobs.open_env(frozenset({"llm", "tts", "whisper", "embed", "clips"}))
+    env = open_test_env(frozenset({"llm", "tts", "whisper", "embed", "clips"}))
     ctx = jobs.make_job(env, crud.get_channel(paths, CH), "shorts_only")
     ctx = replace(ctx, services=replace(ctx.services, acquirer=BlockingGpu()))
     outcome: list[BaseException | None] = []

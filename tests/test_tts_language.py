@@ -21,7 +21,7 @@ from ns_studio.orchestrator import FORMAT_STAGES
 from ns_studio.stages import REGISTRY
 from ns_tts.engine import QWEN_CODEC, QWEN_TTS, FakeEngine, QwenttsEngine
 from ns_tts.voices import VoiceLibrary
-from tests.helpers import make_channel, make_ctx
+from tests.helpers import make_channel, make_ctx, open_test_env
 from tests.test_tts_qwentts import BASE, CUSTOM, DESIGN, SHIM, TOKENIZER_FILE, recorded
 
 pytest.importorskip("fastapi")
@@ -156,7 +156,7 @@ def test_a_designed_voice_is_made_in_the_requested_language(tmp_path: Path):
 
 def test_pending_voice_takes_the_language_of_its_channel(tmp_home: Path):
     save_channel(Paths.from_env(), make_channel(slug="kyoto", language="ja"))
-    env = jobs.open_env(frozenset({"llm"}))
+    env = open_test_env(frozenset({"llm"}))
     f = tmp_home / "config" / "pending_voice.json"
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(
