@@ -126,12 +126,13 @@ class PolicyTextStage:
 class PolicyFinalStage:
     """Final gate: runs after QC, before the outbox is written.
 
-    It leases the LLM: the unsafe-topic re-check of the final script and metadata (spec 18.3, "both gates")
-    asks the classifier once.
+    It holds no GPU tenant: the unsafe-topic re-check of the final script and metadata (spec 18.3, "both
+    gates") was asked while the story model was loaded, and borrows the model only for a text that changed
+    since (`final_wording`).
     """
 
     name = FINAL_STAGE
-    tenant: Tenant = "llama"
+    tenant: Tenant = None
     inputs: tuple[str, ...] = ("policy_text.json", "long/master.mp4")
     optional_inputs: tuple[str, ...] = ("render/report.json", "qc/dropped.json")  # the Shorts it looks at
     outputs: tuple[str, ...] = ("policy_final.json",)

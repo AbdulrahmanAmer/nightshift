@@ -12,7 +12,10 @@ import threading
 from collections.abc import Callable
 from typing import Any, Protocol
 
+import httpx
+
 from ns_common.acquire import Acquirer
+from ns_common.card_times import BEAT_S
 from ns_common.errors import NsError
 from ns_common.llm_client import LlmClient, strip_thinking
 
@@ -20,9 +23,6 @@ OWNER = "dashboard:assistant"
 #: The Assistant runs on the Balanced base model (`code`), never on the story model: in two-model mode `story` is a
 #: 21 GB abliterated writer that does not fit the card and is the wrong choice for an agent that must obey confirm rules.
 MODEL_ALIAS = "code"
-#: How often a held GPU lease is renewed. The engine reclaims a `dashboard:assistant` hold that stays silent for
-#: its lease time (10 minutes), so a dashboard that died in the middle of a turn cannot keep the GPU forever (P4).
-BEAT_S = 30.0
 
 
 class ToolLlm(Protocol):
@@ -38,9 +38,18 @@ class ToolLlm(Protocol):
 class EngineBusy(Exception):
     """The GPU is held by someone else (a nightly run, Nightshift Code)."""
 
-    def __init__(self, owner: str) -> None:
+    def __init__(self, owner: str, held_s: float | None = None) -> None:
         super().__init__(owner)
         self.owner = owner
+        self.held_s = held_s
+
+    def who(self) -> str:
+        """Who has the graphics card and, when the engine said so, for how long."""
+        if self.held_s is None:
+            return self.owner
+        minutes = int(self.held_s // 60)
+        span = "less than a minute" if minutes < 1 else f"{minutes} minute{'s' if minutes > 1 else ''}"
+        return f"{self.owner} has had the graphics card for {span}"
 
 
 class EngineOffline(Exception):
@@ -118,6 +127,51 @@ class ToolLlmClient(LlmClient):
         return out
 
 
+#: Holders that use the loaded model only now and then: the chat may ask it between two of their calls (A-11).
+SHARING_OWNERS = ("studio:", "workshop:")
+#: How long one answer may take on a shared model: the holder's own call goes first.
+SHARED_TIMEOUT_S = 600
+
+
+def shared_base(st: dict[str, Any]) -> str | None:
+    """The address of the loaded model when the chat may use it without taking the card: a job holds the
+    card for it, it is ready, and it is the model the chat uses anyway. Nothing is moved or loaded."""
+    info = (st.get("services") or {}).get("llama") or {}
+    if st.get("gpu_service") != "llama" or not str(st.get("gpu_owner") or "").startswith(SHARING_OWNERS):
+        return None
+    if info.get("state") != "ready" or not info.get("port"):
+        return None
+    if MODEL_ALIAS not in str(info.get("model_alias") or "").split(","):
+        return None
+    return f"http://127.0.0.1:{info['port']}"
+
+
+class SharedLlmClient(ToolLlmClient):
+    """The chat's client on a model a job holds. It has no lease: before every call it looks whether the model
+    is still there, and says `EngineBusy` when the job has moved on."""
+
+    holds_lease = False
+
+    def __init__(self, base_url: str, status_fn: Callable[[], dict[str, Any] | None], **kw: Any) -> None:
+        super().__init__(base_url, MODEL_ALIAS, timeout_s=SHARED_TIMEOUT_S, **kw)
+        self.status_fn = status_fn
+
+    def _busy(self, st: dict[str, Any] | None) -> EngineBusy:
+        return EngineBusy(str((st or {}).get("gpu_owner") or "the engine"), (st or {}).get("gpu_held_s"))
+
+    def chat_tools(self, *args: Any, **kw: Any) -> dict[str, Any]:
+        """One chat turn on the shared model."""
+        st = self.status_fn()
+        if st is None or shared_base(st) != self.base_url:
+            raise self._busy(st)
+        try:
+            return super().chat_tools(*args, **kw)
+        except NsError as e:
+            if isinstance(e.__cause__, httpx.TransportError):  # the job gave the card on, or its call is long
+                raise self._busy(self.status_fn()) from e
+            raise
+
+
 class LlmProvider(Protocol):
     """Gives the loop an LLM for one turn and takes it back afterwards."""
 
@@ -131,7 +185,8 @@ class LlmProvider(Protocol):
 
 
 class SupervisorLlmProvider:
-    """Uses the `llama` service through the supervisor; refuses while someone else holds the GPU."""
+    """Uses the `llama` service through the supervisor. While a job holds the card it uses the job's loaded
+    model between two calls when that is the chat's own model, without a lease; else it refuses."""
 
     def __init__(
         self, status_fn: Callable[[], dict[str, Any] | None], acquirer: Acquirer, *, beat_s: float = BEAT_S
@@ -149,7 +204,10 @@ class SupervisorLlmProvider:
             raise EngineOffline("the supervisor does not answer")
         owner = st.get("gpu_owner")
         if owner and owner != OWNER:
-            raise EngineBusy(str(owner))
+            base = shared_base(st)
+            if base is not None:
+                return SharedLlmClient(base, self.status_fn)
+            raise EngineBusy(str(owner), st.get("gpu_held_s"))
         ep = self.acquirer.acquire("llama", OWNER, model_alias=MODEL_ALIAS, timeout_s=120)
         self._start_beat()
         return ToolLlmClient(ep.base_url, ep.model_alias or MODEL_ALIAS, timeout_s=300)

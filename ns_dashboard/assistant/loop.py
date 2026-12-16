@@ -210,12 +210,7 @@ class Assistant:
         try:
             llm = self.provider.acquire()
         except EngineBusy as e:
-            note = (f"Nightshift is busy right now ({e.owner}). I saved your request and will answer "
-                    "when the engine is free.")
-            if record_user:  # a request replayed from the queue stays queued, not queued twice
-                self.store.queue_message(cid, text, context)
-                self.store.add_message(cid, "assistant", note)
-            yield {"kind": "busy", "payload": {"owner": e.owner, "message": note, "queued": True}}
+            yield self._queued(e, cid, text, context, record_user)
             yield {"kind": "done", "payload": {"conversation_id": cid}}
             return
         except EngineOffline:
@@ -227,14 +222,34 @@ class Assistant:
             yield {"kind": "error", "payload": {"code": e.code, "message": str(e), "hint": hint_of(e)}}
             yield {"kind": "done", "payload": {"conversation_id": cid}}
             return
+        began = False
         try:
-            yield from self._turn(llm, cid, context)
+            for event in self._turn(llm, cid, context):
+                began = True
+                yield event
+        except EngineBusy as e:  # the job whose model answered moved the card (A-11)
+            if began:  # half an answer is on the screen: replaying it later would repeat its steps
+                note = f"I had to stop: the story model is in use elsewhere ({e.who()}). Please ask again later."
+                self.store.add_message(cid, "assistant", note)
+                yield {"kind": "message", "payload": {"text": note}}
+            else:
+                yield self._queued(e, cid, text, context, record_user)
         except NsError as e:
             self._log_failure("assistant_turn_failed", cid, f"{e.code}: {e}")
             yield {"kind": "error", "payload": {"code": e.code, "message": str(e), "hint": hint_of(e)}}
         finally:
-            self.provider.release()
+            if getattr(llm, "holds_lease", True):  # a job's model the chat only asked has no lease of ours
+                self.provider.release()
         yield {"kind": "done", "payload": {"conversation_id": cid}}
+
+    def _queued(self, e: EngineBusy, cid: str, text: str, context: dict[str, Any], record_user: bool) -> Event:
+        """Save the request for later and say who has the card and for how long."""
+        note = (f"Nightshift is busy right now ({e.who()}). I saved your request and will answer "
+                "when the engine is free.")
+        if record_user:  # a request replayed from the queue stays queued, not queued twice
+            self.store.queue_message(cid, text, context)
+            self.store.add_message(cid, "assistant", note)
+        return {"kind": "busy", "payload": {"owner": e.owner, "message": note, "queued": True}}
 
     def _log_failure(self, event: str, cid: str, cause: str) -> None:
         """Write a failed turn to the dashboard log with its cause. Never raises."""
