@@ -884,7 +884,10 @@ class Supervisor:
             w = self._work
             mine = w is not None and w.definition.name == rt.name
             quiet = max(w.meter.before, w.meter.after or 0) if w is not None and mine else mem[0]
-            gone: int | None = (rt.load_mb or 0) + max(0, mem[0] - quiet)
+            held = mem[0]
+            if w is not None and mine and w.ended.is_set():  # never more than it was seen to hold: what came
+                held = min(held, w.meter.peak)  # after its work (a game) does not come back when it stops
+            gone: int | None = (rt.load_mb or 0) + max(0, held - quiet)
         elif rt.load_mb is not None and rt.load_mb > 0:  # what this very load took on the card (a fitted
             gone = rt.load_mb  # load's need counts the whole model, more than the card held)
         else:
