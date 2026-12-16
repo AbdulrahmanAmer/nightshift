@@ -278,3 +278,29 @@ def test_the_closing_screen_says_what_happened_to_the_keys(tmp_path: Path):
         APP, make_home(tmp_path / "c"), popen=lambda argv, **kw: FakeProc(""), deferred=lambda h: True,
         env_var=lambda n: None)
     assert finished(silent).get("keys") == []
+
+
+def test_the_window_names_the_stories_it_keeps_and_does_not_count_them_as_data(tmp_path: Path):
+    """10b-08: "delete my data" never removes `stories`; the sizes, the closing screen and the copy say so."""
+    home = make_home(tmp_path)
+    (home / "stories").mkdir()
+    (home / "stories" / "tale.md").write_bytes(b"x" * 9000)
+    app = uninstall.UninstallApp(APP, home, popen=lambda argv, **kw: FakeProc(""), env_var=lambda name: None,
+                                 deferred=lambda h: True)
+    assert app.view()["data"]["bytes"] == 730                         # the outbox and the data folder, not the stories
+    assert any("stories" in line for line in uninstall.stays_on_pc(home))
+
+    def popen(argv, **kw):
+        shutil.rmtree(home / "outbox")
+        shutil.rmtree(home / "data")
+        return FakeProc("")
+
+    app = uninstall.UninstallApp(APP, home, popen=popen, env_var=lambda name: None, deferred=lambda h: True)
+    assert app.run(delete_models=False, delete_data=True)[0] == 200
+    deadline = time.monotonic() + 10
+    while app.view()["result"] is None and time.monotonic() < deadline:
+        time.sleep(0.02)
+    kept = app.view()["result"]["kept"]
+    assert {"label": "Your written stories", "path": str(home / "stories")} in kept
+    copy = (Path(__file__).resolve().parents[1] / "installer" / "ui" / "src" / "copy.ts").read_text(encoding="utf-8")
+    assert "stories" in copy.split("deleteDataHint:")[1].split("\n")[0]

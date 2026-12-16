@@ -425,7 +425,7 @@ export const uninstall = {
   deleteModels: "Delete the AI models",
   deleteModelsHint: "Keep them to reinstall without downloading",
   deleteData: "Delete videos and history",
-  deleteDataHint: "Your outbox, rejected videos and history",
+  deleteDataHint: "Your outbox, rejected videos and history. Your written stories are always kept",
   footerKept: (items: string) => `Kept unless ticked: ${items}`,
   footerRunning: "Removing Nightshift. Watch the Nightshift setup window",
   cancel: "Cancel",

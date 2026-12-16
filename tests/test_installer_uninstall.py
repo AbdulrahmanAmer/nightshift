@@ -80,7 +80,7 @@ def test_delete_data_only(tmp_path: Path):
     home = _make_home(tmp_path)
     assert _run(home, "-SkipSystem", "-DeleteData").returncode == 0
     gone = {"venvs", "bin", "run", "outbox", "rejected", "data", "imports", "cache"}
-    gone |= {"stories", "state", "tmp"}
+    gone |= {"state", "tmp"}                  # `stories` stays: it is not "videos and history" (10b-08)
     assert _present(home) == set(ALL_DIRS) - gone
 
 
@@ -267,12 +267,31 @@ def test_the_dry_run_names_the_path_entry_and_changes_nothing(tmp_path: Path):
     assert f"path={start}" in out
 
 
-def test_delete_data_also_removes_stories_and_the_internal_folders(tmp_path: Path):
-    """The first dev-mode uninstall left stories, state and tmp under the install folder."""
+def test_delete_data_keeps_the_stories_and_removes_the_internal_folders(tmp_path: Path):
+    """The first dev-mode uninstall left state and tmp under the install folder. Ticking "delete my data" never
+    deletes the owner's written stories (10b-08): both uninstall paths keep them, and the script says so."""
     home = _make_home(tmp_path)
     proc = _run(home, "-SkipSystem", "-DeleteData")
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert _present(home) == {"models", "config", "logs"}
+    assert _present(home) == {"models", "config", "logs", "stories"}
+    assert (home / "stories" / "keep.txt").read_text(encoding="utf-8") == "stories"
+    kept_line = next(line for line in proc.stdout.splitlines() if line.startswith("Kept in"))
+    assert "stories" in kept_line
+
+
+def test_the_script_and_the_window_delete_the_same_data_folders(tmp_path: Path):
+    """10b-08: one list. The window's `DATA_DIRS` (its sizes, its result) is the script's `-DeleteData` list."""
+    import re
+
+    from installer.stage2.web import uninstall
+
+    script = UNINSTALL.read_text(encoding="utf-8")
+    block = script[script.index("if ($wipeData) {"):]
+    listed = re.search(r"foreach \(\$d in @\(([^)]*)\)\)", block)
+    assert listed is not None
+    in_script = tuple(re.findall(r"'([a-z]+)'", listed.group(1)))
+    assert in_script == uninstall.DATA_DIRS
+    assert "stories" not in in_script and "stories" not in uninstall.DATA_DIRS
 
 
 def test_uninstall_removes_the_secrets_file(tmp_path: Path):
