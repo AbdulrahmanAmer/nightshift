@@ -119,12 +119,14 @@ def test_operator_guide_gives_the_full_path_of_the_studio_program():
     assert "venvs\\studio\\Scripts\\studio.exe" in body
 
 
-def test_operator_guide_says_the_studio_shortcut_cannot_take_a_notice_with_spaces():
-    """The shortcut splits what is typed at every space: `--reason "two words"` arrives as four arguments."""
+def test_operator_guide_says_the_studio_shortcut_takes_a_quoted_notice():
+    """The shortcut reads what is typed like a command line: `--reason "two words"` is one argument."""
     launcher = (ROOT / "launchers" / "nightshift-studio.ps1").read_text(encoding="utf-8")
-    assert "-split '\\s+'" in launcher
+    assert "-split '\\s+'" not in launcher
+    assert "Split-NsCommandLine $line" in launcher
     body = doc_section(GUIDE, HEADING)
-    assert "Nightshift Studio" in body and "space" in body
+    assert "Nightshift Studio" in body and "double quotes" in body
+    assert "cannot\ntake a notice" not in body and "splits what you type" not in body
 
 
 def _env(tmp_home: Path):
