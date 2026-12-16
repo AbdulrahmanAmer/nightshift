@@ -98,6 +98,11 @@ REGEN_ONLY: dict[str, tuple[str, ...]] = {
 REGEN_FROM_CHECK: dict[str, tuple[str, ...]] = {
     "short_hook": ("voice", "ideas"),
 }
+#: A series part is written in the Workshop: only there can its text change.
+SERIES_HINT = (
+    "This part's script is used as it is written, so trying again would fail the same way. Open the series "
+    "in the Workshop, revise this part, then make its video again."
+)
 _SMALL_FILES = (
     "idea.json",
     "story.json",
@@ -122,6 +127,7 @@ def earliest_stage(code: str, names: list[str], detail: str = "", check: str | N
     voice, the first stage of `REGEN_FROM`.
     """
     if code == "NS-E404":
+        detail = _deciding(detail)
         found = [
             min(names.index(a) for a in alternatives if a in names)
             for check_name, alternatives in QC_RESTART.items()
@@ -135,13 +141,20 @@ def earliest_stage(code: str, names: list[str], detail: str = "", check: str | N
     return names[0]
 
 
+def _deciding(detail: str) -> str:
+    """The part of a QC detail ("long: aspect; s2: black_frames") that says where to restart: the master's
+    when it failed. A failed Short never sends the master back further than its own fault does (03-05)."""
+    master = [part for part in detail.split("; ") if part.startswith("long: ")]
+    return "; ".join(master) or detail
+
+
 def has_restart_stage(code: str, names: list[str], detail: str = "") -> bool:
     """True when the plan has a stage that can redo the work behind `code` (always for the policy codes).
 
     For NS-E404 whose `detail` names a failed check, a stage that can change that check must be in the plan.
     """
     if code == "NS-E404":
-        named = [alts for check, alts in QC_RESTART.items() if check in detail]
+        named = [alts for check, alts in QC_RESTART.items() if check in _deciding(detail)]
         if named:
             return any(a in names for alts in named for a in alts)
     return code not in J3_CODES or any(c in names for c in REGEN_FROM[code])
@@ -390,8 +403,11 @@ def _run_job_guarded(ctx: JobContext, *, resume: bool) -> list[str]:
             n = counts[cause]
             check = str(e.data.get("check") or "") or None
             start = same_idea_start(ctx, cause, earliest_stage(e.code, names, e.detail, check), names)
-            if (ctx.owner_script and start == names[0]) or not has_restart_stage(e.code, names, e.detail):
-                # Only the import of the owner's own text would be redone: it would fail the same way.
+            imported = names[0].startswith("script_import")  # the owner's own text, or a series part
+            if (imported and start == names[0]) or not has_restart_stage(e.code, names, e.detail):
+                # Only the import of the same text would be redone: it would fail the same way.
+                if ctx.series and imported and not e.data.get("hint"):
+                    e.data["hint"] = SERIES_HINT
                 att["history"].append(
                     {"code": e.code, "detail": e.detail, "rejected_to": None, "cause": cause}
                 )

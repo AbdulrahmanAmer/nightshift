@@ -15,6 +15,7 @@ from ns_common.errors import NsError, describe
 from ns_common.models import QcCheck, QcResult
 from ns_studio.context import JobContext
 from ns_studio.media.audio import Loudness, measure_loudness, speech_onset_s
+from ns_studio.media.dropped import QC_DROPPED, RENDER_DROPPED, read_dropped, say_dropped, write_dropped
 from ns_studio.media.youtube_rules import CHAPTER_MIN_SECONDS, CHAPTERS_MIN_COUNT
 from ns_studio.stages import Tenant
 from ns_studio.text.story_profile import NORMAL, Mark, StoryProfile, duration_profile, job_mark
@@ -208,6 +209,7 @@ class QcStage:
     name: str = "qc"
     tenant: Tenant = None
     inputs: tuple[str, ...] = ("render/report.json", "captions/report.json", "render/long.json")
+    optional_inputs: tuple[str, ...] = ("long/chapters.json",)
     outputs: tuple[str, ...] = ("qc/report.json",)
 
     def run(self, ctx: JobContext) -> None:
@@ -248,7 +250,9 @@ class QcStage:
 def drop_failed_items(
     ctx: JobContext, rendered: dict[str, Any], summary: dict[str, Any], *, must_keep: tuple[str, ...]
 ) -> list[str]:
-    """Take the items that failed QC out of `render/report.json` so the Outbox publishes the rest.
+    """List the items that failed QC in `qc/dropped.json` so the Outbox publishes the rest
+    (`dropped.kept_items`). `render/report.json`, which this stage reads, stays as it is: what was measured
+    can be read and measured again.
 
     One Short over its length bucket used to fail the whole job after the master and every other Short
     were rendered (the first dev-mode master: "s5: duration", 61 s for a 50 s bucket). The clipper already
@@ -260,8 +264,7 @@ def drop_failed_items(
     dropped = {item: str(summary[item].get("reason") or "qc") for item in rendered
                if item in summary and not summary[item]["passed"] and item not in must_keep}
     for item, reason in dropped.items():
-        ctx.log.warn("short_dropped", f"{item} failed QC ({reason}) and is left out; the rest is kept",
-                     code="NS-W406", job_id=ctx.job_id, item=item, reason=reason)
+        say_dropped(ctx, item, reason, "failed QC")
     for item, reason in dropped.items():
         try:  # evidence only: a full disk or a locked file must not stop the publish of the other Shorts
             copy_dropped_to_rejected(ctx, item, rendered[item], reason)
@@ -273,12 +276,8 @@ def drop_failed_items(
                 job_id=ctx.job_id,
                 item=item,
             )
-    if dropped:
-        kept = {item: info for item, info in rendered.items() if item not in dropped}
-        ctx.write_json("render/report.json", kept)
-        ctx.write_json("qc/dropped.json", dropped)
-    else:  # a pass that drops nothing (after a regeneration) must not leave the list of the earlier pass
-        ctx.file("qc/dropped.json").unlink(missing_ok=True)
+    # a pass that drops nothing (after a regeneration) does not leave the list of the earlier pass
+    write_dropped(ctx, QC_DROPPED, {**read_dropped(ctx, RENDER_DROPPED), **dropped})
     return sorted(dropped)
 
 

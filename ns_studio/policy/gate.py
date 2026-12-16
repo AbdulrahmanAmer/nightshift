@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 
 from ns_common.errors import NsError
 from ns_common.models import PolicyAdvice, PolicyCheck, PolicyResult
 from ns_studio.context import JobContext
+from ns_studio.media.dropped import POLICY_DROPPED, dropped_items, say_dropped, write_dropped
 from ns_studio.orchestrator import FORMAT_STAGES
 from ns_studio.policy import judge
 from ns_studio.policy.base import Check, Gate
-from ns_studio.policy.final_checks import compute_advice, final_checks
+from ns_studio.policy.final_checks import compute_advice, final_checks, picked_clip_uses
 from ns_studio.policy.text_checks import SelfSimilarity, recheck_ledger, text_checks
 from ns_studio.stages import Tenant, register
 
@@ -55,6 +57,41 @@ def run_gate(ctx: JobContext, gate: Gate, checks: Sequence[Check]) -> PolicyResu
     return result
 
 
+_NAMED = re.compile(r"(?:^|; )(long|s\d+): ")  # "s2: no silence anywhere ...; s3: ..."
+_CLIP_USED = re.compile(r"^([^/ ]+)/(\S+) already used on ")
+_CLIP_TWICE = re.compile(r" used twice in (long|s\d+)$")
+_ALIKE = re.compile(r"^(?:long|s\d+) and (s\d+) of this job look alike")  # the earlier one first: it stays
+_MATCHES = re.compile(r"^(long|s\d+) matches ")
+
+
+def _items_named(ctx: JobContext, check: str, detail: str) -> set[str]:
+    """The videos a final check's `detail` is about; "" among them for a part that names none."""
+    if check in ("audio_only_voice", "short_hook"):
+        return set(_NAMED.findall(detail)) or {""}
+    out: set[str] = set()
+    for problem in detail.split("; "):
+        clip = _CLIP_USED.match(problem)  # names a clip: every video of the job that shows it
+        if clip is not None:
+            uses = picked_clip_uses(ctx) or []
+            out |= {i for s, c, i, relaxed in uses if (s, c) == clip.groups() and not relaxed} or {""}
+            continue
+        item = _CLIP_TWICE.search(problem) or _ALIKE.match(problem) or _MATCHES.match(problem)
+        out.add(item.group(1) if item else "")
+    return out
+
+
+def shorts_at_fault(ctx: JobContext, err: NsError) -> set[str]:
+    """The derived Shorts a failure of the final gate is about when it is about nothing else: they are left
+    out and the master is kept (T04). Empty when the master is at fault too, or a problem names no video."""
+    check = str(err.data.get("check") or "")
+    if ctx.fmt != "master_first" or check not in (
+        "render_uniqueness", "clip_reuse", "audio_only_voice", "short_hook"
+    ):
+        return set()
+    items = _items_named(ctx, check, err.detail.removeprefix(f"{check}: "))
+    return set() if items & {"", "long"} else items
+
+
 class PolicyTextStage:
     """Text gate: runs after the visual plan, before voice rendering."""
 
@@ -96,15 +133,30 @@ class PolicyFinalStage:
     name = FINAL_STAGE
     tenant: Tenant = "llama"
     inputs: tuple[str, ...] = ("policy_text.json", "long/master.mp4")
+    optional_inputs: tuple[str, ...] = ("render/report.json", "qc/dropped.json")  # the Shorts it looks at
     outputs: tuple[str, ...] = ("policy_final.json",)
 
     def __init__(self, checks: Sequence[Check] | None = None) -> None:
         self.checks = list(checks) if checks is not None else final_checks()
 
     def run(self, ctx: JobContext) -> None:
-        """Evaluate the final checks and write the disclosure advice."""
+        """Evaluate the final checks and write the disclosure advice. A derived Short that fails alone is left
+        out and the rest is looked at again: never a new master for one Short."""
         recheck_ledger(ctx, SelfSimilarity())  # last stop before the outbox: this story may be finished now
-        run_gate(ctx, "final", self.checks)
+        dropped: dict[str, str] = {}
+        write_dropped(ctx, POLICY_DROPPED, dropped)
+        while True:
+            try:
+                run_gate(ctx, "final", self.checks)
+                return
+            except NsError as e:
+                bad = shorts_at_fault(ctx, e) - set(dropped_items(ctx))
+                if not bad:
+                    raise
+                for item in sorted(bad):
+                    dropped[item] = str(e)
+                    say_dropped(ctx, item, str(e), "failed the final check")
+                write_dropped(ctx, POLICY_DROPPED, dropped)
 
     def recheck_on_skip(self, ctx: JobContext) -> None:
         """Called by `run_stage` when a resume skips this stage: the ledger is not one of its inputs."""

@@ -251,8 +251,9 @@ def mb(n: int | float) -> float:
     return round(n / MB, 1)
 
 
-#: The shot files of a job, which name the clip files it uses (`Shot.path`).
-SHOT_FILES = ("clips/shots.json", "clips/shorts_shots.json")
+#: The files of a job that name the clip files it uses (`Shot.path`): its shot files, and the footage already
+#: chosen for a stage that stopped half way (`footage_kept.PROGRESS`).
+SHOT_FILES = ("clips/shots.json", "clips/shorts_shots.json", "clips/progress.json")
 
 
 def norm_path(p: str | Path) -> str:

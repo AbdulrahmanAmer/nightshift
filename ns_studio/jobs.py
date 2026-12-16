@@ -15,6 +15,7 @@ import ns_common.testguard as testguard
 from ns_common import homeguard
 from ns_common.config import load_runtime
 from ns_common.db import Db, claim_dir, claim_job_id, open_studio_db
+from ns_common.errors import NsError
 from ns_common.logging import NsLogger
 from ns_common.models import Channel, Combo, Runtime
 from ns_common.paths import Paths
@@ -282,6 +283,10 @@ def make_job(
     `policy` is the job's choice of the policy gates (None: `env.policy`, and when that is None too, on when
     the gates are available). It is resolved here, once, and kept in `job.json`: a resume runs the same plan.
     """
+    from ns_studio.orchestrator import without_stages
+
+    if without_stages(fmt):
+        raise NsError("NS-E306", f"no stages for {fmt}")  # before the folder, the combo and the owner record
     choice = prepare_plan(fmt, env.policy if policy is None else policy)
     now = now or datetime.now(UTC)
     rng = rng or random.Random()

@@ -162,14 +162,26 @@ def test_a_short_may_use_the_clips_of_its_own_master(tmp_home: Path):
     assert _result(ctx)["passed"] and "NS-W405" not in _result(ctx)["detail"]
 
 
-def test_a_short_clip_inside_the_window_still_fails_in_master_first_jobs(tmp_home: Path):
+def test_a_short_clip_inside_the_window_leaves_that_short_out_of_a_master_first_job(tmp_home: Path):
+    """T04: the Short is not published with the clip, and the master does not fail for it."""
     ctx = make_ctx(tmp_home, fmt="master_first")
     _write_shots(ctx, "clips/shots.json", {"long": [_shot("a")]})
+    _write_shots(ctx, "clips/shorts_shots.json", {"s1": [_shot("q")], "s2": [_shot("r")]})
+    _earlier(ctx, "q", ctx.channel.slug, 1)
+    _gate(ctx)
+    dropped = ctx.read_json("policy_dropped.json")
+    assert list(dropped) == ["s1"] and "NS-E613" in dropped["s1"] and "stub/q" in dropped["s1"]
+
+
+def test_a_clip_inside_the_window_in_the_master_itself_still_fails_the_job(tmp_home: Path):
+    ctx = make_ctx(tmp_home, fmt="master_first")
+    _write_shots(ctx, "clips/shots.json", {"long": [_shot("q")]})
     _write_shots(ctx, "clips/shorts_shots.json", {"s1": [_shot("q")]})
     _earlier(ctx, "q", ctx.channel.slug, 1)
     with pytest.raises(NsError) as ei:
         _gate(ctx)
     assert ei.value.code == "NS-E613" and "stub/q" in str(ei.value)
+    assert not ctx.file("policy_dropped.json").exists()
 
 
 def test_clip_usage_rows_still_count_for_a_job_without_shot_files(tmp_home: Path):

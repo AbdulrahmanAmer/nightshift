@@ -746,6 +746,7 @@ class CaptionsStage:
     name: str = "captions"
     tenant: Tenant = "whisper"
     inputs: tuple[str, ...] = ("audio/manifest.json", "story.json")
+    optional_inputs: tuple[str, ...] = ("parts.json", "visual_plan.json", "shorts_plan.json")
     outputs: tuple[str, ...] = ("captions/report.json",)
 
     @staticmethod

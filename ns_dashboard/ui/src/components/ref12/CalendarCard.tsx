@@ -1,4 +1,5 @@
 import { useId } from "react";
+import { slotKey } from "../../lib/calendar";
 import { Card } from "./Card";
 import { CardHeader } from "./CardHeader";
 import { IconButton } from "./IconButton";
@@ -19,7 +20,7 @@ export function CalendarCard({ monthLabel, days, selected, slots, onSelect, onPr
         <IconButton icon="chevronRight" label={nextLabel} size="sm" variant="soft" round onClick={onNext} />
       </>} />
       <WeekStrip days={days} selected={selected} onSelect={onSelect} label={weekLabel} />
-      <div className="mt-5 flex flex-col gap-4">{slots.map((s) => <TimeSlot key={s.time} slot={s} moreLabel={moreLabel} onMore={onEventMore} />)}</div>
+      <div className="mt-5 flex flex-col gap-4">{slots.map((s, i) => <TimeSlot key={slotKey(s, i)} slot={s} moreLabel={moreLabel} onMore={onEventMore} />)}</div>
     </Card>
   );
 }

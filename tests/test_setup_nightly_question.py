@@ -617,7 +617,8 @@ def test_setup_says_only_what_it_knows_when_ns_gives_no_answer_on_a_repair(tmp_p
     repair.runner.results["ns schedule install --time 04:30 --setup again --was 04:30"] = RunResult(1, "", "boom")
     line = summary(setup(repair))
     assert line == "Automatic runs: not checked (boom), left as they were; Settings shows them."
-    assert repair.warnings == [] and repair.flag("schedule") == "installed"  # not "not switched on (NS-W206)"
+    # not "not switched on (NS-W206)", and not "installed" either: nothing answered (10a-14)
+    assert repair.warnings == [] and repair.flag("schedule") == "unchecked"
     assert windows.has == ("Ready", "04:30")
 
 

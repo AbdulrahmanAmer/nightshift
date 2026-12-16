@@ -19,6 +19,7 @@ from ns_dashboard.supervisor_link import SupervisorLink
 from ns_studio import jobs
 from ns_studio.context import FAKEABLE
 from ns_studio.orchestrator import FORMAT_STAGES
+from ns_studio.retry import WAITS_S
 from ns_studio.stages import register
 
 CALLS: list[str] = []
@@ -73,7 +74,8 @@ def test_the_bridge_continues_the_failed_job_from_its_failed_stage(tmp_home: Pat
 
     with pytest.raises(NsError):
         studio_bridge.run_story_jobs("demo", "shorts_only", 1, report, fake=tuple(FAKEABLE), seen=seen)
-    assert CALLS == ["a", "b"] and len(seen) == 1
+    # a silent voice service passes by itself: the stage is tried again (T04), the finished one is not
+    assert CALLS == ["a", *["b"] * (1 + len(WAITS_S))] and len(seen) == 1
     first = seen[0]
 
     FAIL["b"] = False
