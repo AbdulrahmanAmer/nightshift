@@ -36,6 +36,9 @@ def build_report(ctx: JobContext, *, cut: bool = True) -> dict[str, Any]:
     made: dict[str, Any] = _read(ctx, "render/report.json", {}) if cut else {}
     out: dict[str, Any] = _read(ctx, "outbox/manifest.json", {}) if cut else {}
     gone = dropped_items(ctx) if cut else {}
+    shown: dict[str, Any] = _read(ctx, "clip_layout.json", {}) if cut else {}
+    notes: dict[str, str] = shown.get("notes") or {}
+    layouts: dict[str, str] = shown.get("per_clip") or {}
     kept: list[dict[str, Any]] = []
     dropped: list[dict[str, Any]] = []
     unused: list[dict[str, Any]] = []
@@ -45,10 +48,9 @@ def build_report(ctx: JobContext, *, cut: bool = True) -> dict[str, Any]:
         if c["status"] == "dropped" or item in gone:
             dropped.append({**row, "why": gone.get(item) or "; ".join(c["reasons"])})
         elif item in made if made else c["status"] == "kept":
-            kept.append({**row, "file": out.get(item, {}).get("mp4")})
+            kept.append({**row, "file": out.get(item, {}).get("mp4"), "layout": layouts.get(str(c["k"]))})
         else:
             unused.append(row)
-    notes: dict[str, str] = _read(ctx, "clip_layout.json", {}).get("notes") or {}
     used = {str(r["k"]) for r in kept}
     return {
         "target": ClipParams.load(ctx.job_dir).target(duration),

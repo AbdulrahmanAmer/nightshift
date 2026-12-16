@@ -30,6 +30,7 @@ from ns_common.models import (
     ClipLayout,
     Combo,
     Crop,
+    FaceFrame,
     PolicyAdvice,
     PolicyCheck,
     PolicyResult,
@@ -40,7 +41,18 @@ from ns_common.models import (
 )
 from ns_common.paths import Paths
 from ns_studio.channels.crud import sync_channel_row
-from ns_studio.clipper import analyze, detect, layout, render, report, select, seo, source, transcribe_stage
+from ns_studio.clipper import (
+    analyze,
+    detect,
+    framing,
+    layout,
+    render,
+    report,
+    select,
+    seo,
+    source,
+    transcribe_stage,
+)
 from ns_studio.clipper.models import Analysis, ClipItem, ClipMetadata, ClipParams
 from ns_studio.clipper.patience import Patience, question_key
 from ns_studio.context import FAKEABLE, JobContext, build_services
@@ -318,6 +330,7 @@ class AnalyzeStage:
             faces=res.faces,
             n_stable_faces=res.n_stable_faces,
             faces_detected=res.faces_detected,
+            seen=res.seen,
         )
         ctx.write_json("analysis.json", result.model_dump(mode="json"))
         source.set_source_status(ctx.db, info["source_id"], "analyzed")
@@ -521,12 +534,13 @@ def template_of(lay: ClipLayout, k: int) -> str:
 
 def _warn_broken_formats(ctx: JobContext, plan: Collection[ClipItem], lay: ClipLayout) -> None:
     """Log when the owner's copy of a clip layout in use does not load (the shipped one is used)."""
-    used = {layout.format_id_for(template_of(lay, c.k)) for c in plan}
+    names = {template_of(lay, c.k) for c in plan} | {c.template for c in lay.crops if c.template}
+    used = {layout.format_id_for(name) for name in names}
     warn_broken_overrides(used, paths=ctx.paths, log=ctx.log)
 
 
 _FALLBACK_ORDER = (
-    "talking_head", "podcast_single", "center_crop", "podcast_stacked", "gaming_facecam", "screen_plus_cam",
+    "talking_head", "podcast_single", "whole_frame", "podcast_stacked", "gaming_facecam", "screen_plus_cam",
 )
 
 
@@ -557,7 +571,8 @@ def apply_formats_allowed(
 
 
 class LayoutStage:
-    """Choose each clip's template (model layout, else the section 19.4 rule) and plan its crops."""
+    """Frame each clip shot by shot (`framing`): the owner's layout where it applies, else the section 19.4
+    rule, always inside the channel's `formats_allowed`."""
 
     name: str = "clip_layout"
     tenant: Tenant = None
@@ -565,47 +580,44 @@ class LayoutStage:
     outputs: tuple[str, ...] = ("clip_layout.json",)
 
     def run(self, ctx: JobContext) -> None:
-        """Write `clip_layout.json`; a layout that does not apply falls back with NS-W402."""
+        """Write `clip_layout.json`; `notes` says per clip where a layout did not apply (NS-W402)."""
         an, plan, p = _analysis(ctx), _cut_order(ctx), _params(ctx)
-        w, h = an.width, an.height
-        base = ClipLayout(template="center_crop", facecam=an.facecam, faces=an.faces)
+        allowed = formats_allowed(ctx.channel)
+        slug = ctx.channel.slug
+        if p.template != "auto":
+            detect.decide_template(p.template, None, 0)  # an unknown name is refused here (NS-E320)
+            ensure_allowed(layout.format_id_for(p.template), allowed, channel=slug)
+
+        def allow(wanted: str, people: int) -> tuple[str, str | None] | None:
+            try:
+                return apply_formats_allowed(
+                    wanted, allowed, an.facecam, people, explicit=False, channel=slug
+                )
+            except StudioError:
+                return None
+
         per_clip: dict[str, str] = {}
         notes: dict[str, str] = {}
         crops: list[Crop] = []
-        allowed = formats_allowed(ctx.channel)
-        explicit = p.template != "auto"
+        faces: list[FaceFrame] = []
         for clip in plan:
-            template, warn = detect.decide_clip_template(
-                p.template, clip.layout, an.facecam, an.n_stable_faces
-            )
-            wanted = clip.layout or p.template
-            note = f"{warn}: {wanted} does not apply here, used {template}" if warn else None
-            template, moved = apply_formats_allowed(
-                template, allowed, an.facecam, an.n_stable_faces, explicit=explicit, channel=ctx.channel.slug
-            )
-            note = moved or note
-            try:
-                got = layout.plan_layout(template, w, h, base, t_start=clip.start_s, t_end=clip.end_s)
-            except ValueError as e:
-                template, note = "center_crop", f"NS-W402: {e}; used center_crop"
-                template, moved = apply_formats_allowed(
-                    template, allowed, an.facecam, an.n_stable_faces, explicit=False, channel=ctx.channel.slug
-                )
-                note = moved or note
-                got = layout.plan_layout(template, w, h, base, t_start=clip.start_s, t_end=clip.end_s)
-            crops += got
-            per_clip[str(clip.k)] = template
-            if note:
-                notes[str(clip.k)] = note
-                ctx.log.warn("template_fallback", note, code="NS-W402", job_id=ctx.job_id, k=clip.k)
-        spans = [(c.start_s - 1.0, c.end_s + 1.0) for c in plan]
-        faces = [f for f in an.faces if any(a <= f.t <= b for a, b in spans)]
+            got = framing.frame_clip(an, clip.start_s, clip.end_s, p.template, allow)
+            if got is None:  # say which formats are allowed, as for a layout the owner asked for
+                apply_formats_allowed("whole_frame", allowed, None, 0, explicit=False, channel=slug)
+                raise StudioError("NS-E320", f"no allowed clip layout of {slug} fits clip {clip.k}")
+            crops += got.crops
+            faces += got.faces
+            per_clip[str(clip.k)] = got.template
+            if got.notes:
+                notes[str(clip.k)] = note = "; ".join(got.notes)
+                if "NS-W402" in note:
+                    ctx.log.warn("template_fallback", note, code="NS-W402", job_id=ctx.job_id, k=clip.k)
         used = list(per_clip.values())
         main = max(set(used), key=used.count)
         out = ClipLayout(
             template=main,
             facecam=an.facecam,
-            faces=faces,
+            faces=sorted(faces, key=lambda f: f.t),
             crops=crops,
             note="; ".join(notes.values()) or None,
             per_clip=per_clip,
@@ -633,11 +645,31 @@ def place_captions(ass: str, y_pct: float, canvas_h: int = CANVAS_H) -> str:
     return "\n".join(lines)
 
 
-def _crop_at(lay: ClipLayout, t: float) -> Any:
-    for c in lay.crops:
+def _crop_at(crops: list[Crop], t: float) -> Crop:
+    for c in crops:
         if c.t_start - 1e-6 <= t < c.t_end:
             return c
-    return lay.crops[0]
+    return crops[0]
+
+
+def _clip_crops(lay: ClipLayout, clip: ClipItem) -> list[Crop]:
+    """The crops of one clip, each with the layout of its shot filled in."""
+    main = template_of(lay, clip.k)
+    own = [c for c in lay.crops if c.t_end > clip.start_s and c.t_start < clip.end_s] or lay.crops[:1]
+    return [c if c.template else c.model_copy(update={"template": main}) for c in own]
+
+
+def _avoid(lay: ClipLayout, crops: list[Crop]) -> list[media_captions.Box]:
+    """What the captions keep off: the face cam and the faces of every shot of the clip, since the caption
+    stays in one place for the whole clip."""
+    templates = layout.load_templates()
+    out: list[media_captions.Box] = []
+    for shot in render.shots_of(crops):
+        a, b = shot[0].t_start, shot[-1].t_end
+        here = lay.model_copy(update={"faces": [f for f in lay.faces if a <= f.t < b]})
+        boxes = layout.avoid_boxes(templates[str(shot[0].template)], shot[0], here, a, b)
+        out += [box for box in boxes if box not in out]
+    return out
 
 
 def sentence_indices(words: list[Word]) -> list[int]:
@@ -646,14 +678,19 @@ def sentence_indices(words: list[Word]) -> list[int]:
 
 
 def _backdrop_luma(
-    ctx: JobContext, tpl: Any, crop: Any, clip: ClipItem, band: media_captions.Box, info: dict[str, Any]
+    ctx: JobContext, crops: list[Crop], clip: ClipItem, band: media_captions.Box, info: dict[str, Any]
 ) -> list[float]:
     """Luma behind the caption band at three moments of the clip, read from the source video (best effort)."""
-    boxes = layout.band_in_source(tpl, crop, band, int(info["width"]), int(info["height"]))
-    times = [clip.start_s + t for t in media_render.sample_times(clip.end_s - clip.start_s)]
+    templates = layout.load_templates()
+    size = int(info["width"]), int(info["height"])
+    where: dict[media_captions.Box, list[float]] = {}
+    for t in media_render.sample_times(clip.end_s - clip.start_s):
+        crop = _crop_at(crops, clip.start_s + t)
+        for box in layout.band_in_source(templates[str(crop.template)], crop, band, *size):
+            where.setdefault(box, []).append(clip.start_s + t)
     out: list[float] = []
     try:
-        for box in boxes:
+        for box, times in where.items():
             out += media_captions.sample_luma(Path(info["path"]), box, times)
     except (NsError, OSError) as e:
         ctx.log.warn("caption_contrast_skipped", str(e)[:200], k=clip.k)
@@ -725,10 +762,10 @@ class CaptionsStage:
                 if clip.caption_style in ctx.channel.pools.caption_styles
                 else ctx.combo.caption_style
             )
-            tpl = templates[template_of(lay, clip.k)]
-            crop = _crop_at(lay, clip.start_s)
-            y_pct = layout.caption_y_pct(tpl, crop)
-            avoid = layout.avoid_boxes(tpl, crop, lay, clip.start_s, clip.end_s)
+            crops, main = _clip_crops(lay, clip), template_of(lay, clip.k)
+            first = next((c for c in crops if c.template == main), crops[0])
+            y_pct = layout.caption_y_pct(templates[str(first.template)], first)
+            avoid = _avoid(lay, crops)
             speakers, breaks = speaker_plan(words, [seg_speaker.get(w.seg) for _, w, _ in kept], style)
             opts = AssOptions(
                 variant="vertical", safe_zones=safe_zones_for("vertical"), avoid_regions=tuple(avoid),
@@ -738,7 +775,7 @@ class CaptionsStage:
             band = caps.caption_band(
                 style, "vertical", avoid_regions=avoid or None, safe_zones=opts.safe_zones, anchor_y_pct=y_pct
             )
-            luma = _backdrop_luma(ctx, tpl, crop, clip, band, info)
+            luma = _backdrop_luma(ctx, crops, clip, band, info)
             ass = opts.build(words, style, backdrop_luma=luma)
             ctx.file(f"captions/c{clip.k}.ass").write_text(ass, encoding="utf-8")
             report[f"c{clip.k}"] = {

@@ -735,13 +735,16 @@ class FaceFrame(Strict):
 
 
 # Source region(s) shown during [t_start, t_end] (source seconds): `region` is the main panel,
-# `region_b` the second panel (camera, or the lower speaker), `speaking` 0 top / 1 bottom.
+# `region_b` the second panel (camera, or the lower speaker), `speaking` 0 top / 1 bottom. `template` is the
+# layout of this shot (None: the clip's own) and `cut` says that a new shot starts here: the framing jumps.
 class Crop(Strict):
     t_start: float = Field(ge=0)
     t_end: float = Field(ge=0)
     region: Rect
     region_b: Rect | None = None
     speaking: int | None = None
+    template: str | None = None
+    cut: bool = False
 
 
 # `clip_layout.json`; `note` records fallbacks such as NS-W402, `per_clip` maps clip k to its template.
@@ -768,7 +771,7 @@ class Region(Strict):
 # One entry of presets/clip_templates.yaml.
 class ClipTemplate(Strict):
     name: str
-    layout: Literal["gaming", "stacked", "tracked", "center", "screen_cam"]
+    layout: Literal["gaming", "stacked", "tracked", "center", "screen_cam", "whole"]
     description: str
     needs: Literal["none", "facecam", "faces_1", "faces_2"] = "none"
     when: str = ""

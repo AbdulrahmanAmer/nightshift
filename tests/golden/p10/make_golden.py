@@ -6,7 +6,9 @@ Run from the repo root on a checkout BEFORE the formats-as-data change:
 
 `cases()` builds one text per case from fixed inputs, through the functions the renders call. The files in
 this folder were generated from origin/main d50d4ad (the code before package P10a); they say what the shipped
-presets must keep producing. Every function used here is pure: no FFmpeg, no network.
+presets must keep producing. Two clip graphs were written again for T13: a following crop now rests until its
+glide starts and its conditions are halved instead of nested (`podcast_single`, `talking_head`); the
+`whole_frame` cases are new. Every function used here is pure: no FFmpeg, no network.
 
 Paths are normalised before writing and before comparing: the temporary folder becomes `<TMP>` and the shipped
 fonts folder `<FONTS>`, so Windows and Linux compare equal.

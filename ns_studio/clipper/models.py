@@ -67,6 +67,7 @@ TEMPLATE_NAMES: tuple[str, ...] = (
     "talking_head",
     "center_crop",
     "screen_plus_cam",
+    "whole_frame",
 )
 
 
@@ -187,6 +188,14 @@ class Loudness(Strict):
     peaks: list[LoudPeak] = []
 
 
+class SeenFrame(Strict):
+    """Every face the detector found at second `t`, and how much its mouth region moved since the last one."""
+
+    t: float = Field(ge=0)
+    boxes: list[Rect] = []
+    motion: list[float] = []
+
+
 class Analysis(Strict):
     """`analysis.json`: what FFmpeg and the face detector saw in the whole source video."""
 
@@ -203,3 +212,4 @@ class Analysis(Strict):
     faces: list[FaceFrame] = []  # one entry per sampled second (1 fps), stable faces only
     n_stable_faces: int = 0
     faces_detected: bool = False  # False when OpenCV or the YuNet model was missing
+    seen: list[SeenFrame] | None = None  # every face per sampled second; None in an analysis made before

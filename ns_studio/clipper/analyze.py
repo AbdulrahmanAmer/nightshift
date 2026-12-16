@@ -168,13 +168,15 @@ def prompt_view(a: Analysis, w_start: float, w_end: float) -> dict[str, object]:
 
 
 SCREEN_CUTS_PER_MIN = 3.0  # at or above this, with no face found, the picture is a screen or slides
+PEOPLE_SHARE = 0.4  # a face in this share of the seconds, though none is there all the time
 
 
 def kind_of_video(a: Analysis) -> str:
     """The `video_kind` variable of `clip_select.md`, read from the analysis (spec 19.5), else "unknown".
 
-    A found facecam is a stream with a facecam; two stable faces a podcast; one a talking head; many scene
-    cuts with the face detector having run and found nobody, a screen recording or slides.
+    A found facecam is a stream with a facecam; two stable faces a podcast; one a talking head; faces that
+    come and go an edited video; many scene cuts with the face detector having run and found nobody, a screen
+    recording or slides.
     """
     if a.facecam is not None:
         return "stream with facecam"
@@ -182,6 +184,8 @@ def kind_of_video(a: Analysis) -> str:
         return "podcast"
     if a.n_stable_faces == 1:
         return "talking head"
+    if a.seen and sum(1 for f in a.seen if f.boxes) >= PEOPLE_SHARE * len(a.seen):
+        return "edited video with people on camera"
     if a.faces_detected and a.scene_cuts_per_min >= SCREEN_CUTS_PER_MIN:
         return "screen recording or slides"
     return "unknown"

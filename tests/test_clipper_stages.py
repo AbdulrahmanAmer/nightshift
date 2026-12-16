@@ -146,7 +146,7 @@ def test_import_to_layout(tmp_home: Path, tmp_path: Path) -> None:
     assert any(c["status"] == "dropped" and c["reasons"] for c in plan)
     lay = ClipLayout.model_validate(ctx.read_json("clip_layout.json"))
     assert lay.per_clip == {"1": "gaming_facecam", "2": "gaming_facecam"}
-    assert "2" in lay.notes and "NS-W402" in lay.notes["2"] and "1" not in lay.notes
+    assert lay.notes == {}  # the model's layout for clip 2 counts for nothing: the picture has a face cam
     assert lay.crops and all(c.region_b is not None for c in lay.crops)
     row = ctx.db.one("SELECT status, template FROM sources WHERE source_id=?", (info["source_id"],))
     assert row is not None and (row["status"], row["template"]) == ("laid_out", "gaming_facecam")
@@ -207,11 +207,11 @@ def test_unconfirmed_rights_are_refused(tmp_home: Path, tmp_path: Path) -> None:
 
 
 @needs_ffmpeg
-def test_explicit_template_without_faces_falls_back_to_center_crop(tmp_home: Path, tmp_path: Path) -> None:
+def test_explicit_template_without_faces_shows_the_whole_frame(tmp_home: Path, tmp_path: Path) -> None:
     ctx = make_job(tmp_path, template="podcast_stacked")
     run_through(ctx, "clip_layout")
     lay = ClipLayout.model_validate(ctx.read_json("clip_layout.json"))
-    assert set(lay.per_clip.values()) == {"center_crop"}
+    assert set(lay.per_clip.values()) == {"whole_frame"}
     assert lay.note is not None and "NS-W402" in lay.note and set(lay.notes) == {"1", "2"}
 
 

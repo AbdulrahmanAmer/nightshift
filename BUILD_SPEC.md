@@ -690,7 +690,7 @@ Outbox `outbox\<slug>\<YYYY-MM-DD>\<job_id>\`: `long\master.mp4 + .json + .txt +
 - `studio channel add|list|edit|validate` · `studio voice list|preview|design|clone`
 - `studio learn --import <csv>` · `studio mark-uploaded <job_id> <long|s<k>> <url>`
 - `studio calibrate --channel <slug> [--n 20]` · `studio calibrate --score <csv>`
-- `studio clip <video> --channel <slug> [--template auto|gaming_facecam|podcast_stacked|podcast_single|talking_head|center_crop] [--max-clips 6] [--min-s 20] [--max-s 60]`
+- `studio clip <video> --channel <slug> [--template auto|gaming_facecam|podcast_stacked|podcast_single|talking_head|center_crop|whole_frame] [--max-clips N, default by length] [--min-s 20] [--max-s 60]`
 - `studio dashboard [--port 8100] [--open]`
 - `ns tune` · `ns verify [--quick]` · `ns doctor [--bundle]` · `ns stop` · `ns gate <milestone>` · `ns update <zip> | --rollback` · `ns backup [--out <zip>]` · `ns restore <zip>`
 
@@ -922,7 +922,7 @@ Takes one long video the owner has rights to (stream VOD, podcast episode, lectu
 | C2 | Audio extract to 16 kHz mono WAV | none | `audio.wav` |
 | C3 | Transcribe with faster-whisper (`distil-large-v3`, VAD filter on, word timestamps) → `transcript.json`; speaker-change heuristic: a new segment after ≥ 1.2 s pause or a question/answer boundary starts a new `speaker` index (visual refinement in C5) | `whisper` | `transcript.json` |
 | C4 | **Select**: `clip_select.md` (thinking on) over the transcript in windows of ≤ 12 min with 2 min overlap (shorter when the story model's context is small); returns candidate moments 20–60 s (configurable) with title, why, score, or none; merge overlaps, snap edges to sentence boundaries from `words`, drop candidates whose text is mostly filler (< 1.6 words/s, less for a speaker whose own pace is slow, or > 40 % filler tokens: `um`, `uh`, `uhm`, `umm`, `er`, `erm`, `like`, D40), drop weak ones (window score < 0.4, judge score < 5 of 10), rank by the judge's score and keep one clip per 4 minutes of video (6 to 40), or the owner's `max_clips`, with ≥ 60 s spacing between clip starts; a few spares replace a clip that fails later | `llama` | `clip_plan.json` |
-| C5 | **Detect**: sample frames at 1 fps inside the chosen ranges (plus 10 frames spread over the whole video for the facecam scan). YuNet face boxes per frame; **facecam scan**: find a stable rectangular region (consistent edges across sampled frames, aspect 4:3–16:9 with a ±0.06 tolerance on the width/height ratio, 5–30 % of frame area, centre in a corner, §19.4, D39) → `facecam`. Template `auto` decides: facecam found → `gaming_facecam`; ≥ 2 stable faces → `podcast_stacked`; 1 stable face → `talking_head`; else `center_crop` | none (CPU) | `clip_layout.json` |
+| C5 | **Detect**: sample frames at 1 fps inside the chosen ranges (plus 10 frames spread over the whole video for the facecam scan). YuNet face boxes per frame; **facecam scan**: find a stable rectangular region (consistent edges across sampled frames, aspect 4:3–16:9 with a ±0.06 tolerance on the width/height ratio, 5–30 % of frame area, centre in a corner, §19.4, D39) → `facecam`. Template `auto` decides: facecam with a face in it → `gaming_facecam`; else per shot of the clip (split at the scene cuts): 2 people → `podcast_stacked`; 1 → `talking_head`; nobody → `whole_frame` | none (CPU) | `clip_layout.json` |
 | C6 | **Captions**: words from the transcript in the clip range → ASS with the channel's caption style (same builder as §7.6 step 4), 2–4 words on screen, active-word highlight | none | `captions\c<k>.ass` |
 | C7 | **Cut + render**: per clip, build one FFmpeg filter graph from the template (below), trim, scale, crop, stack, burn captions, audio `loudnorm` to −14 LUFS, `h264_nvenc`/`libx264`, faststart | NVENC | `clips\c<k>.mp4` |
 | C8 | Clip SEO: `clip_seo.md` → title (≤ 70), description (honest, includes "Clip from: <source title or filename>"), tags, hashtags incl. `#Shorts`; policy text gate checks `misleading_claims`, `metadata_spam`, `real_entities` **on metadata only** (the spoken content is the owner's); on clips `real_entities` flags only links (`http://`, `https://`, `www.`) and `@handles` in the title, the description lines the model wrote, the tags and the hashtags: real names of the owner's guests, games and brands are allowed, and the fixed `Clip from:` line with the creator note after it is never checked (D41) | `llama` | `seo_clips.json`, `policy_text.json` |
@@ -935,13 +935,14 @@ Takes one long video the owner has rights to (stream VOD, podcast episode, lectu
 | `podcast_stacked` | Two speaker crops (face-centred, 1080×960 each) stacked; the speaker currently talking (visual heuristic: largest mouth-region motion in the last 1 s, else the larger face) gets a subtle 2 px border; captions over the lower third | ≥ 2 stable faces |
 | `podcast_single` | One face-centred crop with smooth tracking (box smoothed over 1 s; re-centre only when the face leaves the middle 40 %), full 1080×1920 | ≥ 2 faces but the user picks single |
 | `talking_head` | Same tracked crop as `podcast_single` | 1 stable face |
-| `center_crop` | Centre 9:16 crop over a blurred, darkened full-frame fill | No faces, screen recordings, slides |
+| `center_crop` | Centre 9:16 crop over a blurred, darkened full-frame fill | Only when the user picks it (it cuts the sides off, and the clip report says so) |
+| `whole_frame` | The whole source frame at full canvas width over the same fill (the `clip_center_crop` preset, its panel refitted) | No faces, screen recordings, slides |
 | `screen_plus_cam` | Facecam top (as gaming) + full source frame letterboxed below (for tutorials with a small cam) | User choice |
 
 Each template defines: regions, caption anchor (`y%`), safe margins (top 220 px / bottom 320 px for YouTube UI), and whether to show a 1.2 s title card at 0.0 s (default off; the hook is the speech itself). Caption styles come from `caption_styles.yaml`.
 
 ### 19.4 Detection details
-- **Faces:** `cv2.FaceDetectorYN` with the pinned YuNet ONNX, input resized to 640 px wide, score ≥ 0.8. A face is **stable** when it appears in ≥ 70 % of sampled frames within ±15 % of frame width of a cluster centre.
+- **Faces:** `cv2.FaceDetectorYN` with the pinned YuNet ONNX, input resized to 640 px wide, score ≥ 0.8. A face is **stable** when it appears in ≥ 70 % of sampled frames within ±15 % of frame width of a cluster centre. A clip is framed by the people of each of its shots instead (`ns_studio/clipper/framing.py`): in ≥ 50 % of the shot's sampled frames; faces under 8 % of the frame height and small ones in the outer fifth do not count.
 - **Facecam:** Canny edges on 10 frames spread across the video → accumulate; find axis-aligned rectangles whose four edges persist in ≥ 8/10 frames and that have an **area of 5–30 % of the frame** and an **aspect of 4:3 to 16:9 with a ±0.06 tolerance** (width/height from 1.27 to 1.84), their centre in a corner (the outer 35 % of the frame width and of the frame height); keep the candidate with the most faces detected inside it (then the better edge coverage, then the larger rectangle). If none, `facecam = null`. The 5 % floor is CR-C8-7 (`contracts/CHANGE_REQUESTS.md`): the 320×180 facecam of the test fixture in a 1280×720 frame is 6.25 %, and small overlay cams are common (D39).
 - **Speaking heuristic (podcast_stacked):** for each stable face, mean absolute frame difference inside the lower third of the face box, smoothed over 1 s; the larger value is "speaking". Deferred (D12): audio diarization.
 - Everything here runs on CPU and is tested on synthetic fixtures (`testsrc2` + a drawn rectangle containing a moving ellipse "face").
@@ -955,7 +956,7 @@ Given transcript segments with timestamps, the kind of video (detected or chosen
 - Clips from one source are spaced ≥ 60 s apart and never overlap.
 
 ### 19.7 Errors
-`NS-E405` unsupported source (too long, no audio, unreadable) · `NS-E406` transcription produced < 30 words (silence/music) · `NS-E407` no clip candidates passed the filters · `NS-W402` requested template not applicable (facecam not found), fell back to `center_crop`.
+`NS-E405` unsupported source (too long, no audio, unreadable) · `NS-E406` transcription produced < 30 words (silence/music) · `NS-E407` no clip candidates passed the filters · `NS-W402` requested template not applicable (facecam not found), another layout was used (`whole_frame` when nobody is seen).
 
 ---
 
@@ -1209,7 +1210,7 @@ Nightshift reads these files; it never needs the chat history to produce. Editin
 ### 23.5 Clipper, revised flow (replaces the fixed rules in §19.2 C4–C5 order)
 1. **Analyze with FFmpeg first**: scene cuts (`select='gt(scene,0.3)'`), loudness peaks and silences (`ebur128`, `silencedetect`), aspect and resolution, plus face/facecam detection (§19.4) sampled at 1 fps. Output `analysis.json`.
 2. **Transcribe** (distil-large-v3, words + segments).
-3. **Let the model choose the split**: `clip_select.md` receives the transcript windows *and* `analysis.json` (faces, facecam, scene density, peaks) and returns candidate moments **with a layout per candidate** (one of the format presets) and a reason. Auto layout is therefore a model decision informed by detection, with the §19.4 rules as the fallback when the model's choice is not applicable (`NS-W402`).
+3. **Let the model choose the split**: `clip_select.md` receives the transcript windows *and* `analysis.json` (faces, facecam, scene density, peaks) and returns candidate moments and a reason. The layout is decided by code from the picture (§19.4): the model sees no frame and its answer stays short.
 4. **One clip at a time with a logic judge**: candidates are produced in score order; before rendering each, `clip_judge.md` checks: starts on a complete sentence, ends on a payoff or punchline, understandable without outside context, no cut mid-word (snapped to word timestamps), speech density above the filler threshold, duration in range. Failing candidates are dropped with the reason in `clip_plan.json`; the next is tried, until enough clips passed or candidates run out (`NS-E407` if none). A model answer that cannot be used costs its window or moment, never the job; `clip_report.json` and `clip_report.txt` list every clip kept or left out and why.
 5. Render → QC → SEO → Outbox per clip as in §19.2; the Create page shows each clip appearing as it passes.
 

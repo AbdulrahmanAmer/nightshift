@@ -161,7 +161,7 @@ def test_clip_layout_choice_follows_formats_allowed() -> None:
     assert apply("gaming_facecam", ok, cam, 0, explicit=False, channel="c") == ("gaming_facecam", None)
     # not allowed: the model's pick is replaced by an allowed layout that applies, with an NS-W402 note
     template, note = apply("gaming_facecam", ["clip_center_crop"], cam, 0, explicit=False, channel="c")
-    assert template == "center_crop" and note is not None and note.startswith("NS-W402")
+    assert template == "whole_frame" and note is not None and note.startswith("NS-W402")
     # the section 19.4 auto choice wins when it is allowed
     both = ["clip_talking_head", "clip_center_crop"]
     assert apply("podcast_stacked", both, None, 1, explicit=False, channel="c")[0] == "talking_head"
