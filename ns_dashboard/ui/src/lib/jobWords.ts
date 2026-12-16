@@ -30,3 +30,13 @@ export function jobNow(j: JobLike, lastStage: string | null): JobNow {
   if (wait) return { state: "gpu_wait", label: "Waiting for the GPU", cancelling: false, ...(wait[1] ? { note: `Held by ${ownerWords(wait[1])}` } : {}) };
   return { state: "working", label: stageWords(j.stage), cancelling: false };
 }
+
+export interface JobErrorView { code: string | null; /** Why the text below is what it is, for the two failures the engine did not name (job_failed, unavailable). */ explain: string | null; hint: string | null }
+/** The parts of a failed job's card. The code is always shown (job_failed is the one a person quotes when asking for help); the engine's own hint is shown as it is, and
+ *  a failure with no code of its own (job_failed: an exception nobody expected) gets one true sentence about what to do. Nothing is made up about the cause. */
+export function jobErrorView(j: { result?: { error?: { code?: string; hint?: string | null } } | null }): JobErrorView {
+  const e = j.result?.error; const code = e?.code || null;
+  const explain = code === "job_failed" ? "Nightshift did not expect this error. This is exactly what it reported" : code === "unavailable" ? "A part Nightshift needs is not available in this install" : null;
+  const hint = e?.hint || (explain ? "Make a diagnostics report with the button below and keep it with the text above" : null);
+  return { code, explain, hint };
+}

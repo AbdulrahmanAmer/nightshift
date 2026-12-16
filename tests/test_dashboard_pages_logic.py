@@ -246,3 +246,27 @@ console.log(JSON.stringify({
     assert got["both"]["state"] == "cancelling"
     assert got["queued"] == {"state": "queued", "label": "Waiting for the engine", "cancelling": False}
     assert got["scheduled"] == "scheduled"
+
+
+# ---------------------------------------------------------------- 09-08 a raw failure shows its code and says what to do
+
+def test_a_raw_failure_shows_its_code_and_is_explained(tmp_path: Path):
+    got = run_ts(tmp_path, 'import { jobErrorView } from "@/lib/jobWords";' + JOB + """
+const failed = (error: any, message: string) => job({ status: "failed", stage: "voice", message, result: error === undefined ? null : { error } });
+console.log(JSON.stringify({
+  raw: jobErrorView(failed({ code: "job_failed", hint: null }, "KeyError: 'voice'")),
+  unavailable: jobErrorView(failed({ code: "unavailable", hint: null }, "the voice maker is not installed")),
+  known: jobErrorView(failed({ code: "NS-E312", hint: "Use a longer recording" }, "That recording is too short")),
+  knownNoHint: jobErrorView(failed({ code: "NS-E201", hint: null }, "GPU still held")),
+  noResult: jobErrorView(failed(undefined, "Stopped")),
+}));
+""")
+    raw = got["raw"]
+    assert raw["code"] == "job_failed", "the code of a raw failure must not be hidden"
+    assert raw["explain"] == "Nightshift did not expect this error. This is exactly what it reported"
+    assert raw["hint"] == "Make a diagnostics report with the button below and keep it with the text above"
+    assert got["unavailable"]["code"] == "unavailable"
+    assert got["unavailable"]["explain"] == "A part Nightshift needs is not available in this install"
+    assert got["known"] == {"code": "NS-E312", "explain": None, "hint": "Use a longer recording"}
+    assert got["knownNoHint"] == {"code": "NS-E201", "explain": None, "hint": None}
+    assert got["noResult"] == {"code": None, "explain": None, "hint": None}
