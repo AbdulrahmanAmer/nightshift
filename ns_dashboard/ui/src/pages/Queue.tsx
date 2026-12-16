@@ -11,7 +11,7 @@ import { api } from "../lib/api";
 import { dayInline, doneWords, MAKES_VIDEO, fmtClock, fmtDay, fmtDur, fmtWhen, kindLabel, nightComes, plural, stageWords, stoppedAt, store } from "../lib/format";
 import type { ChannelSummary, InterruptedJob, Job, LeftForTime, MorningNote, Output, OutputDetail, Run } from "../lib/types";
 import { cx } from "../ui/kit";
-import { jobNow, ownerWords } from "../lib/jobWords";
+import { jobNow, ownerWords, visibleEvents } from "../lib/jobWords";
 import { JobError } from "../ui/JobError";
 import { LoadFailure } from "../ui/LoadFailure";
 import { Scene } from "../visuals/Scene";
@@ -330,10 +330,10 @@ function Review({ o, items, tab, onTab, onPick, onChanged, channelName }: { o: O
 
 function JobEvents({ jobs, load, channelName, className, onReview }: { jobs: Job[]; load: { error: string | null; loading: boolean; reload: () => void }; channelName: (s?: string | null) => string; className?: string; onReview: () => void }) {
   const { ask, go, toast } = useApp();
-  // Dismissed events are hidden in this browser only (there is no server-side dismiss).
-  const [hidden, setHidden] = useState<string[]>(() => store.get<string[]>("ns-dismissed-events", []));
-  const dismiss = (id: string) => setHidden((h) => { const n = [...h, id].slice(-50); store.set("ns-dismissed-events", n); return n; });
-  const events = jobs.filter((j) => !["queued", "running"].includes(j.status) && !hidden.includes(j.job_id)).slice(0, 3);
+  // Dismissing is the server's (`dismissed_at`), the same as Create's Hide and the bell. What this browser hid before that stays hidden.
+  const [legacy] = useState<string[]>(() => store.get<string[]>("ns-dismissed-events", []));
+  const dismiss = async (id: string) => { try { await api.post(`/jobs/${encodeURIComponent(id)}/dismiss`); load.reload(); } catch (e: any) { toast(e.message, "bad"); } };
+  const events = visibleEvents(jobs, legacy).slice(0, 3);
   return (
     <Card as="section" aria-labelledby="q-events" className={cx("self-stretch overflow-visible", className)}>
       <CardHeader id="q-events" title="Job events" actions={<Button variant="ghost" size="sm" leadingIcon="scenes" onClick={() => go("#/create")}>All jobs</Button>} />

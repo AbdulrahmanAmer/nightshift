@@ -40,3 +40,8 @@ export function jobErrorView(j: { result?: { error?: { code?: string; hint?: str
   const hint = e?.hint || (explain ? "Make a diagnostics report with the button below and keep it with the text above" : null);
   return { code, explain, hint };
 }
+
+/** The jobs worth telling the owner about: the finished and stopped ones the server has not marked dismissed (`dismissed_at`, set by POST /jobs/{id}/dismiss: one list for the Queue, the bell and Create's Earlier).
+ *  `legacyHidden` is what this browser hid before the server kept it (localStorage `ns-dismissed-events`): still hidden, never written again. */
+export const visibleEvents = <J extends { job_id: string; status: string; dismissed_at?: string | null }>(jobs: J[], legacyHidden: string[] = []): J[] =>
+  jobs.filter((j) => !["queued", "running"].includes(j.status) && !j.dismissed_at && !legacyHidden.includes(j.job_id));

@@ -270,3 +270,32 @@ console.log(JSON.stringify({
     assert got["known"] == {"code": "NS-E312", "explain": None, "hint": "Use a longer recording"}
     assert got["knownNoHint"] == {"code": "NS-E201", "explain": None, "hint": None}
     assert got["noResult"] == {"code": None, "explain": None, "hint": None}
+
+
+# ---------------------------------------------------------------- 09-11 dismissing is the server's
+
+def test_a_job_the_server_says_is_dismissed_is_hidden_everywhere_and_a_live_one_never_shows(tmp_path: Path):
+    got = run_ts(tmp_path, 'import { visibleEvents } from "@/lib/jobWords";' + JOB + """
+const jobs = [
+  job({ job_id: "a", status: "failed" }),
+  job({ job_id: "b", status: "done", dismissed_at: "2026-12-16T07:00:00Z" }),
+  job({ job_id: "c", status: "running" }),
+  job({ job_id: "d", status: "queued" }),
+  job({ job_id: "e", status: "cancelled" }),
+  job({ job_id: "f", status: "done" }),
+];
+console.log(JSON.stringify({
+  server: visibleEvents(jobs).map((j: any) => j.job_id),
+  legacy: visibleEvents(jobs, ["f"]).map((j: any) => j.job_id),
+}));
+""")
+    assert got["server"] == ["a", "e", "f"], "dismissed_at hides a job in the bell and in Job events alike"
+    assert got["legacy"] == ["a", "e"], "an event hidden in this browser before the server kept it stays hidden"
+
+
+def test_the_queue_and_the_bell_dismiss_through_the_server():
+    """Wiring: the browser-only list is no longer written, the server's dismiss is called, and both places read dismissed_at."""
+    queue = (SRC / "pages" / "Queue.tsx").read_text(encoding="utf-8")
+    shell = (SRC / "shell" / "Shell.tsx").read_text(encoding="utf-8")
+    assert "/dismiss`" in queue and "store.set(\"ns-dismissed-events\"" not in queue
+    assert "visibleEvents(" in queue and "visibleEvents(" in shell
