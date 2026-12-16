@@ -338,6 +338,7 @@ class ChaptersCriticStage:
                         )  # fmt: skip
                         raise length_failure(text, budget, f"chapter {ch['n']} ", repairs, every)
                     repairs += 1
+                    settled = True  # it met the bar: changing its length does not send it back to rewriting
                     text = repair_length(
                         ctx, text, budget, attempt=repairs, chapter={"n": ch["n"], "title": ch["title"]},
                         beats=beats_of.get(ch["n"], []), log_fields={"chapter": ch["n"]},

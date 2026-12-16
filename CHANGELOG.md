@@ -13,6 +13,11 @@ All notable changes to Nightshift are recorded here. The format follows
 - The dashboard's header names what is not real: fake engines, a fake voice, placeholder footage or a test copy.
 
 ### Changed
+- A long story is planned with its people, places, fixed facts and planted details, and every chapter's writer is
+  shown the whole plan and a good example. An editor reads the plan before anything is written, and its problems are
+  solved in one more planning.
+- The critic decides on the whole story: one weak middle chapter no longer ends the job.
+- The story model is told what a channel's labels mean ("slow burn", "reverse reveal").
 - `studio run --fake-services=tts` (or any other single service) leaves the other engines real: they are started and
   swapped on the card as in a normal run.
 - `dev/prove.py` works on any PC without naming its tools and its lock.

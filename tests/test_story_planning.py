@@ -11,9 +11,10 @@ from typing import Any
 import pytest
 
 from ns_common.errors import NsError
+from ns_common.textstats import word_count
 from ns_studio.stages import REGISTRY
 from ns_studio.text import prompts as P
-from tests.test_story_robust import BAD, FIXTURES_LLM, GOOD, ScriptedLlm, _calls, _chapter, _master
+from tests.test_story_robust import BAD, FIXTURES_LLM, GOOD, ScriptedLlm, _calls, _chapter, _cut, _master
 
 PLAN = json.loads((FIXTURES_LLM / "long_plan.json").read_text(encoding="utf-8"))
 PROBLEM = {"chapter": 3, "problem": "Nothing changes in chapter 3.", "fix": "Let her lose the key."}
@@ -89,6 +90,18 @@ def test_a_weak_chapter_goes_on_in_its_best_version_and_the_whole_story_decides(
     assert report["chapters"][0]["avg"] < 8 <= report["whole"]["avg"] == report["critic_avg"]
     last = _calls(ctx, "critic")[-1]["user"]
     assert "a whole story of 5 chapters" in last and _chapter(5).split("\n")[0] in last
+
+
+def test_a_chapter_that_met_the_bar_is_not_rewritten_again_for_the_score_after_its_length_repair(
+    tmp_home: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Seen on the real model: 8.0, then 7.3 after the length repair, then a third rewriting for nothing."""
+    ctx = _master(monkeypatch, tmp_home)
+    short = _cut(_chapter(1), 210)
+    ctx.services.llm = ScriptedLlm({"revise": [short]}, overrides={"critic": [BAD, GOOD, BAD, *[GOOD] * 5]})
+    REGISTRY["chapters_critic"].run(ctx)
+    assert len(_calls(ctx, "revise")) == 1
+    assert 247 <= word_count(ctx.read_json("story_revised.json")["chapters"][0]["text"]) <= 371
 
 
 def test_a_middle_chapter_is_not_judged_by_its_hook(tmp_home: Path, monkeypatch: pytest.MonkeyPatch):
