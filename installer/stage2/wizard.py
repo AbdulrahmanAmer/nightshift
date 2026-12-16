@@ -194,9 +194,11 @@ class Wizard:
                 ctx.log.error(
                     "stage_error", failure.message, step=step.id, code=failure.code, detail=failure.detail
                 )
-                if isinstance(exc, NsError) and exc.code.startswith("NS-W"):
+                if isinstance(exc, NsError) and exc.code in step.warning_codes:
+                    # a warning the step names as one it may end with (10a-05): said as a warning, setup goes on,
+                    # and the step is not "done": the next run does it again
                     ctx.warn(exc.code, exc.detail)
-                    ctx.state.mark(step.id, "done")
+                    ctx.state.mark(step.id, "pending", error=f"{exc.code}: {exc.detail}")
                     ui.step_status(step.id, "warning", step.title, exc.code)
                     self._current = None
                     return None

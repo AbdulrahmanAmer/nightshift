@@ -24,6 +24,10 @@ class Step(ABC):
     #: finished (a run that dies half way must not leave them true) and the flags of later steps that its work
     #: makes untrue (``smoke`` after anything the smoke test would test). Set again by the step at its end.
     clears_on_run: tuple[str, ...] = ()
+    #: The ``NS-W`` codes this step may end with: the step is then shown as a warning, setup goes on and the
+    #: step is not recorded as done, so the next run tries it again. Any other code a step raises, an ``NS-W``
+    #: code included, is a failure (Retry, Skip or Quit): the product cannot run without that step's result.
+    warning_codes: tuple[str, ...] = ()
 
     def skip_reason(self, ctx: StepContext) -> str | None:
         """Return a reason when this step does not apply (it is then recorded as skipped)."""

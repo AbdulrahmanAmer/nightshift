@@ -40,11 +40,12 @@ class V01Samples(Step):
     id = "v01_samples"
     title = "Test samples"
     optional = True
+    warning_codes = ("NS-W403",)
     clears_on_run = ("samples",)
 
     def check(self, ctx: StepContext) -> bool:
-        """True once the step ran (a failed attempt is not repeated on resume)."""
-        return ctx.flag("samples") in ("done", "failed")
+        """True once the samples were made; a failed attempt (NS-W403) is tried again on the next run."""
+        return ctx.flag("samples") == "done"
 
     def run(self, ctx: StepContext) -> None:
         """Voice first, then the render; raise NS-W403 at the end if either failed."""

@@ -94,4 +94,4 @@ def test_a_failing_voice_command_ends_in_the_warning_ns_w403(tmp_path: Path):
         assert e.code == "NS-W403" and "voice sample" in e.detail and "test render" in e.detail
     else:
         raise AssertionError("expected NS-W403")
-    assert ctx.flag("samples") == "failed" and step.check(ctx)         # a failed attempt is not repeated
+    assert ctx.flag("samples") == "failed" and not step.check(ctx)     # a failed attempt is tried again (10a-05)
