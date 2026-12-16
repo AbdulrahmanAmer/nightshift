@@ -137,7 +137,7 @@ def test_a_draft_that_is_too_long_is_written_again_shorter_and_never_scored(tmp_
     assert ctx.read_json("story.json")["text"] == texts[1] and len(llm.named("critic")) == 1
     asked = int(re.search(r"in about (\d+) words", llm.named("story_draft")[1]["user"]).group(1))
     assert asked < budget.words                       # it wrote 60 words too many: it is asked for fewer
-    assert llm.named("revise") == [] and llm.named("expand") == []
+    assert llm.named("revise") == [] and llm.named("scene_edit") == []
 
 
 def test_a_weak_draft_is_followed_by_a_new_one_not_by_a_rewrite(tmp_home: Path):

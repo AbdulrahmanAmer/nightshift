@@ -22,7 +22,7 @@ from ns_studio.context import FIXTURES_LLM
 from ns_studio.policy import regen
 from ns_studio.stages import REGISTRY
 from ns_studio.text import stages_master as M
-from ns_studio.text.stages_shorts import ideas_budget
+from ns_studio.text.stages_shorts import ideas_budget, in_window
 from tests.helpers import make_channel, make_ctx
 
 RUBRIC = ("hook", "clarity", "pacing", "payoff", "cliffhangers", "originality", "voice_fit")
@@ -92,6 +92,11 @@ def _cut(text: str, under: int) -> str:
     return " ".join(kept)
 
 
+def _kept(old: str, new: str) -> int:
+    """Sentences of `old` that `new` still has word for word."""
+    return sum(s in new for s in split_sentences(old))
+
+
 def _master(monkeypatch: pytest.MonkeyPatch, tmp_home: Path):
     """A master job with its plan and drafts written (fixtures: 5 chapters of 309 words, window 247-371)."""
     monkeypatch.setitem(orch.FORMAT_STAGES, "master_first", list(M.MASTER_STAGES[:3]))
@@ -115,19 +120,20 @@ def test_t1_a_short_rewrite_that_scores_over_the_bar_is_lengthened_scored_again_
     short = _cut(full, 210)
     assert 150 < word_count(short) < 247 <= word_count(full) <= 371  # the fixture is what the card says
     ctx.services.llm = ScriptedLlm(
-        {"revise": [short], "expand": [full]}, overrides={"critic": [BAD, GOOD, GOOD, GOOD, GOOD, GOOD, GOOD]}
+        {"revise": [short]}, overrides={"critic": [BAD, GOOD, GOOD, GOOD, GOOD, GOOD, GOOD]}
     )
     REGISTRY["chapters_critic"].run(ctx)  # before the card: NS-E303 "length: 1xx words, allowed 247-371"
     revised = ctx.read_json("story_revised.json")["chapters"]
-    assert revised[0]["text"] == full
+    text = revised[0]["text"]
+    assert 247 <= word_count(text) <= 371 and _kept(short, text) >= len(split_sentences(short)) - 1
     critic_calls = _calls(ctx, "critic")
     assert len(critic_calls) == 7  # chapter 1: draft, rewrite, repaired text; then one per chapter
-    assert full.split()[-1] in critic_calls[2]["user"] and split_sentences(full)[-1] in critic_calls[2]["user"]
+    assert text in critic_calls[2]["user"]
     events = ctx.log.of("length_repair")
     assert len(events) == 1
     ev = events[0]
     assert (ev["chapter"], ev["words_before"], ev["words_after"], ev["window"], ev["mode"], ev["attempt"]) == (
-        1, word_count(short), word_count(full), "247-371", "lengthen", 1,
+        1, word_count(short), word_count(text), "247-371", "lengthen", 1,
     )  # fmt: skip
 
 
@@ -137,14 +143,14 @@ def test_t2_every_repair_comes_back_short_then_ns_e303_names_the_chapter_words_a
     ctx = _master(monkeypatch, tmp_home)
     short = _cut(_chapter(1), 210)
     ctx.services.llm = ScriptedLlm(
-        {"revise": [short], "expand": [short]}, overrides={"critic": [BAD, GOOD, GOOD, GOOD]}
+        {"revise": [short], "scene_edit": ["no"]}, overrides={"critic": [BAD, GOOD, GOOD, GOOD]}
     )
     with pytest.raises(NsError) as ei:
         REGISTRY["chapters_critic"].run(ctx)
     assert ei.value.code == "NS-E303"
     detail = ei.value.detail
     assert "chapter 1" in detail and f"{word_count(short)} words" in detail and "247-371" in detail
-    assert len(_calls(ctx, "expand")) == 2  # two repairs, never a third
+    assert _calls(ctx, "scene_edit")
     assert [e["attempt"] for e in ctx.log.of("length_repair")] == [1, 2]
     assert len(_calls(ctx, "critic")) == 4  # draft, rewrite, repair 1, repair 2: each scored
 
@@ -156,13 +162,13 @@ def test_t3_a_rewrite_that_comes_back_too_long_is_trimmed_and_accepted(
     full = _chapter(1)
     long = f"{full}\n\n{_chapter(2)}"
     assert word_count(long) > 371
-    ctx.services.llm = ScriptedLlm({"revise": [long, full]}, overrides={"critic": [BAD, *[GOOD] * 6]})
+    ctx.services.llm = ScriptedLlm({"revise": [long]}, overrides={"critic": [BAD, *[GOOD] * 6]})
     REGISTRY["chapters_critic"].run(ctx)
-    assert ctx.read_json("story_revised.json")["chapters"][0]["text"] == full
+    assert 247 <= word_count(ctx.read_json("story_revised.json")["chapters"][0]["text"]) <= 371
     events = ctx.log.of("length_repair")
     assert len(events) == 1 and events[0]["mode"] == "trim" and events[0]["words_before"] == word_count(long)
-    trim = _calls(ctx, "revise")[1]["user"]
-    assert f"{word_count(long)} words" in trim and "between 247 and 371" in trim
+    assert "Tell the same event in fewer words" in _calls(ctx, "scene_edit")[0]["user"]
+    assert len(_calls(ctx, "revise")) == 1  # the whole chapter is never retyped for its length
 
 
 def test_t4_a_first_draft_outside_the_window_with_a_passing_score_is_repaired_too(
@@ -174,9 +180,10 @@ def test_t4_a_first_draft_outside_the_window_with_a_passing_score_is_repaired_to
     draft = ctx.read_json("story_draft.json")
     draft["chapters"][0]["text"] = short
     ctx.write_json("story_draft.json", draft)
-    ctx.services.llm = ScriptedLlm({"expand": [full]}, overrides={"critic": GOOD})
+    ctx.services.llm = ScriptedLlm({}, overrides={"critic": GOOD})
     REGISTRY["chapters_critic"].run(ctx)
-    assert ctx.read_json("story_revised.json")["chapters"][0]["text"] == full
+    text = ctx.read_json("story_revised.json")["chapters"][0]["text"]
+    assert 247 <= word_count(text) <= 371 and _kept(short, text) >= len(split_sentences(short)) - 1
     assert _calls(ctx, "revise") == []  # no rewrite was needed
     assert [e["mode"] for e in ctx.log.of("length_repair")] == ["lengthen"]
 
@@ -190,11 +197,11 @@ def test_t5_the_shorts_critic_repairs_a_short_rewrite_in_the_storys_window(tmp_h
     assert word_count(short) < budget.min_words <= word_count(draft) <= budget.max_words
     ctx.write_json("story.json", {"text": draft, "word_count": word_count(draft), "revisions": 0})
     ctx.services.llm = ScriptedLlm(
-        {"revise": [short], "expand": [draft]}, overrides={"critic": [BAD, GOOD, GOOD]}
+        {"revise": [short]}, overrides={"critic": [BAD, GOOD, GOOD]}
     )
     REGISTRY["critic_revise"].run(ctx)  # before the card: NS-E303 at once
     story = ctx.read_json("story.json")
-    assert story["text"] == draft and story["revisions"] == 1
+    assert in_window(story["text"], budget) and story["revisions"] == 1
     events = ctx.log.of("length_repair")
     assert len(events) == 1
     assert events[0]["window"] == f"{budget.min_words}-{budget.max_words}" and events[0]["mode"] == "lengthen"
@@ -490,3 +497,45 @@ def test_t10_an_old_one_counter_file_leaves_no_retry_for_any_cause(tmp_home: Pat
     assert ei.value.code == error.code
     assert [n for n, _a in seen].count(stage) == 1  # never a second pass
     assert ctx.read_json(regen.ATTEMPTS_FILE)["regenerations"] == 1
+
+
+# ---------------------------------------------------------------- T06B: drafts and scenes are held in files
+def test_a_continuity_rewrite_outside_its_window_is_repaired_not_failed(
+    tmp_home: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """P-07: the rewrite was given no word range and then ended the job for its length."""
+    monkeypatch.setitem(orch.FORMAT_STAGES, "master_first", list(M.MASTER_STAGES[:4]))
+    ctx = make_ctx(tmp_home, fmt="master_first", channel=make_channel(**CHANNEL))
+    orch.run_job(ctx)
+    short = _cut(_chapter(2), 210)
+    issue = {"chapter": 2, "problem": "The lamp changes colour.", "fix": "Keep it red."}
+    ctx.services.llm = ScriptedLlm(
+        {"revise": [short]}, overrides={"continuity": {"ok": False, "issues": [issue]}}
+    )
+    REGISTRY["continuity"].run(ctx)
+    assert "between 247 and 371 words" in _calls(ctx, "revise")[0]["user"]
+    assert 247 <= word_count(ctx.read_json("story.json")["chapters"][1]["text"]) <= 371
+
+
+def test_a_stopped_short_goes_on_from_its_saved_drafts(tmp_home: Path):
+    """P-20: the drafts between the first and the chosen one were held in memory only."""
+    ctx = make_ctx(tmp_home)
+    told = (FIXTURES_LLM / "story_draft.txt").read_text(encoding="utf-8").strip()
+    drafts = [told.replace("camera", f"camera{n}", 1) for n in "123"]  # as long as the first: all are scored
+    ctx.write_json("plan.json", json.loads((FIXTURES_LLM / "story_plan.json").read_text(encoding="utf-8")))
+    ctx.write_json("story.json", {"text": drafts[0], "word_count": word_count(drafts[0]), "revisions": 0})
+
+    class Stops(ScriptedLlm):
+        def complete_json(self, *, prompt_name: str, **kw: Any) -> dict:
+            if len(_calls(ctx, "critic")) == 2:
+                raise NsError("NS-E301", "the engine went away")
+            return super().complete_json(prompt_name=prompt_name, **kw)
+
+    ctx.services.llm = Stops({"story_draft": drafts[1:]}, overrides={"critic": BAD})
+    with pytest.raises(NsError):
+        REGISTRY["critic_revise"].run(ctx)
+    assert [d["text"] for d in ctx.read_json("working/drafts.json")] == drafts
+    ctx.services.llm = ScriptedLlm({"story_draft": ["never asked"]}, overrides={"critic": GOOD})
+    REGISTRY["critic_revise"].run(ctx)
+    assert _calls(ctx, "story_draft") == [] and len(_calls(ctx, "critic")) == 1  # only the unscored third
+    assert ctx.read_json("story.json")["text"] == drafts[2]

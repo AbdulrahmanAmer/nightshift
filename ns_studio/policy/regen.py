@@ -56,7 +56,7 @@ REGEN_FROM: dict[str, tuple[str, ...]] = {
     "NS-E606": ("seo", "seo_long", "ideas"),
     "NS-E607": ("shorts_select", "shorts_plan", "ideas"),
     "NS-E611": ("clips", "visual_plan", "ideas"),
-    "NS-E612": ("expand", "chapters_draft", "draft", "plan", "long_plan", "ideas"),
+    "NS-E612": ("chapters_draft", "draft", "plan", "long_plan", "ideas"),
     "NS-E613": ("clips", "visual_plan", "ideas"),
     "NS-E614": ("voice", "render", "ideas"),
     # J3 step 2 failures that are not policy gates. No candidate in the plan (the owner's own script, a series

@@ -43,6 +43,7 @@ from ns_studio.text.validators import (
     raise_if,
     validate_story,
 )
+from ns_studio.text.working_story import DEFAULT_SCENES, WorkingStory, fit_length
 from ns_studio.voice_wpm import job_wpm
 
 __all__ = [
@@ -241,28 +242,18 @@ def repair_length(
 ) -> str:
     """One length repair of `text`, which is outside the window of `budget` (S2); returns the new text.
 
-    Too short: `expand.md` inserts about the missing words (to the budget's target) and keeps every
-    sentence. Too long: `revise.md` with one fix, to cut about the surplus words, and the window (S1). An
-    empty answer leaves the text as it was (the repair is spent all the same). One `length_repair` event
-    (S6). The caller scores the result with the critic again: the bar and the window must both hold.
+    The text is held in scenes in `working/<text>.json` and edited one scene at a time by `fit_length`
+    (`scene_edit.md`) until it is inside its window or no edit brings it closer; every other scene stays word
+    for word. One `length_repair` event (S6). The caller scores the result with the critic again: the bar and
+    the window must both hold.
     """
     before = word_count(text)
-    if before < budget.min_words:
-        mode = "lengthen"
-        add_words = max(1, max(budget.words, budget.min_words) - before)
-        new = call_text(
-            ctx, "expand", chapter=chapter, beats=beats, add_words=add_words, chapter_text=text
-        ).strip()
-    else:
-        mode = "trim"
-        cut = max(1, before - min(budget.words, budget.max_words))
-        fix = (
-            f"The text is {before} words; cut about {cut} words so it is between {budget.min_words} and "
-            f"{budget.max_words} words. Remove repeated or slow sentences; keep every plot beat and the "
-            "last line."
-        )
-        new = call_text(ctx, "revise", story=text, fixes=[fix], **window_vars(text, budget)).strip()
-    text = new or text
+    mode = "lengthen" if before < budget.min_words else "trim"
+    name = "story" if log_fields.get("chapter") is None else f"c{chapter['n']}"
+    story = WorkingStory.hold(text, len(beats) or DEFAULT_SCENES, ctx.file(f"working/{name}.json"))
+    edits = fit_length(ctx, story, budget, beats)
+    new = story.text if edits else text
+    text = new
     ctx.log.warn(
         "length_repair",
         f"the text was outside its window: {mode}",
@@ -271,6 +262,7 @@ def repair_length(
         words_after=word_count(text),
         window=f"{budget.min_words}-{budget.max_words}",
         mode=mode,
+        edits=edits,
         attempt=attempt,
         job_id=ctx.job_id,
     )
@@ -624,12 +616,29 @@ def write_draft(ctx: JobContext, plan: dict[str, Any], budget: Budget, ask: floa
     return call_text(ctx, "story_draft", plan=plan, budget=budget).strip()
 
 
+#: The drafts of a Short's plan and the critic's answer to each, in the order they were written (P-20).
+DRAFTS_FILE = "working/drafts.json"
+
+
+def _saved_drafts(ctx: JobContext, first: str) -> list[dict[str, Any]]:
+    """The drafts an earlier, stopped run of the stage saved, when they began with the same draft."""
+    try:
+        saved = ctx.read_json(DRAFTS_FILE)
+        if saved[0]["text"] == first and all(isinstance(d["text"], str) and "critique" in d for d in saved):
+            return list(saved)
+    except (OSError, ValueError, KeyError, IndexError, TypeError):
+        pass
+    ctx.subdir("working")
+    return []
+
+
 def best_draft(
     ctx: JobContext, text: str, budget: Budget, check: Callable[[str], list[Violation]]
 ) -> Scored | None:
     """Up to `MAX_SCORED_DRAFTS` drafts of the same plan, `text` first: the first that meets the bar, else the
     best; None when none kept the rules (`check`), or when there is no plan to write another from.
 
+    Every draft is saved with its score (`DRAFTS_FILE`) as it comes, so a stopped job goes on from them.
     A draft outside its window is not scored, and corrects what the next is asked for by how far it missed.
     The style rules are settled later (`polish_style`). A writer that repeats itself word for word (the
     stand-in) ends it."""
@@ -640,15 +649,23 @@ def best_draft(
     best: Scored | None = None
     seen: set[str] = set()
     ask, scored = 1.0, 0
+    kept = _saved_drafts(ctx, text)
     for n in range(1, MAX_DRAFTS + 1):
         seen.add(text)
+        if n > len(kept):
+            kept.append({"text": text, "critique": None})
+            ctx.write_json(DRAFTS_FILE, kept)
         broken = check(text)
         ctx.log.info(
             "draft", n=n, words=word_count(text), asked=round(budget.words * ask),
             kept=not must_fix(broken), broken=[str(v) for v in broken][:3], job_id=ctx.job_id,
         )  # fmt: skip
         if not must_fix(broken):
-            critique = call_json(ctx, "critic", story=text, banned=load_banned())
+            critique = kept[n - 1]["critique"]
+            if critique is None:
+                critique = call_json(ctx, "critic", story=text, banned=load_banned())
+                kept[n - 1]["critique"] = critique
+                ctx.write_json(DRAFTS_FILE, kept)
             this = Scored(text, critique, *critic_numbers(critique))
             ctx.log.info("critic", avg=this.avg, low=this.low, attempt=scored, job_id=ctx.job_id)
             scored += 1
@@ -660,7 +677,7 @@ def best_draft(
             ask = min(1.5, max(0.5, ask * budget.words / max(1, word_count(text))))
         if scored >= MAX_SCORED_DRAFTS or n == MAX_DRAFTS:
             break
-        text = write_draft(ctx, plan, budget, ask)
+        text = kept[n]["text"] if n < len(kept) else write_draft(ctx, plan, budget, ask)
         if text in seen:
             break
     return best
