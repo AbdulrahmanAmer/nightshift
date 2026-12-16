@@ -12,6 +12,10 @@ until the next run, which probes CUDA again and switches back when it passes; on
 a CPU that cannot transcribe either stops the install (NS-E411). Checks are matched on the real names
 `ns verify` reports (`ns_supervisor.check_names`). `ns verify --quick` has no MTP check: whether MTP is kept
 is decided by `ns tune` (s06), so there is no MTP branch here.
+
+After a pass, ``ns verify --voices`` makes, hears and removes one designed and one cloned voice: a fresh
+install has none of either, so nothing else would load their models before the owner's first own voice. What
+fails there is a warning of the same kind; it never changes the voice engine and never stops setup.
 """
 
 from __future__ import annotations
@@ -33,6 +37,7 @@ from installer.stage2.whisper_probe import transcribe_probe
 from ns_common import ports, vcruntime
 from ns_common.avblock import looks_blocked
 from ns_supervisor import check_names as names
+from ns_supervisor import ownvoices
 from ns_supervisor.health_cfg import timeout_for_drive, write_health_timeout
 from ns_supervisor.services import DASHBOARD_PORT
 
@@ -176,6 +181,20 @@ def voice_warning_sentences(rows: list[dict[str, Any]] | None) -> list[str]:
             if str(r.get("name", "")).lower() in mine and r.get("log")]
 
 
+def own_voice_sentences(ctx: StepContext) -> list[str]:
+    """Run ``ns verify --voices``; one sentence per voice that did not work."""
+    report = ownvoices.report_path(ctx.paths)
+    report.unlink(missing_ok=True)      # never the answer of an earlier run
+    ctx.ui.say("Testing a designed and a cloned voice (a few minutes) ...")
+    res = ctx.run_tool("ns", ["verify", "--voices"], timeout=3600)
+    try:
+        checks = json.loads(report.read_text(encoding="utf-8"))["checks"]
+        return [str(c["log"]) for c in checks if not c["passed"]]
+    except (OSError, ValueError, KeyError, TypeError):
+        tail = res.text.strip()[-300:]
+        return [f"the test of designed and cloned voices gave no report (exit {res.returncode}): {tail}"]
+
+
 def failing(report: dict[str, bool], prefix: str) -> bool:
     """True when any check of the area ``prefix`` (for example ``names.TTS_PREFIX``) failed."""
     return any(name.startswith(prefix) and not ok for name, ok in report.items())
@@ -245,6 +264,8 @@ class S08Smoke(Step):
         self._check_whisper(ctx, whisper_load_failed)
         if ctx.ensure_answers().install_code and ctx.paths.opencode_file.exists():
             confirm_local_code(ctx)              # needs the opencode.json that s07 wrote
+        if not ctx.dev_mode:                     # (a dev install has a fake voice)
+            voice_warnings += own_voice_sentences(ctx)
         for sentence in voice_warnings:     # said, logged and kept for install-report.json; setup goes on
             ctx.ui.say(f"  ! {sentence}", style="yellow")
             ctx.log.warn("voice_did_not_speak", sentence)

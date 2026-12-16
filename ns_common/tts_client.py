@@ -11,7 +11,7 @@ import numpy as np
 from ns_common.errors import NsError
 from ns_common.pacing import pause_plan
 from ns_common.textstats import word_count
-from ns_common.tts_timeout import batch_timeout_s
+from ns_common.tts_timeout import VOICE_MAKE_TIMEOUT_S, batch_timeout_s
 
 
 @dataclass(frozen=True)
@@ -189,6 +189,35 @@ class TtsClient:
         body = r.json()
         files = [TtsFile(f["id"], Path(f["path"]), float(f["seconds"])) for f in body["files"]]
         return TtsBatch(files, read_stamps(body.get("stamps")))
+
+    def _make(self, kind: str, body: dict[str, Any]) -> None:
+        """A new voice in the service's library; every refusal is coded, an absent model named
+        (`data["missing_model"]`)."""
+        try:
+            r = self.client.post(f"{self.base_url}/v1/voices/{kind}", json=body, timeout=VOICE_MAKE_TIMEOUT_S)
+        except httpx.TimeoutException as e:
+            raise self._late(f"{kind}: no voice after {VOICE_MAKE_TIMEOUT_S:.0f}s", e) from e
+        except httpx.HTTPError as e:
+            raise NsError("NS-E310", f"voice service: {e}") from e
+        if r.status_code < 400:
+            return
+        try:
+            answer = r.json()
+        except ValueError:
+            answer = {}
+        code = str(answer.get("error")) if answer.get("error") in _SERVICE_CODES else "NS-E310"
+        missing = answer.get("missing_model")
+        detail = str(answer.get("detail") or r.text)[:300]
+        raise NsError(code, detail, **({"missing_model": missing} if missing else {}))
+
+    def design(self, name: str, description: str) -> None:
+        """Make the voice `name` from a description."""
+        self._make("design", {"name": name, "description": description})
+
+    def clone(self, name: str, wav: Path, words: str) -> None:
+        """Make the voice `name` from a recording of `words` the caller has the right to use."""
+        self._make("clone", {"name": name, "ref_audio_path": str(wav), "ref_text": words,
+                             "rights_confirmed": True})
 
     def _late(self, what: str, e: httpx.TimeoutException) -> NsError:
         """No answer in time: the service is asked to stop, so nothing waits behind work nobody wants."""

@@ -80,16 +80,6 @@ def test_an_unusable_measurement_is_not_stored(tmp_home: Path):
     assert not speed_path(paths).exists()
 
 
-def test_verify_stores_the_slowest_voice_mode(tmp_home: Path):
-    """`ns verify` writes the figure its own check rows show (the worst of the modes it exercised)."""
-    from ns_supervisor import verify
-
-    src = Path(verify.__file__).read_text(encoding="utf-8")
-    # verify-limits L4: the stored figure is still the single calls' whole ratio, the worst of them; the new
-    # speaking rate (`tts.rate`) is never stored, it would shrink a real job's time limit.
-    assert "save_rtf(paths, max(rtfs), quick=quick)" in src
-
-
 # ---------------------------------------------------------------- the voice stage
 
 

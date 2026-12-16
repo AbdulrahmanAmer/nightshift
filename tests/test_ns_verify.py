@@ -24,6 +24,7 @@ def good_deps(**over: Any) -> verify.Deps:
         gpu_name=lambda: "Test GPU",
         ram=lambda: 32.0,
         sleep=lambda s: None,
+        own_voices=lambda *a: [],  # (tests/test_verify_own_voices.py)
     )
     for k, v in over.items():
         setattr(d, k, v)
