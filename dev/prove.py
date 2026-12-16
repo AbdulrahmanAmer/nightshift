@@ -406,7 +406,7 @@ class Runner:
         self.home = Path(home)
         self.runs = Path(runs)
         self.proofs_dir = Path(proofs_dir)
-        self.tools = Path(tools)
+        self.tools = Path(tools or default_tools())
         self.lock_path = Path(lock_path or default_lock(Path(home)))
         self.no_window = no_window
         self.commit = commit if commit is not None else _git_commit()
