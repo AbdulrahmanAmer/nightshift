@@ -450,7 +450,7 @@ def test_every_route_checks_the_signature(
     thread = threading.Thread(target=srv.serve_forever, daemon=True)
     thread.start()
     try:
-        latest = f"http://127.0.0.1:{srv.server_address[1]}/repos/AbdulrahmanAmer/nightshift/releases/latest"
+        latest = f"http://127.0.0.1:{srv.server_address[1]}/repos/{releases.REPO}/releases/latest"
         monkeypatch.setenv(VAR, latest)
         assert getattr(releases.fetch_latest(), "sig_url", None), "the release lists no .sig"
         kept = {p.name: p.read_bytes() for p in folder.iterdir() if p.name.startswith(served.name)}

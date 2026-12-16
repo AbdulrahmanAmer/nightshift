@@ -13,4 +13,4 @@
 
 Requirements: Windows 10 or 11, an NVIDIA RTX graphics card (16 GB recommended), 32 GB of memory and about 75 GB of free disk space.
 
-Every change in this release is listed in [`CHANGELOG.md`](https://github.com/AbdulrahmanAmer/nightshift/blob/main/CHANGELOG.md); this version's entries follow.
+Every change in this release is listed in [`CHANGELOG.md`](https://github.com/<repo>/blob/main/CHANGELOG.md); this version's entries follow.
