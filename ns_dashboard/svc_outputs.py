@@ -124,7 +124,36 @@ class OutputsService:
         limit: int = 100,
         offset: int = 0,
     ) -> list[dict[str, Any]]:
-        """Filtered outputs, newest first (a bare list)."""
+        """Filtered outputs, newest first (a bare list). Each carries its `publish_after`, read from its sheet
+        (left out when the sheet cannot be read: the page then knows it is unknown, not "any time")."""
+        clause, args = self._filter(status, kind, channel)
+        rows = self.s.db.query(
+            OUTPUT_SELECT
+            + f"{clause} ORDER BY o.created_at DESC, o.rowid DESC LIMIT ? OFFSET ?",
+            [*args, max(1, min(int(limit), 500)), max(0, int(offset))],
+        )
+        return [self._listed(r) for r in rows]
+
+    def count_outputs(
+        self, status: str | None = None, kind: str | None = None, channel: str | None = None
+    ) -> int:
+        """How many outputs `list_outputs` finds without its limit (the answer's `X-Total-Count`)."""
+        clause, args = self._filter(status, kind, channel)
+        row = self.s.db.one(f"SELECT COUNT(*) AS n FROM outputs o{clause}", args)
+        return int(row["n"]) if row else 0
+
+    @staticmethod
+    def _listed(row: sqlite3.Row) -> dict[str, Any]:
+        """One list item: the output and, when its sheet is readable, when it may be published."""
+        item = output_item(row)
+        sheet = _sheet_dict(sr.read_sheet_file(Path(str(row["path"])).with_suffix(".json"), "json"))
+        if sheet is not None:
+            item["publish_after"] = sheet.get("publish_after")
+        return item
+
+    @staticmethod
+    def _filter(status: str | None, kind: str | None, channel: str | None) -> tuple[str, list[Any]]:
+        """The WHERE clause (with its leading space, or empty) and arguments of a list's filters."""
         statuses = [s.strip() for s in (status or "").split(",") if s.strip()]
         if statuses == ["all"]:
             statuses = []
@@ -142,13 +171,7 @@ class OutputsService:
             if val:
                 where.append(f"o.{col} = ?")
                 args.append(val)
-        clause = (" WHERE " + " AND ".join(where)) if where else ""
-        rows = self.s.db.query(
-            OUTPUT_SELECT
-            + f"{clause} ORDER BY o.created_at DESC, o.rowid DESC LIMIT ? OFFSET ?",
-            [*args, max(1, min(int(limit), 500)), max(0, int(offset))],
-        )
-        return [output_item(r) for r in rows]
+        return (" WHERE " + " AND ".join(where)) if where else "", args
 
     def detail(self, output_id: str) -> dict[str, Any]:
         """Output item plus the upload sheet, policy notes and excerpts for the Review page."""

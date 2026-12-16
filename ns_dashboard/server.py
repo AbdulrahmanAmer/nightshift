@@ -231,6 +231,13 @@ def ok(data: Any, status: int = 200) -> SafeJSONResponse:
     return SafeJSONResponse(data, status_code=status)
 
 
+def listed(data: list[Any], total: int) -> SafeJSONResponse:
+    """A list answer: the list as it always was (a bare JSON array), and how many there are without the
+    request's `limit` in the `X-Total-Count` header, so a page can say "12 of 80" instead of counting what it
+    got."""
+    return SafeJSONResponse(data, headers={"X-Total-Count": str(total)})
+
+
 def create_app(
     paths: Paths | None = None,
     *,
@@ -390,7 +397,10 @@ def create_app(
             query_int(request, "limit", 100),
             query_int(request, "offset", 0),
         )
-        return ok(data)
+        total = await run_in_threadpool(
+            dash.outputs.count_outputs, q.get("status"), q.get("kind"), q.get("channel")
+        )
+        return listed(data, total)
 
     @app.get("/api/outputs/counts")
     async def outputs_counts(request: Request) -> SafeJSONResponse:
@@ -502,7 +512,7 @@ def create_app(
         data = await run_in_threadpool(
             dash.jobs.list_jobs, q.get("status"), q.get("kind"), query_int(request, "limit", 50)
         )
-        return ok(data)
+        return listed(data, await run_in_threadpool(dash.jobs.count_jobs, q.get("status"), q.get("kind")))
 
     @app.get("/api/jobs/{job_id}")
     async def jobs_get(job_id: str) -> SafeJSONResponse:
@@ -686,14 +696,15 @@ def create_app(
         data = await run_in_threadpool(
             dash.library.stories, q.get("q"), q.get("channel"), query_int(request, "limit", 50)
         )
-        return ok(data)
+        return listed(data, await run_in_threadpool(dash.library.count_stories, q.get("q"), q.get("channel")))
 
     @app.get("/api/library/footage")
     async def library_footage(request: Request) -> SafeJSONResponse:
         data = await run_in_threadpool(
             dash.library.footage, request.query_params.get("q"), query_int(request, "limit", 60)
         )
-        return ok(data)
+        total = await run_in_threadpool(dash.library.count_footage, request.query_params.get("q"))
+        return listed(data, total)
 
     @app.post("/api/library/footage/fetch")
     async def library_footage_fetch(request: Request) -> SafeJSONResponse:

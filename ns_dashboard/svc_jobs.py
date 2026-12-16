@@ -386,16 +386,70 @@ class JobsService:
         one is the one that failed): its finished stages are kept, so a failure at voice, clips or render does
         not repeat the language-model pass or write a different story. A request for several videos also
         gets the videos it had not started yet (`jobs.owed_after_stop`), so Retry never covers less than was
-        asked for.
+        asked for. A failed clip job is queued again as a new clip job from the same upload or link
+        (`_retry_clip`).
         """
         self._accepting()
+        rec = self.s.store.get(job_id)
+        if rec is not None and rec.kind == "clip":
+            return self._retry_clip(rec)
         channel, params = self._resume_params(job_id)
         return self._enqueue("run", channel, params)
 
     def check_resume(self, job_id: str) -> None:
         """Refuse `create_resume` for what is wrong with it, queuing nothing (the Assistant's card gate)."""
         self._accepting()
+        rec = self.s.store.get(job_id)
+        if rec is not None and rec.kind == "clip":
+            self._clip_retry_params(rec)
+            return
         self._resume_params(job_id)
+
+    def _retry_clip(self, rec: JobRecord) -> dict[str, Any]:
+        """Queue the failed clip job again: a new clip job from the same upload or link, same options."""
+        slug, params = self._clip_retry_params(rec)
+        if params.get("url"):  # downloaded again, into a folder of its own (as `create_clip`)
+            folder = partial(studio_bridge.download_dir, self.s.paths)
+            params["source_id"] = claim_job_id("src", claim_dir(folder))
+        self.s.db.execute(
+            "UPDATE sources SET rights_confirmed = 1 WHERE source_id = ?", (params["source_id"],)
+        )
+        return self._enqueue("clip", slug, params)
+
+    def _clip_retry_params(self, rec: JobRecord) -> tuple[str, dict[str, Any]]:
+        """The channel and params of a clip job's retry; ApiError when it cannot be tried again: it did not
+        fail, it is being tried again, or the upload it was made from is gone (a link is simply asked
+        again)."""
+        if rec.status != "failed":
+            raise ApiError(409, "not_failed", "Only a job that stopped with an error can be tried again.")
+        slug = rec.channel or str(rec.params.get("channel") or "")
+        self._require_channel_not_paused(slug)
+        for other in self.s.store.list_jobs(None, "clip", RETRY_LOOKBACK):
+            if other.status in ("queued", "running") and other.params.get("resume_of") == rec.job_id:
+                raise ApiError(409, "already_queued", "That job is already being tried again.")
+        params: dict[str, Any] = {k: rec.params.get(k) for k in CLIP_PARAM_KEYS}
+        source_id = str(rec.params.get("source_id") or "")
+        url = rec.params.get("url")
+        found: Path | None = None
+        if url:
+            params.update(url=url, source_path=None)
+        else:
+            kept = Path(str(rec.params["source_path"])) if rec.params.get("source_path") else None
+            found = kept if kept is not None and kept.is_file() else None
+            if found is None and source_id:
+                found = find_source(self.s.paths, source_id) or self._registered_source(source_id)
+            if found is None:
+                raise ApiError(
+                    409, "cannot_resume",
+                    "The video that job was made from is gone, so it cannot be tried again.",
+                    hint="Add the video again from the Create page.",
+                )
+            params["source_path"] = str(found)
+        params.update(source_id=source_id, rerun=bool(rec.params.get("rerun")), resume_of=rec.job_id)
+        self._room(lambda: diskroom.require_clip_room(
+            self.s.paths, self.s.log, max_clips=int(params.get("max_clips") or 6), url_source=bool(url),
+            source=found, fake=self._fake()))
+        return slug, params
 
     def _resume_params(self, job_id: str) -> tuple[str, dict[str, Any]]:
         """The channel and stored params of a resume request; ApiError for a job that cannot be continued."""
@@ -714,6 +768,10 @@ class JobsService:
     def list_jobs(self, status: str | None, kind: str | None, limit: int) -> list[dict[str, Any]]:
         """Newest first."""
         return [j.to_dict() for j in self.s.store.list_jobs(status or None, kind or None, limit)]
+
+    def count_jobs(self, status: str | None, kind: str | None) -> int:
+        """How many jobs `list_jobs` finds without its limit (the answer's `X-Total-Count`)."""
+        return self.s.store.count_jobs(status or None, kind or None)
 
     def get(self, job_id: str) -> dict[str, Any]:
         """One job or 404."""
