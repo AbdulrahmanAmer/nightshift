@@ -1039,10 +1039,25 @@ SCHEMA_MODELS: dict[str, type[BaseModel]] = {
 }
 
 
+def schema_model(name: str, model: type[BaseModel]) -> type[BaseModel]:
+    """The class a schema is exported from. `answers.json` is read by the installer's `InstallerAnswers`
+    (the subclass of `Answers` with the keys only setup uses, which `Answers` forbids), so that is the file's
+    schema (08b-10). This layer never imports the installer at run time: only this export, run from a
+    checkout, does, and an install without the installer folder exports `Answers`."""
+    if name == "answers":
+        try:
+            from installer.stage2.answers import InstallerAnswers
+        except ImportError:
+            return model
+        return InstallerAnswers
+    return model
+
+
 def export_schemas(out_dir: Path) -> list[Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
     written: list[Path] = []
     for name, model in SCHEMA_MODELS.items():
+        model = schema_model(name, model)
         f = out_dir / f"{name}.schema.json"
         text = json.dumps(model.model_json_schema(), indent=2, ensure_ascii=False) + "\n"
         f.write_text(text, encoding="utf-8")
