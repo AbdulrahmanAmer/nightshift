@@ -7,6 +7,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { useApp, useLoad } from "../lib/app";
 import { api } from "../lib/api";
 import { JobError } from "../ui/JobError";
+import { LoadFailure } from "../ui/LoadFailure";
 import { dayInline, doneWords, fmtClock, fmtDur, fmtWhen, POOL_LABELS, stageWords, stoppedAt, stagesOf, store } from "../lib/format";
 import type { ChannelSummary, Idea, Job, Output, Template } from "../lib/types";
 import { cx } from "../ui/kit";
@@ -107,6 +108,7 @@ export default function Create() {
     } else {
       if (step === 1) return (
         <div className="flex flex-col gap-3">
+          <LoadFailure what="the layouts" load={templates} kept={templates.data.length > 0} />
           <AppGrid bare choice label="Layout" apps={templates.data.map((t) => ({ id: t.id, icon: "dashboard", art: <LayoutDiagram id={t.id} w={32} h={56} />, label: t.label, selected: template === t.id, onClick: () => setTemplate(t.id) }))} />
           <p className="text-ds-xs text-ds-text-2">{templates.data.find((t) => t.id === template)?.description}</p>
         </div>
@@ -191,12 +193,14 @@ export default function Create() {
         <div className={cx("flex flex-col gap-5", SPAN["2/4"])}>
           <Card as="section" aria-labelledby="c-now">
             <CardHeader id="c-now" title="Working now" adornment={running.length ? <StatusDot tone="accent" label="Running" /> : undefined} />
+            <LoadFailure what="the jobs" load={jobs} kept={jobs.data.length > 0} className="mb-3" />
             {running.length ? <ul className="flex flex-col gap-3">{running.map((j) => <JobRow key={j.job_id} j={j} channelName={channelName} onCancel={cancel} />)}</ul>
+              : jobs.error && !jobs.data.length ? null
               : <p className="text-ds-sm text-ds-text-2">Nothing running. {status?.next_run ? <>Tonight's run starts at <span className="ds-num">{fmtClock(status.next_run)}</span></> : status?.schedule_registered ? "No channel is active, so nothing runs tonight" : "Automatic runs are off"}</p>}
           </Card>
           <Card as="section" aria-labelledby="c-earlier">
             <CardHeader id="c-earlier" title="Earlier" />
-            {earlier.length ? <ul className="flex flex-col gap-3">{earlier.map((j) => <EarlierRow key={j.job_id} j={j} channelName={channelName} templates={templates.data} onChanged={jobs.reload} />)}</ul> : <p className="text-ds-sm text-ds-text-2">No earlier jobs</p>}
+            {earlier.length ? <ul className="flex flex-col gap-3">{earlier.map((j) => <EarlierRow key={j.job_id} j={j} channelName={channelName} templates={templates.data} onChanged={jobs.reload} />)}</ul> : jobs.error && !jobs.data.length ? <p className="text-ds-sm text-ds-text-2">The earlier jobs could not be loaded</p> : <p className="text-ds-sm text-ds-text-2">No earlier jobs</p>}
           </Card>
         </div>
 
@@ -213,7 +217,7 @@ export default function Create() {
                 </li>
               ))}
             </ul>
-          ) : <EmptyState icon="scissors" title="No clips waiting">Clips you make from your own videos show up here and in the Queue</EmptyState>}
+          ) : clips.error ? <LoadFailure what="the finished clips" load={clips} /> : <EmptyState icon="scissors" title="No clips waiting">Clips you make from your own videos show up here and in the Queue</EmptyState>}
         </Card>
       </DashGrid>
     </div>
@@ -233,12 +237,13 @@ function IdeasFor({ channel }: { channel: string }) {
   return (
     <div className="rounded-ds-lg bg-ds-sunken p-4 shadow-ds-inset-sm">
       <p className="text-ds-sm font-semibold">Story source</p>
+      <LoadFailure what="the approved ideas" load={ideas} kept={ideas.data.length > 0} className="mt-2" />
       {mine.length ? (
         <>
           <p className="mt-1 text-ds-xs text-ds-text-2">Approved ideas are used first, in this order</p>
           <ol className="mt-3 flex flex-col gap-2">{mine.map((i) => <li key={i.idea_id} className="flex items-start gap-2 text-ds-sm"><Icon name="lightbulb" size={16} className="mt-0.5 shrink-0 text-ds-accent-ink" /><span><span className="font-semibold">{i.title}</span><span className="text-ds-text-2">. {i.premise}</span></span></li>)}</ol>
         </>
-      ) : <p className="mt-1 text-ds-xs text-ds-text-2">No approved idea for this channel, so Nightshift writes a new one. <a href="#/library?tab=ideas" className="font-semibold text-ds-accent-ink">Approve one in Library</a></p>}
+      ) : ideas.error ? null : <p className="mt-1 text-ds-xs text-ds-text-2">No approved idea for this channel, so Nightshift writes a new one. <a href="#/library?tab=ideas" className="font-semibold text-ds-accent-ink">Approve one in Library</a></p>}
     </div>
   );
 }

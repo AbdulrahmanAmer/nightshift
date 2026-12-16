@@ -12,6 +12,7 @@ import { dayInline, doneWords, MAKES_VIDEO, fmtClock, fmtDay, fmtDur, fmtWhen, k
 import type { ChannelSummary, InterruptedJob, Job, LeftForTime, MorningNote, Output, OutputDetail, Run } from "../lib/types";
 import { cx } from "../ui/kit";
 import { JobError } from "../ui/JobError";
+import { LoadFailure } from "../ui/LoadFailure";
 import { Scene } from "../visuals/Scene";
 import {
   AssignmentCard, AvatarGroup, Badge, Button, CalendarCard, Card, CardHeader, ClipsIllustration, CountdownCard, CreateTile, DashGrid, EmptyState,
@@ -50,7 +51,7 @@ export default function Queue() {
   // reloaded when the outbox counts move (a job just finished): the first dev run showed "Nothing to review"
   // under a "Ready 2" tab because the list was loaded once and only the counts kept polling
   const ob = status?.outbox;
-  const list = useLoad<Output[]>(() => api.get(`/outputs?status=${STATUS[tab]}`), [tab, ob?.pending, ob?.approved, ob?.rejected, ob?.uploaded], []);
+  const list = useLoad<Output[]>(() => api.get(`/outputs?status=${STATUS[tab]}`), [tab, ob?.pending, ob?.approved, ob?.rejected, ob?.uploaded], [], tab);
   const [current, setCurrent] = useState<string | null>(route.query.get("id"));
   // Job history for the events and render cards: loaded again whenever the engine changes state or the running job moves on
   // (its progress or stage), so the bars follow the job instead of freezing at the value read when it started.
@@ -86,23 +87,25 @@ export default function Queue() {
         <CountdownCard className={cx("self-stretch", SPAN["1/1"])} title="Next automatic run" target={nextRun} emptyText={status?.schedule_registered ? "No channel is active, so nothing runs tonight" : "Automatic runs are off. Switch them on in Settings"}
           caption={scheduled ? `Every night at ${status!.schedule_time}${status!.schedule_mode === "interactive_only" ? ", only while you are signed in" : ""}` : undefined} />
 
+        {list.error && items.length > 0 && <LoadFailure what="the videos" load={list} kept className={SPAN["6/4"]} />}
         {tab === "ready" && o && !list.loading ? (
           <Review key={o.output_id} o={o} items={items} tab={tab} onTab={pick} onPick={setCurrent} onChanged={async (next) => { await refresh(); list.reload(); setCurrent(next); }} channelName={channelName} />
         ) : (
           <Card as="section" aria-labelledby="q-list" className={SPAN["6/4"]}>
             <CardHeader id="q-list" title={tab === "ready" ? "Ready to review" : tab === "posted" ? "Approved and posted" : "Rejected"} actions={<QueueTabs tab={tab} onTab={pick} />} />
-            {list.loading && !items.length ? <div aria-busy="true" className="h-[320px] rounded-ds-lg bg-ds-sunken" />
+            {list.error && !items.length ? <LoadFailure what="the videos" load={list} />
+              : list.loading && !items.length ? <div aria-busy="true" className="h-[320px] rounded-ds-lg bg-ds-sunken" />
               : tab === "ready" ? <EmptyState icon="film" title="Nothing to review" action={<LinkButton href="#/create" variant="primary">Make something now</LinkButton>}>Everything made so far is posted or rejected. New videos appear here {nightComes(status) ? "after tonight's run" : "when you make them"}</EmptyState>
               : <ListView items={items} tab={tab} onResume={(id) => { setTab("ready"); setCurrent(id); location.hash = `#/?id=${encodeURIComponent(id)}`; }} channelName={channelName} />}
           </Card>
         )}
 
         <LastNight className={SPAN["6/4"]} pending={pending} onReview={() => pick("ready")} channelName={channelName} />
-        <JobEvents jobs={jobs.data} loading={jobs.loading} channelName={channelName} className={SPAN["2/2"]} onReview={() => pick("ready")} />
+        <JobEvents jobs={jobs.data} load={jobs} channelName={channelName} className={SPAN["2/2"]} onReview={() => pick("ready")} />
         <TonightPlan chans={chans} status={status} className={SPAN["2/2"]} />
         <PostingCalendar chans={chans} ready={tab === "ready" ? items : []} className={SPAN["2/2"]} onOpen={(id) => { setTab("ready"); setCurrent(id); }} />
         <MachineMeters className={cx("self-stretch @min-[1020px]:order-last", SPAN["2/2"])} />
-        <RenderJobs jobs={jobs.data} chans={chans} channelName={channelName} className={cx("self-stretch", SPAN["3/2"])} />
+        <RenderJobs jobs={jobs.data} load={jobs} chans={chans} channelName={channelName} className={cx("self-stretch", SPAN["3/2"])} />
         <PromoCard className={cx("self-stretch", SPAN["1/2"])} illustration={<VoiceIllustration />} title="Train a voice" description="Design a narrator from a few words, or clone one from a short sample" ctaLabel="Open Voices" onCta={() => go("#/library?tab=voices")} />
       </DashGrid>
     </div>
@@ -291,6 +294,7 @@ function Review({ o, items, tab, onTab, onPick, onChanged, channelName }: { o: O
       {/* posting checklist, in YouTube's upload order */}
       <Card ref={aside} as="aside" aria-labelledby="q-post" padding="md" className={cx("scroll-thin @min-[1020px]:sticky @min-[1020px]:top-4 @min-[1020px]:max-h-[calc(100dvh-40px)] @min-[1020px]:overflow-y-auto", SPAN["2/4"])}>
         <CardHeader id="q-post" title="Post it" className="!mb-3" actions={<span className="mr-2 text-ds-2xs text-ds-muted ds-num">{doneCount} of {total} done</span>} />
+        <LoadFailure what="this video's title, description and tags" load={detail} className="mb-3" />
         {d?.youtube_notes?.length ? (
           <ul aria-label="Changed for YouTube" className="mb-3 flex flex-col gap-1.5 rounded-ds-md bg-ds-sunken px-3 py-2">
             {d.youtube_notes.map((n) => <li key={n} className="flex gap-2 text-ds-xs leading-ds-snug text-ds-text-2"><Icon name="info" size={14} className="mt-0.5 shrink-0 text-ds-muted" />{n}</li>)}
@@ -323,7 +327,7 @@ function Review({ o, items, tab, onTab, onPick, onChanged, channelName }: { o: O
 
 /* ---------------------------------------------------------------- job events */
 
-function JobEvents({ jobs, loading, channelName, className, onReview }: { jobs: Job[]; loading: boolean; channelName: (s?: string | null) => string; className?: string; onReview: () => void }) {
+function JobEvents({ jobs, load, channelName, className, onReview }: { jobs: Job[]; load: { error: string | null; loading: boolean; reload: () => void }; channelName: (s?: string | null) => string; className?: string; onReview: () => void }) {
   const { ask, go, toast } = useApp();
   // Dismissed events are hidden in this browser only (there is no server-side dismiss).
   const [hidden, setHidden] = useState<string[]>(() => store.get<string[]>("ns-dismissed-events", []));
@@ -332,6 +336,7 @@ function JobEvents({ jobs, loading, channelName, className, onReview }: { jobs: 
   return (
     <Card as="section" aria-labelledby="q-events" className={cx("self-stretch overflow-visible", className)}>
       <CardHeader id="q-events" title="Job events" actions={<Button variant="ghost" size="sm" leadingIcon="scenes" onClick={() => go("#/create")}>All jobs</Button>} />
+      <LoadFailure what="the jobs" load={load} kept={jobs.length > 0} className="mb-3" />
       {events.length ? (
         <ul className="flex flex-col gap-3">
           {events.map((j) => {
@@ -355,7 +360,7 @@ function JobEvents({ jobs, loading, channelName, className, onReview }: { jobs: 
             );
           })}
         </ul>
-      ) : <EmptyState icon="bell" title={loading ? "Loading jobs" : "No job events yet"}>Finished and stopped jobs show up here with their reasons</EmptyState>}
+      ) : load.error ? null : <EmptyState icon="bell" title={load.loading ? "Loading jobs" : "No job events yet"}>Finished and stopped jobs show up here with their reasons</EmptyState>}
     </Card>
   );
 }
@@ -430,7 +435,7 @@ function PostingCalendar({ chans, ready, className, onOpen }: { chans: ChannelSu
 
 /* ---------------------------------------------------------------- render jobs */
 
-function RenderJobs({ jobs, chans, channelName, className }: { jobs: Job[]; chans: ChannelSummary[]; channelName: (s?: string | null) => string; className?: string }) {
+function RenderJobs({ jobs, load, chans, channelName, className }: { jobs: Job[]; load: { error: string | null; loading: boolean; reload: () => void }; chans: ChannelSummary[]; channelName: (s?: string | null) => string; className?: string }) {
   const { go } = useApp();
   const live = jobs.filter((j) => ["queued", "running"].includes(j.status));
   // A scheduled job is queued with a future schedule_at: it shows its start time, not "Waiting", and sorts after the running ones.
@@ -453,8 +458,9 @@ function RenderJobs({ jobs, chans, channelName, className }: { jobs: Job[]; chan
     <Card as="section" aria-labelledby="q-renders" className={className}>
       <CardHeader id="q-renders" title="Render jobs" adornment={chans.length ? <AvatarGroup people={chans.map((c) => ({ name: c.display_name }))} max={3} onAdd={() => go("#/channels?edit=new")} addLabel="Add a channel" /> : undefined}
         actions={<Button variant="ghost" size="sm" leadingIcon="scenes" onClick={() => go("#/create")}>Open Create</Button>} />
+      <LoadFailure what="the jobs" load={load} kept={jobs.length > 0} className="mb-3" />
       {tasks.length ? <TaskList tasks={tasks} selectedId={ordered[0]?.job_id} onSelect={() => go("#/create")} />
-        : <EmptyState icon="scenes" title="No jobs yet">Story videos and clips you start show their progress here</EmptyState>}
+        : load.error ? null : <EmptyState icon="scenes" title="No jobs yet">Story videos and clips you start show their progress here</EmptyState>}
     </Card>
   );
 }
@@ -528,6 +534,7 @@ function LastNight({ className, pending, onReview, channelName }: { className?: 
   const runs = useLoad<Run[]>(() => api.get("/runs?limit=1"), [], []);
   const notes = useLoad<MorningNote[]>(() => api.get("/notes"), [], []);
   const r = runs.data[0];
+  if (!r && runs.error) return <Card as="section" aria-labelledby="q-last" className={className}><CardHeader id="q-last" title="Last night" /><LoadFailure what="last night's run" load={runs} /></Card>;
   if (!r) return null;
   const made = r.summary?.jobs?.length ?? 0; const ideaNotes = (r.summary?.jobs ?? []).filter((j) => j.idea_note); const failed = r.summary?.failures ?? []; const skipped = r.summary?.skipped ?? [];
   // jobs the night did not start because the drive had no room for them (nothing was made half way): the sentence is the server's own, "needs about N MB; D: has M MB free"
@@ -545,6 +552,8 @@ function LastNight({ className, pending, onReview, channelName }: { className?: 
     <Card as="section" aria-labelledby="q-last" className={className}>
       <CardHeader id="q-last" title={when} adornment={failed.length ? <StatusDot tone="danger" label="Something stopped" /> : noRoom.length && !made ? <StatusDot tone="danger" label="Not started" /> : interrupted ? <StatusDot tone="attention" label="Interrupted" /> : live ? <StatusDot tone="accent" label="Running" /> : <StatusDot tone="online" label="Finished" />}
         actions={pending > 0 ? <Button size="sm" variant="soft" onClick={onReview}>Review {pending}</Button> : undefined} />
+      {runs.error && <LoadFailure what="last night's run" load={runs} kept className="mb-3" />}
+      {notes.error && <LoadFailure what="the notes left for you" load={notes} kept={notes.data.length > 0} className="mb-3" />}
       <p className="text-ds-md leading-ds-normal">
         {made ? `${plural(made, "video")} made` : "Nothing was made"}{took ? `, in ${took}` : ""}, {fmtDay(r.started_at).toLowerCase()} at <span className="ds-num">{fmtClock(r.started_at)}</span>.
         {failed.length ? ` ${plural(failed.length, "job")} stopped.` : ""}

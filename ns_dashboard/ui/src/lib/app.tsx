@@ -1,6 +1,7 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
 import { api } from "./api";
 import { store } from "./format";
+import { errorWords, loadReduce, type LoadEvent, type LoadState } from "./loadState";
 import type { Status } from "./types";
 
 export type Theme = "light" | "dark" | "soft";
@@ -101,17 +102,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
 
-/** Fetch helper for pages: loads on mount and whenever deps change; reload() re-runs it. */
-export function useLoad<T>(fn: () => Promise<T>, deps: unknown[], fallback: T) {
-  const [data, setData] = useState<T>(fallback);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+/** Fetch helper for pages: loads on mount and whenever deps change; reload() re-runs it. A failed load keeps the last good data and sets `error`
+ *  (plain words, with the server's hint); pages show it with <LoadFailure/> and never as an empty list. `scope` names what the data is for
+ *  (a tab, a search): when it changes the old data is dropped, so a failed load never shows another tab's list. */
+export function useLoad<T>(fn: () => Promise<T>, deps: unknown[], fallback: T, scope = "") {
+  const [s, dispatch] = useReducer(loadReduce as (s: LoadState<T>, e: LoadEvent<T>) => LoadState<T>, { data: fallback, error: null, loading: true, scope });
   const [n, setN] = useState(0);
   useEffect(() => {
-    let live = true; setLoading(true);
-    fn().then((d) => { if (live) { setData(d); setError(null); } }).catch((e) => { if (live) setError(e.message); }).finally(() => { if (live) setLoading(false); });
+    let live = true; dispatch({ type: "start", scope, fallback });
+    fn().then((d) => { if (live) dispatch({ type: "ok", data: d }); }).catch((e) => { if (live) dispatch({ type: "fail", error: errorWords(e) }); });
     return () => { live = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [...deps, n]);
-  return { data, setData, loading, error, reload: () => setN((x) => x + 1) };
+  }, [...deps, n, scope]);
+  const setData = useCallback((data: T | ((d: T) => T)) => dispatch({ type: "set", data }), []);
+  return { data: s.data, setData, loading: s.loading, error: s.error, reload: () => setN((x) => x + 1) };
 }

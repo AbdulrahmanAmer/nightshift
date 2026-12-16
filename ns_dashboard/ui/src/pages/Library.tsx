@@ -9,6 +9,7 @@ import { api, ApiError } from "../lib/api";
 import { fmtDay, fmtDur, plural, store } from "../lib/format";
 import type { Footage, Format, Idea, Job, PendingVoice, SeriesStory, Story, Voice, VoiceApplied, VoiceMade } from "../lib/types";
 import { cx } from "../ui/kit";
+import { LoadFailure } from "../ui/LoadFailure";
 import { Scene } from "../visuals/Scene";
 import { LayoutDiagram } from "../visuals/charts";
 import {
@@ -90,6 +91,7 @@ function Ideas() {
           <Button size="lg" leadingIcon="plus" onClick={add}>Add idea</Button>
         </div>
       </Card>
+      {ideas.error && <LoadFailure what="the ideas" load={ideas} kept={ideas.data.length > 0} className={SPAN["6/4"]} />}
       {shown.length ? shown.map((i) => {
         const s = norm(i.status);
         return (
@@ -106,7 +108,7 @@ function Ideas() {
             </div>
           </Card>
         );
-      }) : <EmptyState icon="lightbulb" className={SPAN["6/4"]} title="No ideas here">Add one above, or ask the Assistant for concepts</EmptyState>}
+      }) : ideas.error ? null : <EmptyState icon="lightbulb" className={SPAN["6/4"]} title="No ideas here">Add one above, or ask the Assistant for concepts</EmptyState>}
     </DashGrid>
   );
 }
@@ -120,7 +122,7 @@ function Search({ value, onChange, placeholder }: { value: string; onChange: (s:
 
 function Stories() {
   const { channelName, ask, confirm, toast } = useApp(); const [q, setQ] = useState("");
-  const stories = useLoad<Story[]>(() => api.get(`/library/stories?q=${encodeURIComponent(q)}`), [q], []);
+  const stories = useLoad<Story[]>(() => api.get(`/library/stories?q=${encodeURIComponent(q)}`), [q], [], q);
   const st: Record<string, [string, Tone]> = { none: ["No video yet", "neutral"], pending: ["Waiting for review", "accent"], posted: ["Posted", "success"], approved: ["Approved", "success"], rejected: ["Rejected", "danger"] };
   const remove = async (s: Story) => {
     if (!(await confirm({ title: "Remove this story?", body: `${s.title}. Its videos and files go with it. ${MOVED}`, ok: "Remove", danger: true }))) return;
@@ -128,7 +130,8 @@ function Stories() {
   };
   return (
     <DashGrid label="Stories">
-      <div className={cx("flex flex-wrap items-center justify-between gap-3", SPAN["6/4"])}><Search value={q} onChange={setQ} placeholder="Search stories" /><span className="text-ds-2xs text-ds-muted ds-num">{stories.data.length} stories</span></div>
+      <div className={cx("flex flex-wrap items-center justify-between gap-3", SPAN["6/4"])}><Search value={q} onChange={setQ} placeholder="Search stories" />{!stories.error && <span className="text-ds-2xs text-ds-muted ds-num">{stories.data.length} stories</span>}</div>
+      {stories.error && <LoadFailure what="the stories" load={stories} kept={stories.data.length > 0} className={SPAN["6/4"]} />}
       {stories.data.length ? stories.data.map((s) => {
         const [label, tone] = st[s.status] || [s.status, "neutral" as Tone];
         return (
@@ -149,7 +152,7 @@ function Stories() {
             </div>
           </Card>
         );
-      }) : <EmptyState icon="book" className={SPAN["6/4"]} title="No stories match" />}
+      }) : stories.error ? null : <EmptyState icon="book" className={SPAN["6/4"]} title="No stories match" />}
     </DashGrid>
   );
 }
@@ -269,6 +272,7 @@ function PendingVoiceCard({ onMade }: { onMade: () => void }) {
     const t = setInterval(tick, 1500);
     return () => { alive = false; clearInterval(t); };
   }, [jobId]);
+  if (!p && pending.error) return <LoadFailure what="the voice setup left pending" load={pending} className="@min-[600px]:col-span-2" />;
   if (!p) return null;
   const create = async () => {
     setFail(null);
@@ -329,8 +333,9 @@ function Voices() {
     <DashGrid label="Voices">
       <div className={cx("grid grid-cols-1 content-start gap-5 @min-[600px]:grid-cols-2", SPAN["4/4"])}>
         <PendingVoiceCard onMade={voices.reload} />
+        <LoadFailure what="the voices" load={voices} kept={voices.data.length > 0} className="@min-[600px]:col-span-2" />
         {voices.data.map((v) => <VoiceCard key={v.name} v={v} active={playing === v.name} onPlay={setPlaying} onRemove={removeVoice} />)}
-        {!voices.data.length && !voices.loading && <EmptyState icon="voice" className="@min-[600px]:col-span-2" title="No voices yet" />}
+        {!voices.data.length && !voices.loading && !voices.error && <EmptyState icon="voice" className="@min-[600px]:col-span-2" title="No voices yet" />}
       </div>
       <Card as="section" aria-labelledby="v-new" className={cx("flex flex-col gap-5", SPAN["2/4"])}>
         <CardHeader id="v-new" title="Make a new voice" className="!mb-0" />
@@ -390,6 +395,7 @@ function Formats() {
   const groups: [string, string][] = [["video", "Video formats"], ["clip", "Clip layouts"]];
   return (
     <div className="flex flex-col gap-8">
+      <LoadFailure what="the formats" load={formats} kept={formats.data.length > 0} />
       {editF && <DashGrid label="Edit format"><FormatEditor key={editF.id} f={editF} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); formats.reload(); }} /></DashGrid>}
       {groups.map(([k, label]) => {
         const list = formats.data.filter((f) => (k === "video" ? f.kind !== "clip" : f.kind === "clip"));
@@ -411,7 +417,7 @@ function Formats() {
                   </Card>
                 );
               })}
-              {!list.length && <EmptyState icon="dashboard" className={SPAN["6/4"]} title="None yet" />}
+              {!list.length && !formats.error && <EmptyState icon="dashboard" className={SPAN["6/4"]} title="None yet" />}
             </DashGrid>
           </section>
         );
@@ -470,7 +476,7 @@ function FormatEditor({ f, onClose, onSaved }: { f: Format; onClose: () => void;
 
 function FootageTab() {
   const { confirm, toast } = useApp();
-  const [q, setQ] = useState(""); const clips = useLoad<Footage[]>(() => api.get(`/library/footage?q=${encodeURIComponent(q)}`), [q], []);
+  const [q, setQ] = useState(""); const clips = useLoad<Footage[]>(() => api.get(`/library/footage?q=${encodeURIComponent(q)}`), [q], [], q);
   const [fetching, setFetching] = useState(false);
   const remove = async (c: Footage) => {
     if (!(await confirm({ title: "Remove this clip?", body: `A video that already used it is not changed; the clip is fetched again if a story needs it. ${MOVED}`, ok: "Remove", danger: true }))) return;
@@ -490,8 +496,9 @@ function FootageTab() {
     <DashGrid label="Footage">
       <div className={cx("flex flex-wrap items-center justify-between gap-3", SPAN["6/4"])}>
         <div className="flex flex-wrap items-center gap-2"><Search value={q} onChange={setQ} placeholder="Search footage by keyword" /><Button size="sm" variant="soft" leadingIcon="download" disabled={!q.trim() || fetching} onClick={fetchNew}>{fetching ? "Fetching" : "Fetch 2 clips"}</Button></div>
-        <span className="text-ds-2xs text-ds-muted ds-num">{clips.data.length} clips cached</span>
+        {!clips.error && <span className="text-ds-2xs text-ds-muted ds-num">{clips.data.length} clips cached</span>}
       </div>
+      {clips.error && <LoadFailure what="the footage" load={clips} kept={clips.data.length > 0} className={SPAN["6/4"]} />}
       {clips.data.length ? clips.data.map((c) => (
         <Card as="article" key={c.source + c.clip_id} padding="sm" className={cx("flex flex-col gap-3 self-stretch", SPAN["2/2"])}>
           <div className="relative aspect-[16/7] overflow-hidden rounded-ds-md bg-ds-media"><Scene seed={c.keywords.join(" ")} w={1600} h={700} className="size-full" /><Badge tone="overlay" size="xs" className="absolute right-2 bottom-2 ds-num">{fmtDur(c.duration)}</Badge></div>
@@ -503,7 +510,7 @@ function FootageTab() {
             <div><Button size="sm" variant="ghost" leadingIcon="trash" onClick={() => remove(c)}>Remove</Button></div>
           </div>
         </Card>
-      )) : <EmptyState icon="film" className={SPAN["6/4"]} title="No footage cached yet">Clips are kept for 90 days after a video uses them</EmptyState>}
+      )) : clips.error ? null : <EmptyState icon="film" className={SPAN["6/4"]} title="No footage cached yet">Clips are kept for 90 days after a video uses them</EmptyState>}
     </DashGrid>
   );
 }
@@ -538,6 +545,7 @@ function Series() {
   const steps: [string, string][] = [["Concepts", "Three concepts from the Assistant; keep one or ask for a redo"], ["Part map", "Each part's hook, cliffhanger and length"], ["Scripts", "Full scripts and the Shorts cut from each part, for you to read"], ["Produce", "Approved parts are made one at a time and land in the Queue"]];
   return (
     <DashGrid label="Series">
+      {list.error && <LoadFailure what="the series" load={list} kept={list.data.length > 0} className={SPAN["4/4"]} />}
       {list.data.map((s) => {
         const ready = s.parts.some((p) => p.status === "approved") && s.has_design;
         return (
@@ -576,7 +584,7 @@ function Series() {
             </li>
           ))}
         </ol>
-        {!list.data.length && !list.loading && <EmptyState icon="integrations" className="mt-5" title="No series yet" action={<Button leadingIcon="chat" onClick={start}>Draft a series with the Assistant</Button>}>Series you develop with the Assistant show up here with each part's status</EmptyState>}
+        {!list.data.length && !list.loading && !list.error && <EmptyState icon="integrations" className="mt-5" title="No series yet" action={<Button leadingIcon="chat" onClick={start}>Draft a series with the Assistant</Button>}>Series you develop with the Assistant show up here with each part's status</EmptyState>}
       </Card>
       <PromoCard className={cx("self-stretch", SPAN["2/4"])} illustration={<SeriesIllustration />} title="Start a series" description="Tell the Assistant the premise. It drafts three concepts you can keep or redo" ctaLabel="Open the Assistant" onCta={start} />
     </DashGrid>
