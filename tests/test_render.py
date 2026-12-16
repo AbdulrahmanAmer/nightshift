@@ -170,9 +170,6 @@ def test_filter_path_keeps_an_apostrophe_in_a_windows_home():
     """Review row 14: C:/Users/O'Brien/... lost its apostrophe and every render failed with NS-E401."""
     p = escape_filter_path(Path("C:/Users/O'Brien/Nightshift/cap.ass"))
     assert "Brien" in p and "O'" in p and "OBrien" not in p
-    from ns_studio.clipper.render import filter_path
-
-    assert filter_path(Path("C:/it's/c1.ass")) == escape_filter_path(Path("C:/it's/c1.ass"))[1:-1]
 
 
 @pytest.mark.skipif(not ff.available(), reason="ffmpeg required")

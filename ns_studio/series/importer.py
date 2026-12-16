@@ -49,15 +49,15 @@ def validate_short(doc: ShortDoc) -> None:
 
 def _idea(concept: ConceptDoc | None, script: ScriptDoc) -> dict[str, Any]:
     title = concept.title if concept else script.title
-    setting = (concept.setting if concept else "") or "an everyday place"
+    setting = (concept.setting if concept else "") or ""  # never made up: an owner's script has none
     words = re.findall(r"[a-z]+", f"{setting} {title}".lower())
     keywords = [w for w in dict.fromkeys(words) if len(w) > 3][:6] or ["night"]
     beats = concept.beats if concept else []
     return Idea(
         premise=(concept.premise if concept and concept.premise else script.chapters[0].summary) or title,
-        twist=beats[3] if len(beats) > 3 else script.chapters[-1].cliff,
+        twist=beats[3] if len(beats) > 3 else "",
         setting=setting,
-        protagonist=concept.cast[0] if concept and concept.cast else "the narrator",
+        protagonist=concept.cast[0] if concept and concept.cast else "",
         why_chapters=concept.series_potential if concept else "",
         keywords=keywords,
     ).model_dump()

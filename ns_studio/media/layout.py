@@ -141,6 +141,7 @@ def build_regions_graph(
     out_label: str = "v0",
     duration_s: float | None = None,
     fps: int | None = None,
+    prefix: str = "",
 ) -> list[str]:
     """`filter_complex` fragments drawing every region of `fmt` onto its canvas; the result is `[out_label]`.
 
@@ -148,6 +149,7 @@ def build_regions_graph(
     used by several regions is split first. Regions are overlaid in list order over the first region when
     it fills the canvas, else over a black canvas (`duration_s` ends that canvas with the video; `fps` is
     its frame rate, the format's own `canvas.fps` when not given: a render passes the rate its shots run at).
+    `prefix` starts the names of the pads made here, so that several pictures fit one graph.
     """
     regions = fmt.layout.regions
     specs = [_spec_for(r, sources) for r in regions]
@@ -164,7 +166,7 @@ def build_regions_graph(
             taken[spec.label] += 1
         else:
             inputs.append(spec.label)
-    pads = [f"r{i}" for i in range(len(regions))]
+    pads = [f"{prefix}r{i}" for i in range(len(regions))]
     for region, spec, src, pad in zip(regions, specs, inputs, pads, strict=True):
         fragments.append(f"[{src}]{region_chain(region, spec)}[{pad}]")
     if len(regions) == 1 and covers_canvas(fmt, regions[0]):
@@ -174,11 +176,13 @@ def build_regions_graph(
         base, rest = pads[0], list(zip(regions[1:], pads[1:], strict=True))
     else:
         d = f":d={duration_s:.3f}" if duration_s else ""
-        fragments.append(f"color=c=black:s={fmt.canvas.w}x{fmt.canvas.h}:r={fps or fmt.canvas.fps}{d}[base]")
-        base, rest = "base", list(zip(regions, pads, strict=True))
+        base = f"{prefix}base"
+        rate = fps or fmt.canvas.fps
+        fragments.append(f"color=c=black:s={fmt.canvas.w}x{fmt.canvas.h}:r={rate}{d}[{base}]")
+        rest = list(zip(regions, pads, strict=True))
     for k, (region, pad) in enumerate(rest):
         last = k == len(rest) - 1
-        target = out_label if last else f"o{k}"
+        target = out_label if last else f"{prefix}o{k}"
         fragments.append(f"[{base}][{pad}]overlay={region.x}:{region.y}:shortest=1[{target}]")
         base = target
     return fragments

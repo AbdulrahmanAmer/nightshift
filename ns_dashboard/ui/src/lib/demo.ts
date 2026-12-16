@@ -58,6 +58,7 @@ export const DEMO: any = {
     { id: "podcast_stacked", label: "Podcast, two speakers", description: "Both speakers stacked, the one talking is highlighted" },
     { id: "podcast_single", label: "Podcast, one speaker", description: "Follows one face, full frame" },
     { id: "talking_head", label: "Talking head", description: "Follows your face" },
+    { id: "whole_frame", label: "Whole frame", description: "The whole picture at full width with blurred edges" },
     { id: "center_crop", label: "Center crop", description: "Middle of the frame with blurred edges" },
     { id: "screen_plus_cam", label: "Screen + camera", description: "Small camera on top, the whole screen below" },
   ],
@@ -239,7 +240,8 @@ export async function demoHandle(method: string, path: string, body?: any): Prom
       if (size < 60_000) throw new ApiError("The recording is too short: it needs 3 seconds of clear speech. Record a longer, clean sample of one speaker, with no music or background noise, and try again.", "NS-E312", "The recording is too short: it needs 3 seconds of clear speech", "Record a longer, clean sample of one speaker, with no music or background noise, and try again");
     }
     DEMO.voices.push({ name, mode: p === "/voices/clone" ? "clone" : "design", description: p === "/voices/design" ? String(body?.description || "") : "Cloned from your recording" });
-    return { voice_id: name, preview_wav_path: `D:\Nightshift\models\tts\voices\${name}\preview.wav` };
+    const job: any = { job_id: "v" + Math.random().toString(16).slice(2, 8), kind: "voice", channel: null, status: "done", progress: 100, stage: null, message: "Done", created_at: new Date().toISOString(), dismissed_at: new Date().toISOString(), params: { title: `Making the voice ${name}` }, result: { voice_id: name, preview_wav_path: `D:\Nightshift\models\tts\voices\${name}\preview.wav` } };
+    DEMO.jobs.unshift(job); return { job_id: job.job_id };
   }
   if (p === "/settings") { if (method === "PUT") Object.assign(DEMO.settings, body); return structuredClone(DEMO.settings); }
   if (p === "/settings/keys") { DEMO.settings.keys[body.name] = true; return { ok: true }; }

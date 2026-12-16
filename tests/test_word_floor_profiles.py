@@ -17,6 +17,7 @@ from ns_common.pacing import master_fixed_seconds, pacing_speed, words_for_secon
 from ns_common.tts_client import FakeTts, TtsItem, wav_seconds
 from ns_studio.context import JobContext
 from ns_studio.stages import REGISTRY
+from ns_studio.text import budget as B
 from ns_studio.text import stages_master as M
 from ns_studio.text import stages_shorts as S
 from ns_studio.text.story_profile import TINY
@@ -171,17 +172,55 @@ def test_the_same_story_is_below_the_floor_normally_and_above_it_when_tiny(
 
 
 @pytest.mark.parametrize("tiny", [False, True])
-def test_a_story_far_under_the_floor_is_refused_after_three_expansions_on_either_profile(
+def test_a_story_whose_chapters_are_short_reaches_the_floor_in_as_many_expansions_as_it_needs(
+    tmp_home: Path, monkeypatch: pytest.MonkeyPatch, tiny: bool
+):
+    """03-11: the floor does not depend on how long the model's chapters are: a fixed count of three
+    expansions (+200 words at most) could add only 600 words to a story missing far more."""
+    ctx = _ctx(tmp_home, tiny=tiny)
+    floor = _plan(ctx)["min_words"]
+    total = _story_of(ctx, max(100, floor - 1000))
+    needed = -(-(floor - total) // 200)  # expansions of 200 words the missing words call for
+    calls: list[tuple[int, int]] = []
+    monkeypatch.setattr(M, "expand_chapter", _grow(ctx, calls))
+    M.enforce_word_floor(ctx, total)
+    assert len(calls) >= needed and (tiny or len(calls) > 3)
+    assert sum(c.word_count for c in M.load_story(ctx).chapters) >= floor
+    assert all(120 <= add <= 200 for _n, add in calls)  # each step still asks for what is missing, 120 to 200
+
+
+@pytest.mark.parametrize("tiny", [False, True])
+def test_a_story_far_under_the_floor_is_refused_as_soon_as_an_expansion_adds_next_to_nothing(
     tmp_home: Path, monkeypatch: pytest.MonkeyPatch, tiny: bool
 ):
     ctx = _ctx(tmp_home, tiny=tiny)
     _plan(ctx)
     total = _story_of(ctx, 100)
     calls: list[tuple[int, int]] = []
-    monkeypatch.setattr(M, "expand_chapter", _grow(ctx, calls, cap=1))  # three expansions add three words
+    monkeypatch.setattr(M, "expand_chapter", _grow(ctx, calls, cap=1))  # a model that writes too little
     with pytest.raises(NsError) as ei:
         M.enforce_word_floor(ctx, total)
-    assert ei.value.code == "NS-E303" and len(calls) == M.FLOOR_MAX_EXPANSIONS
+    assert ei.value.code == "NS-E303" and len(calls) == 1 and "after 1 expansion" in ei.value.detail
+
+
+def test_the_expansions_are_bounded_by_the_words_that_are_missing(
+    tmp_home: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A stand-in that adds the least that still counts as progress reaches the floor within the limit."""
+    ctx = _ctx(tmp_home, tiny=False)
+    floor = _plan(ctx)["min_words"]
+    total = _story_of(ctx, floor - 300)
+    calls: list[tuple[int, int]] = []
+    monkeypatch.setattr(M, "expand_chapter", _grow(ctx, calls, cap=B.MIN_EXPANSION_GAIN_WORDS))
+    M.enforce_word_floor(ctx, total)
+    assert sum(c.word_count for c in M.load_story(ctx).chapters) >= floor
+    assert B.expansion_limit(floor - total) >= len(calls) > 3  # more than a fixed three, within the limit
+
+
+def test_the_expansion_limit_follows_the_missing_words():
+    gain = B.MIN_EXPANSION_GAIN_WORDS
+    assert B.expansion_limit(0) == 1 and B.expansion_limit(gain) == 2 and B.expansion_limit(gain + 1) == 3
+    assert B.expansion_limit(10 * gain) == 11
 
 
 def test_an_owners_own_script_is_never_extended_even_on_a_tiny_install(

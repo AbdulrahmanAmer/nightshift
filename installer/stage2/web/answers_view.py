@@ -185,10 +185,33 @@ def _home_errors(
 # ---------------------------------------------------------------------------------------------------------
 # answers.json
 # ---------------------------------------------------------------------------------------------------------
+VOICE_REF_KEYS = ("voice_ref_audio_path", "voice_ref_text", "voice_rights_confirmed")
+
+
+def shown_speaker(voice: Any) -> str:
+    """The narrator the window shows for a stored voice answer (it only knows the built-in ones)."""
+    return (voice.get("speaker") if isinstance(voice, dict) else None) or PRESET_VOICES[0]
+
+
+def voice_answer(draft: dict[str, Any], earlier: dict[str, Any] | None) -> dict[str, Any]:
+    """The voice keys of answers.json. The window cannot show a designed or cloned voice, so a narrator the
+    owner left as it stood says nothing about one: the earlier answer stays (10a-12)."""
+    speaker = draft["voice"]["speaker"]
+    old = (earlier or {}).get("voice")
+    if isinstance(old, dict) and old.get("mode") in ("design", "clone") and speaker == shown_speaker(old):
+        return {"voice": dict(old), **{k: (earlier or {}).get(k) for k in VOICE_REF_KEYS}}
+    return {
+        "voice": {"mode": "preset", "speaker": speaker, "description": None, "name": None, "speed": 1.0},
+        "voice_ref_audio_path": None, "voice_ref_text": None, "voice_rights_confirmed": False,
+    }
+
+
 def draft_to_answers(
-    draft: dict[str, Any], *, allow_cpu: bool = False, models_source: str | None = None
+    draft: dict[str, Any], *, allow_cpu: bool = False, models_source: str | None = None,
+    earlier: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """The answers.json content for an accepted draft: snake_case, with blank API keys.
+    """The answers.json content for an accepted draft: snake_case, with blank API keys. ``earlier`` is the
+    answers file the window was filled from.
 
     ``models_source`` replaces the draft's folder (the Drive zips are unpacked into a cache folder first).
     """
@@ -216,11 +239,7 @@ def draft_to_answers(
             # it made (D-14): an empty list would wipe the earlier install's seeds and the owner's edits. The
             # window's wizard never asks, so a first install starts with none
         },
-        "voice": {"mode": "preset", "speaker": draft["voice"]["speaker"], "description": None, "name": None,
-                  "speed": 1.0},
-        "voice_ref_audio_path": None,
-        "voice_ref_text": None,
-        "voice_rights_confirmed": False,
+        **voice_answer(draft, earlier),
         "pexels_api_key": "",
         "pixabay_api_key": "",
         "masters_per_week": int(draft.get("mastersPerWeek", 1)),
@@ -302,7 +321,7 @@ def answers_to_view(
         "homePath": raw.get("home_path") or "",
         "llmTier": raw.get("llm_tier") or default_tier,
         "llmCustom": raw.get("llm_custom") or None,
-        "voice": {"speaker": voice.get("speaker") or PRESET_VOICES[0]},
+        "voice": {"speaker": shown_speaker(voice)},
         "modelsSource": {"kind": kind if kind in KINDS_UI else "internet", "path": raw.get("models_source")},
         "runTime": raw.get("run_time", "03:00"),
         "mastersPerWeek": int(raw.get("masters_per_week", 1)),

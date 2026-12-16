@@ -65,14 +65,15 @@ TESTS_DIR = ROOT / "tests"
 #: for about 21 minutes (151 cases that each make a whole install home; CI run 43038567089, where they were
 #: one unweighted file and their shard reached the 30-minute limit), so eight shards were predicted at 773 s
 #: against the guard's 720 s, and ten at 628 s with 92 s of room where tests/test_ci_workflow.py asks for
-#: 122 (eight unweighted files); twelve were predicted at 516 s and later left one shard 117 s; fourteen are
-#: predicted at 529 s, one file alone in the slowest. (Eight, not six, came with block D: six
+#: 122 (eight unweighted files); twelve were predicted at 516 s and later left one shard 117 s; fourteen
+#: were predicted at 529 s and later left shards 102 s; sixteen are
+#: predicted at 554 s at most. (Eight, not six, came with block D: six
 #: were predicted at 758 s, eight at 569 s, and the guard also wants room for new unweighted test files in
 #: every shard, about 82 s. Before: five shards were predicted at
 #: 558 to 567 s against 570 s, six left about 100 s. Real timings for the slowest files took that room, so the
 #: shard timeout is 30 minutes and tests/test_ci_workflow.py asks for room for several unweighted files, not
 #: for none.)
-SHARDS = 14
+SHARDS = 16
 
 #: What to run when a shard is predicted over its budget (printed by the guards).
 REFRESH_COMMAND = "python dev/ci_shards.py refresh --run latest"

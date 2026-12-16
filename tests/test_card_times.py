@@ -117,7 +117,7 @@ def test_the_job_gate_lets_a_job_past_its_own_leftover_lease() -> None:
     from ns_dashboard.jobs import make_gpu_gate
 
     def ctl(**params: Any) -> Any:
-        return SimpleNamespace(params=params, check_cancel=lambda: None, waiting=lambda m: None)
+        return SimpleNamespace(params=params, check_cancel=lambda: None, waiting=lambda m, **_: None)
 
     gate = make_gpu_gate(lambda: {"gpu_owner": "studio:j1"}, sleeper=lambda s: None, poll_s=10, max_wait_s=30)
     gate(ctl(resume_job_id="j1"))

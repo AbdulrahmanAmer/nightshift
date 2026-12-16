@@ -161,11 +161,14 @@ def test_the_chunked_upload_answers_one_shape_at_every_step(seeded: Any):
     assert_clean("UploadState", done.json(), "POST /uploads/{id}/complete")
 
 
-def test_voice_design_answers_voice_made(seeded: Any):
-    client, _state, _ids = seeded
+def test_voice_design_answers_a_job_whose_result_is_voice_made(seeded: Any):
+    client, state, _ids = seeded
     r = client.post("/api/voices/design", json={"name": "Narrator1", "description": "A warm, slow baritone", "test_line": "Once upon a midnight."})
     assert r.status_code == 200, r.text
-    assert_clean("VoiceMade", r.json(), "POST /voices/design")
+    assert_clean("VoiceJob", r.json(), "POST /voices/design")
+    while (job := client.get(f"/api/jobs/{r.json()['job_id']}").json())["status"] == "queued":
+        assert state.worker.run_next()
+    assert_clean("VoiceMade", job["result"], "the result of a design job")
 
 
 def test_report_exports_and_settings_answers(seeded: Any):

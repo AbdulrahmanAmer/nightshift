@@ -138,7 +138,7 @@ def test_import_to_layout(tmp_home: Path, tmp_path: Path) -> None:
     assert abs(an.facecam.x - truth["x"]) <= 0.05 * 1280 and abs(an.facecam.y - truth["y"]) <= 0.05 * 720
     assert an.loudness.integrated_lufs is not None
     tr = Transcript.model_validate(ctx.read_json("transcript.json"))
-    assert len(tr.segments) == 6 and tr.segments[1].speaker == 1
+    assert len(tr.segments) == 6 and {s.speaker for s in tr.segments} == {None}
     plan = ctx.read_json("clip_plan.json")
     kept = [c for c in plan if c["status"] == "kept"]
     assert [c["k"] for c in kept] == [1, 2] and kept[1]["layout"] == "clip_podcast_stacked"
@@ -146,7 +146,7 @@ def test_import_to_layout(tmp_home: Path, tmp_path: Path) -> None:
     assert any(c["status"] == "dropped" and c["reasons"] for c in plan)
     lay = ClipLayout.model_validate(ctx.read_json("clip_layout.json"))
     assert lay.per_clip == {"1": "gaming_facecam", "2": "gaming_facecam"}
-    assert "2" in lay.notes and "NS-W402" in lay.notes["2"] and "1" not in lay.notes
+    assert lay.notes == {}  # the model's layout for clip 2 counts for nothing: the picture has a face cam
     assert lay.crops and all(c.region_b is not None for c in lay.crops)
     row = ctx.db.one("SELECT status, template FROM sources WHERE source_id=?", (info["source_id"],))
     assert row is not None and (row["status"], row["template"]) == ("laid_out", "gaming_facecam")
@@ -207,11 +207,11 @@ def test_unconfirmed_rights_are_refused(tmp_home: Path, tmp_path: Path) -> None:
 
 
 @needs_ffmpeg
-def test_explicit_template_without_faces_falls_back_to_center_crop(tmp_home: Path, tmp_path: Path) -> None:
+def test_explicit_template_without_faces_shows_the_whole_frame(tmp_home: Path, tmp_path: Path) -> None:
     ctx = make_job(tmp_path, template="podcast_stacked")
     run_through(ctx, "clip_layout")
     lay = ClipLayout.model_validate(ctx.read_json("clip_layout.json"))
-    assert set(lay.per_clip.values()) == {"center_crop"}
+    assert set(lay.per_clip.values()) == {"whole_frame"}
     assert lay.note is not None and "NS-W402" in lay.note and set(lay.notes) == {"1", "2"}
 
 
@@ -327,7 +327,9 @@ def test_a_clip_whose_metadata_fails_is_skipped_not_the_job(tmp_home: Path, tmp_
     sheets = ctx.read_json("seo_clips.json")
     assert "skipped" not in sheets[0] and sheets[1]["skipped"].startswith("NS-E603")
     assert list(ctx.read_json("outbox/manifest.json")) == ["c1"]
-    assert ctx.read_json("outbox/skipped.json") == {"c2": "metadata check failed"}
+    skipped = ctx.read_json("outbox/skipped.json")
+    assert list(skipped) == ["c2"] and skipped["c2"].startswith("metadata check failed (NS-E603")
+    assert not ctx.file("clips/c2.mp4").exists()  # a clip that cannot be published is not cut
 
 
 @needs_ffmpeg
@@ -352,4 +354,5 @@ def test_clips_lost_one_to_seo_and_one_to_qc_are_an_error_with_the_reasons(
         orchestrator.run_job(ctx)
     assert ei.value.code == "NS-E404" and "c1: metadata check failed" in ei.value.detail
     assert "c2: black_frames" in ei.value.detail
-    assert ctx.read_json("outbox/skipped.json") == {"c1": "metadata check failed", "c2": "black_frames"}
+    why = {d["k"]: d["why"] for d in ctx.read_json("clip_report.json")["dropped"]}
+    assert why[1].startswith("metadata check failed") and why[2] == "black_frames"

@@ -15,6 +15,7 @@ from ns_common.pacing import pacing_speed
 from ns_common.textstats import split_sentences
 from ns_common.tts_client import TtsFile, TtsItem
 from ns_common.tts_timeout import TTS_TIMEOUT_CAP_S, batch_timeout_s, load_rtf
+from ns_common.voice_files import narrator, own_voice_problem, voice_identity
 from ns_studio.context import JobContext
 from ns_studio.media.audio import VOICE_LUFS, VOICE_TP, loudnorm, measure_lufs
 from ns_studio.media.fake_voice import note_voice_engine
@@ -31,9 +32,47 @@ def job_voice(ctx: JobContext) -> Voice:
     if design_voice:
         try:
             return Voice.model_validate(design_voice)
-        except ValueError:
-            pass  # a damaged design must not stop the part: use the channel voice
+        except ValueError as e:
+            title = ctx.series.get("series_title") or ctx.series.get("series_slug")
+            raise NsError(
+                "NS-E311",
+                f"the narrator the series {title!r} was designed with cannot be read; choose it again in the "
+                "series' design (the part is not narrated by another voice instead)",
+            ) from e
     return ctx.channel.voice
+
+
+def job_voice_name(ctx: JobContext) -> str:
+    """The name the voice service speaks the job with; NS-E311 for an own voice without one."""
+    name = narrator(job_voice(ctx))
+    if not name:
+        raise NsError("NS-E311", f"channel {ctx.channel.slug}: the narrator has no name. {WAY_OUT}")
+    return name
+
+
+#: What the owner does about a narrator that cannot speak.
+WAY_OUT = (
+    "Choose a narrator under Channels > Edit channel and press Save channel, or make the voice again under "
+    "Library > Voices"
+)
+
+
+def require_voice(ctx: JobContext) -> None:
+    """NS-E311 in plain words when the job's narrator cannot speak: asked before the story is written, so a
+    removed or damaged own voice costs nothing, and nobody else narrates in its place."""
+    from ns_tts.voices import PRESETS
+
+    voice, name = job_voice(ctx), job_voice_name(ctx)
+    if voice.mode == "preset":
+        why = None if name in PRESETS else "is not a built-in voice"
+    else:
+        engine = "fake" if ctx.runtime.dev_mode else ctx.runtime.tts.engine
+        why = own_voice_problem(ctx.paths.models_tts_voices, name, engine)
+    if why is not None:
+        raise NsError(
+            "NS-E311",
+            f"the voice {name!r} of channel {ctx.channel.slug} {why}; nothing was written. {WAY_OUT}",
+        )
 
 
 def job_speed(ctx: JobContext) -> float:
@@ -101,7 +140,7 @@ def read_closings(ctx: JobContext) -> dict[str, str] | None:
     return closings if isinstance(closings, dict) else None
 
 
-def _signature(it: TtsItem, generation: int = 0) -> str:
+def _signature(it: TtsItem, generation: int = 0, made: str = "") -> str:
     base = f"{it.voice}|{it.speed}|{it.text}"
     if generation:  # a regeneration never reuses an earlier take; generation 0 keeps the old cache
         base += f"|gen:{generation}"
@@ -109,6 +148,8 @@ def _signature(it: TtsItem, generation: int = 0) -> str:
         base += "|cliff:" + "|".join(it.cliff_lines)
     if qwen_language(it.language)[0] != "English":  # English items keep the signature (and cache) they had
         base += f"|lang:{qwen_language(it.language)[0]}"
+    if made:  # which own voice of that name (`voice_identity`); a built-in narrator has none
+        base += f"|voice:{made}"
     return hashlib.sha256(base.encode()).hexdigest()
 
 
@@ -145,11 +186,13 @@ def synthesize(ctx: JobContext, items: list[TtsItem]) -> tuple[dict[str, dict], 
     manifest_path = ctx.file("audio/manifest.json")
     prev: dict[str, dict] = ctx.read_json("audio/manifest.json") if manifest_path.exists() else {}
     generation = ctx.generation
+    root = ctx.paths.models_tts_voices
+    made = {name: voice_identity(root, name) for name in {it.voice for it in items}}
     todo = [
         it
         for it in items
         if not (
-            prev.get(it.id, {}).get("sig") == _signature(it, generation)
+            prev.get(it.id, {}).get("sig") == _signature(it, generation, made[it.voice])
             and Path(prev[it.id]["path"]).exists()
         )
     ]
@@ -175,12 +218,12 @@ def synthesize(ctx: JobContext, items: list[TtsItem]) -> tuple[dict[str, dict], 
                 "seconds": round(ff.duration_s(out), 3),
                 "lufs": lufs,
                 "tp": tp,
-                "sig": _signature(by_id[f.id], generation),
+                "sig": _signature(by_id[f.id], generation, made[by_id[f.id].voice]),
             }
     if items:
         record_voice_wpm(ctx, items[0].voice, items, manifest)  # words per minute this voice really speaks
         voice = job_voice(ctx)  # the upload sheet's altered-content answer reads the voice the job spoke with
-        ctx.write_json(VOICE_RECORD, {"mode": voice.mode, "name": voice.name or voice.speaker})
+        ctx.write_json(VOICE_RECORD, {"mode": voice.mode, "name": narrator(voice)})
     return manifest, len(todo)
 
 
@@ -206,8 +249,7 @@ class VoiceStage:
             run_voice_master(ctx)
             return
         parts = ctx.read_json("parts.json")
-        voice = job_voice(ctx)
-        voice_name = voice.name or voice.speaker or "Ryan"
+        voice_name = job_voice_name(ctx)
         closings = read_closings(ctx)
         items = narration_items(parts, voice_name, job_speed(ctx), ctx.channel.language, closings)
         manifest, synthesized = synthesize(ctx, items)

@@ -69,7 +69,7 @@ def test_the_queue_says_what_continues_a_waiting_job_in_each_state() -> None:
     # the place the sentence names: the failed cards of Create's "Earlier" list carry that button
     create = page("Create.tsx")
     assert 'title="Earlier"' in create and "{failed && <JobError j={j} />}" in create
-    assert '"Retry from where it stopped"' in (UI / "ui" / "JobError.tsx").read_text(encoding="utf-8")
+    assert '"Retry from where it stopped"' in (UI / "lib" / "jobWords.ts").read_text(encoding="utf-8")
     # the banner of a held graphics card, and the empty Ready list
     assert "Tonight's run waits for it." in source
     assert "Jobs that need it wait." in source

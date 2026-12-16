@@ -241,11 +241,22 @@ def test_the_same_master_with_the_switch_off_is_expanded_and_then_stops_at_the_n
     tmp_home: Path, monkeypatch: pytest.MonkeyPatch
 ):
     ctx = duration_ctx(tmp_home, tiny=False, chapters=[120, 120, 120, 120, 120])
-    with pytest.raises(NsError) as ei:
+    with pytest.raises(NsError) as ei:  # an expansion that adds 20 words is no progress: the story is refused
         run_duration_check(ctx, monkeypatch)
     assert ei.value.code == "NS-E305"
-    assert ei.value.detail.endswith("after 2 expansions (floor 540 s)")  # today's text, byte for byte
+    assert ei.value.detail.endswith("after 1 expansion (floor 540 s)")  # the normal text, with the count
     assert ctx.read_json("duration_check.json")["floor_s"] == 540.0
+
+
+def test_short_chapters_reach_the_nine_minute_floor_in_as_many_expansions_as_the_missing_words_need(
+    tmp_home: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """03-11: a model whose chapters are 120 words long used to be refused after two expansions."""
+    ctx = duration_ctx(tmp_home, tiny=False, chapters=[120, 120, 120, 120, 120])
+    calls = run_duration_check(ctx, monkeypatch, add=150)
+    doc = ctx.read_json("duration_check.json")
+    assert len(calls) > 2 and len(doc["expansions"]) == len(calls)
+    assert doc["total_s"] >= 540.0 and doc["floor_s"] == 540.0
 
 
 def test_a_tiny_master_that_writes_far_less_still_fails_with_e305(
@@ -255,7 +266,7 @@ def test_a_tiny_master_that_writes_far_less_still_fails_with_e305(
     with pytest.raises(NsError) as ei:
         run_duration_check(ctx, monkeypatch)
     assert ei.value.code == "NS-E305"
-    assert "after 2 expansions" in ei.value.detail and "(floor 120 s, 2:00)" in ei.value.detail
+    assert "after 1 expansion " in ei.value.detail and "(floor 120 s, 2:00)" in ei.value.detail
 
 
 def test_the_e305_text_does_not_promise_nine_minutes():

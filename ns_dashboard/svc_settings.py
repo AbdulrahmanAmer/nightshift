@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import re
 from collections.abc import Callable
 from datetime import datetime
@@ -14,7 +13,6 @@ from typing import Any, BinaryIO
 from pydantic import ValidationError
 
 from ns_common import devmode
-from ns_common.atomic import write_bytes_atomic
 from ns_common.commandline import render, typed
 from ns_common.config import save_runtime
 from ns_common.models import Runtime
@@ -58,7 +56,6 @@ POOL_COLUMNS = {
 MAX_BACKUP_BYTES = 1024 * 1024 * 1024
 #: How long an import waits for the job thread to finish an Assistant answer before it is refused.
 WORKER_STOP_WAIT_S = 120.0
-PREVIEW_TEXT = "This is how I will sound when I read your story."
 
 
 class SettingsService:
@@ -348,29 +345,6 @@ class SettingsService:
         except AdapterUnavailable:
             return []
         return [{"name": v.get("name"), "mode": v.get("mode"), "source": v.get("source")} for v in voices]
-
-    def voice_preview(self, body: dict[str, Any]) -> bytes:
-        """WAV bytes of a short sample, cached on disk by (voice, speed, text)."""
-        voice = str(body.get("voice") or "").strip()
-        if not voice:
-            raise ApiError(400, "no_voice", "Pick a voice first.")
-        text = str(body.get("text") or PREVIEW_TEXT).strip()[:300]
-        try:
-            speed = float(body.get("speed") or 1.0)
-        except (TypeError, ValueError) as e:
-            raise ApiError(422, "invalid_options", "'speed' must be a number.") from e
-        if not 0.7 <= speed <= 1.3:
-            raise ApiError(422, "invalid_options", "'speed' must be between 0.7 and 1.3.")
-        key = hashlib.sha1(f"{voice}|{speed}|{text}".encode()).hexdigest()[:16]
-        cache = self.s.paths.home / "cache" / "dashboard" / "voice" / f"{key}.wav"
-        if cache.exists():
-            return cache.read_bytes()
-        try:
-            data = self.s.adapters.tts.preview(voice, text, speed)
-        except AdapterUnavailable as e:
-            raise ApiError(503, "tts_unavailable", str(e)) from e
-        write_bytes_atomic(cache, data)  # a second preview request must not be served half a wav
-        return data
 
     # --- logs ---
     def tail(

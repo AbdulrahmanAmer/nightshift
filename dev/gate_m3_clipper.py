@@ -90,8 +90,8 @@ def run_gate(work: Path) -> GateReport:
         layout.per_clip == {"1": "gaming_facecam", "2": "gaming_facecam"},
         json.dumps(layout.per_clip),
     )
-    noted = "2" in layout.notes and "NS-W402" in layout.notes["2"]
-    add("layout_fallback_noted", noted, json.dumps(layout.notes)[:120])
+    # the model's own idea of a layout (the second clip's is a podcast) counts for nothing, the picture does
+    add("layout_follows_the_picture", layout.notes == {}, json.dumps(layout.notes)[:120])
 
     analysis = ctx.read_json("analysis.json")
     lufs = analysis.get("loudness", {}).get("integrated_lufs")

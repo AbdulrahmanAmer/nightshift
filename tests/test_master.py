@@ -221,7 +221,9 @@ def test_duration_check_expands_shortest_chapter_and_revoices_only_it(
 
 
 @needs_ffmpeg
-def test_duration_check_fails_with_e305_after_two_expansions(tmp_home: Path, monkeypatch: pytest.MonkeyPatch):
+def test_duration_check_fails_with_e305_when_an_expansion_adds_next_to_nothing(
+    tmp_home: Path, monkeypatch: pytest.MonkeyPatch
+):
     monkeypatch.setattr(M, "FLOOR_S", 1000.0)
     ctx = make_ctx(tmp_home, fmt="master_first")
     write_story(ctx)
@@ -230,7 +232,7 @@ def test_duration_check_fails_with_e305_after_two_expansions(tmp_home: Path, mon
     monkeypatch.setattr(M, "load_expand_chapter", lambda: _fake_expand(calls, 4))
     with pytest.raises(NsError) as ei:
         DurationCheckStage().run(ctx)
-    assert ei.value.code == "NS-E305" and len(calls) == 2
+    assert ei.value.code == "NS-E305" and len(calls) == 1  # 4 words are no progress toward 1000 s
     assert json.loads(ctx.file("duration_check.json").read_text(encoding="utf-8"))["expansions"]
 
 

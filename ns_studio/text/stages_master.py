@@ -30,10 +30,13 @@ from ns_common.textstats import split_sentences, word_count
 from ns_studio.context import JobContext
 from ns_studio.stages import Tenant, register
 from ns_studio.text.budget import (
+    MIN_EXPANSION_GAIN_WORDS,
     SHORT_TOLERANCE,
     Budget,
     chapter_budget,
     distribute_words,
+    expansion_limit,
+    expansions_said,
     moment_limits,
     short_body_words,
 )
@@ -450,26 +453,25 @@ class ChaptersCriticStage:
         return {"avg": best.avg, "low": best.low, "critique": best.critique}
 
 
-FLOOR_MAX_EXPANSIONS = 3  # +120..200 words each, tried before the 9:00 floor fails the story
-
-
 def enforce_word_floor(ctx: JobContext, total_words: int) -> None:
     """Spec 7.0: a story below `plan_meta.min_words` (the 9:00 planning floor) is lengthened, or refused.
 
     The shortest chapter gets `expand_chapter` (+120..200 words, the llama tenant is already held by the
-    continuity stage), up to `FLOOR_MAX_EXPANSIONS` times; a story still below the floor raises NS-E303.
+    continuity stage), as often as the missing words call for (`expansion_limit`), so the floor can be reached
+    whatever the length of the model's chapters. A story that is still below the floor when an expansion adds
+    next to nothing (`MIN_EXPANSION_GAIN_WORDS`), or when the limit is spent, raises NS-E303.
     Without `plan_meta.json` (or a `min_words` in it) there is no floor to hold.
     """
     try:
         floor = int(ctx.read_json("plan_meta.json")["min_words"])
     except (OSError, ValueError, KeyError, TypeError):
         return
-    expansions = 0
+    expansions, limit, gained = 0, expansion_limit(floor - total_words), True
     while total_words < floor:
-        if ctx.owner_script or expansions >= FLOOR_MAX_EXPANSIONS:  # the owner's words are never extended
+        if ctx.owner_script or not gained or expansions >= limit:  # the owner's words are never extended
             raise NsError(
                 "NS-E303",
-                f"story has {total_words} words after {expansions} expansions, 9:00 floor is {floor}",
+                f"story has {total_words} words after {expansions_said(expansions)}, 9:00 floor is {floor}",
             )
         chapter, add_words = expansion_plan(load_story(ctx), floor - total_words)
         ctx.log.warn(
@@ -478,7 +480,8 @@ def enforce_word_floor(ctx: JobContext, total_words: int) -> None:
         )
         expand_chapter(ctx, chapter, add_words)
         expansions += 1
-        total_words = sum(c.word_count for c in load_story(ctx).chapters)
+        before, total_words = total_words, sum(c.word_count for c in load_story(ctx).chapters)
+        gained = total_words - before >= MIN_EXPANSION_GAIN_WORDS
 
 
 def pairwise_continuity(ctx: JobContext) -> bool:

@@ -322,10 +322,8 @@ def test_ideas_ignores_approved_ideas_of_other_channels(tmp_home: Path):
     assert row["status"] == "approved"
 
 
-def test_ideas_reads_the_dashboard_columns_when_present(tmp_home: Path):
-    ctx = make_ctx(tmp_home)
-    for col in ("setting", "protagonist", "keywords", "updated_at"):
-        ctx.db.execute(f"alter table ideas add column {col} TEXT")
+def test_ideas_reads_the_dashboard_columns(tmp_home: Path):
+    ctx = make_ctx(tmp_home)  # the columns come from the schema (08b-01), not from an ALTER of the test
     _bank(
         ctx,
         "a premise from the dashboard",

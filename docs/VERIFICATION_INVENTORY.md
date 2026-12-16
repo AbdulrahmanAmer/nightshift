@@ -5,7 +5,7 @@ are kept between runs and maintained by the verification loop (docs/VERIFICATION
 starts as `U`; `tests/test_verification_inventory.py` fails when the code has an item this
 file does not list.
 
-Items: 277 (V-dev 151, V-ci 52, V-gpu 0, U 74).
+Items: 278 (V-dev 151, V-ci 52, V-gpu 0, U 75).
 
 | kind | id | status | evidence |
 |---|---|---|---|
@@ -118,6 +118,7 @@ Items: 277 (V-dev 151, V-ci 52, V-gpu 0, U 74).
 | cli | `studio channel validate` | V-ci | tests/test_channels.py |
 | cli | `studio voice list` | V-ci | tests/test_voice_setup.py |
 | cli | `studio voice preview` | V-ci | tests/test_voice_setup.py |
+| cli | `studio voice heard` | U |  |
 | cli | `studio voice design` | V-ci | tests/test_voice_setup.py |
 | cli | `studio voice clone` | V-ci | tests/test_voice_setup.py |
 | cli | `studio voice remove` | U |  |

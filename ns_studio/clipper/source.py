@@ -1,13 +1,16 @@
 """C8 Clipper: source import and audio extraction (spec 19.2 C1, C2)."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import threading
+import time
 from collections import deque
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
@@ -16,16 +19,21 @@ from pathlib import Path
 from typing import Any
 
 from ns_common import ffmpeg
-from ns_common.atomic import write_text_atomic
-from ns_common.db import Db
+from ns_common.atomic import copy_atomic, write_text_atomic
+from ns_common.db import Db, open_studio_db
 from ns_common.errors import NsError
+from ns_common.languages import speech_model_hears
 from ns_common.logging import NsLogger
 from ns_common.paths import Paths
 from ns_studio.clipper import download_cleanup
 from ns_studio.media.diskfull import run_ffmpeg
+from ns_studio.notifications import db_note
 
 MAX_DURATION_S = 4 * 3600.0
 SIDECAR_SUFFIX = ".transcript.json"
+#: How long the home keeps its copy of a video after the last job that made clips from it: the time to cut it
+#: again with another layout. The file it came from is never touched.
+KEEP_SOURCE_S = 7 * 86400.0
 
 
 @dataclass
@@ -105,7 +113,16 @@ def probe_source(video: Path) -> dict[str, Any]:
         "height": height,
         "rotation": rotation,
         "audio_streams": len(auds),
+        "language": str((auds[0].get("tags") or {}).get("language") or ""),  # of `extract_audio`'s stream
     }
+
+
+def require_heard(model: str, language: str | None, whose: str) -> None:
+    """NS-E405 when speech model `model` cannot transcribe `language`: its transcript would be nonsense, found
+    out an hour later. `whose` says where the language comes from ("this channel is set to")."""
+    if not speech_model_hears(model, language):
+        raise NsError("NS-E405", f"{whose} {language}, and the installed speech model ({model}) only "
+                                 "understands English")
 
 
 def stream_rotation(stream: dict[str, Any]) -> int:
@@ -125,6 +142,87 @@ def stream_rotation(stream: dict[str, Any]) -> int:
     return int(round(raw / 90.0)) * 90 % 360
 
 
+def bring(video: Path, dest: Path) -> None:
+    """Put `video` at `dest`: a second name for the same file on the same drive, which takes no room, else a
+    copy that appears whole (half a copy from a full drive or a power cut was taken for the video)."""
+    try:
+        os.link(video, dest)
+    except OSError:
+        copy_atomic(video, dest)
+
+
+def restore_source(info: dict[str, Any]) -> None:
+    """Bring back the home's copy of a video that was let go, from the file it came from; NS-E405 when that
+    file is gone or another one now."""
+    origin, dest = Path(str(info.get("origin") or "")), Path(str(info["path"]))
+    if origin.is_file() and sha256_file(origin) == info["sha256"]:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        bring(origin, dest)
+        return
+    raise NsError(
+        "NS-E405",
+        f"the copy of {info.get('original_name')} was removed {KEEP_SOURCE_S / 86400:.0f} days after its "
+        "clips were made, and the original is not where it was: add the video again",
+        path=str(origin),
+    )
+
+
+def mark_used(paths: Paths, source_id: str) -> None:
+    """A job works on this video now: its copy is kept for `KEEP_SOURCE_S` from here. The date of the
+    folder's `source.json` is the mark."""
+    with contextlib.suppress(OSError):
+        os.utime(clipper_dir(paths, source_id) / "source.json")
+
+
+def has_original(paths: Paths, video: Path, info: dict[str, Any]) -> bool:
+    """True when the file `video` was copied from is still on this PC, outside the imports, and the same."""
+    origin = Path(str(info.get("origin") or ""))
+    imports = (paths.home / "imports" / "clipper").resolve()
+    if not origin.is_file() or origin.resolve().is_relative_to(imports):
+        return False
+    return origin.stat().st_size == video.stat().st_size and sha256_file(origin) == info.get("sha256")
+
+
+def release_old_sources(paths: Paths, log: NsLogger | None = None) -> list[str]:
+    """Delete the home's copies of videos whose clips are made and that no job used for `KEEP_SOURCE_S`, where
+    the same video still lies where it came from. Returns the source ids. An upload or a link has no other
+    copy here and stays; so does the video of a failed job and everything outside `imports/clipper`. The
+    transcript and the facts beside the copy stay too."""
+    if not paths.db_path.exists():
+        return []
+    gone: list[str] = []
+    db = open_studio_db(paths, log, note=db_note(paths))  # checked once a process
+    try:
+        rows = db.query("SELECT source_id, path FROM sources WHERE status = 'done'")
+    except sqlite3.Error:  # no such table yet: nothing was ever imported
+        rows = []
+    finally:
+        db.close()
+    for row in rows:
+        video, folder = Path(str(row["path"])), clipper_dir(paths, str(row["source_id"]))
+        try:
+            if video.parent != folder or not video.is_file():
+                continue
+            facts = folder / "source.json"
+            if time.time() - facts.stat().st_mtime < KEEP_SOURCE_S:
+                continue
+            if not has_original(paths, video, json.loads(facts.read_text(encoding="utf-8"))):
+                continue
+            # asked again right before the delete: a job that starts on the same video marks it first
+            if time.time() - facts.stat().st_mtime < KEEP_SOURCE_S:
+                continue
+            size = video.stat().st_size
+            video.unlink()
+        except (OSError, ValueError) as e:
+            if log is not None:
+                log.warn("clip_source_kept", str(e)[:200], source_id=row["source_id"])
+            continue
+        gone.append(str(row["source_id"]))
+        if log is not None:
+            log.info("clip_source_released", source_id=row["source_id"], bytes=size)
+    return gone
+
+
 def import_source(
     paths: Paths,
     db: Db | None,
@@ -132,13 +230,12 @@ def import_source(
     *,
     channel: str | None = None,
     rights_confirmed: bool = False,
-    link: bool = False,
     template: str | None = None,
     title: str | None = None,
     original_name: str | None = None,
     origin: str | None = None,
 ) -> SourceInfo:
-    """Copy (or hard-link) `video` into `imports/clipper/<source_id>/source.<ext>` and record it.
+    """Link or copy `video` into `imports/clipper/<source_id>/source.<ext>` and record it.
 
     The source id is derived from the content hash, so importing the same file twice is a no-op. A
     `<name>.transcript.json` next to the video travels along as `source.transcript.json`. Writes
@@ -150,14 +247,9 @@ def import_source(
     dest_dir = clipper_dir(paths, source_id)
     dest_dir.mkdir(parents=True, exist_ok=True)
     dest = dest_dir / f"source{video.suffix.lower()}"
+    mark_used(paths, source_id)
     if not dest.exists():
-        if link:
-            try:
-                os.link(video, dest)
-            except OSError:
-                shutil.copy2(video, dest)
-        else:
-            shutil.copy2(video, dest)
+        bring(video, dest)
     sidecar_src = video.parent / f"{video.stem}{SIDECAR_SUFFIX}"
     sidecar: str | None = None
     if sidecar_src.is_file():
@@ -265,14 +357,24 @@ def find_download(dest_dir: Path) -> Path | None:
     return max(files, key=lambda p: p.stat().st_size, default=None)
 
 
-def read_download_title(dest_dir: Path) -> str | None:
-    """The video title from `source.info.json` (written by `--write-info-json`)."""
+def _download_fact(dest_dir: Path, key: str) -> str | None:
+    """One text of `source.info.json` (written by `--write-info-json`), or None."""
     try:
         data = json.loads((dest_dir / "source.info.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    title = data.get("title") if isinstance(data, dict) else None
-    return title.strip() or None if isinstance(title, str) else None
+    value = data.get(key) if isinstance(data, dict) else None
+    return value.strip() or None if isinstance(value, str) else None
+
+
+def read_download_title(dest_dir: Path) -> str | None:
+    """The title of a downloaded video."""
+    return _download_fact(dest_dir, "title")
+
+
+def read_download_language(dest_dir: Path) -> str | None:
+    """The language the site says a downloaded video is spoken in."""
+    return _download_fact(dest_dir, "language")
 
 
 class CancelToken:

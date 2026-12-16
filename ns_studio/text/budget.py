@@ -93,6 +93,23 @@ def short_budget(
 CHAPTER_WORDS_MID = 375  # midpoint of the 300-450 words a chapter should have (spec 7.0)
 MIN_CHAPTERS = 5
 MAX_CHAPTERS = 7
+#: The least an expansion of a chapter may add (words) and still count as progress toward the 9:00 floor: the
+#: smallest ask is 120 words and `expand_chapter` refuses an answer under a half (a quarter when tiny).
+MIN_EXPANSION_GAIN_WORDS = 30
+
+
+def expansion_limit(missing_words: int) -> int:
+    """The most expansions the words that are missing can need: each adds at least `MIN_EXPANSION_GAIN_WORDS`,
+    plus one to spare. A story is lengthened until it reaches the floor, whatever the length of the model's
+    chapters; this bound only stops a loop that does not progress (03-11)."""
+    return -(-max(0, missing_words) // MIN_EXPANSION_GAIN_WORDS) + 1
+
+
+def expansions_said(n: int) -> str:
+    """"1 expansion", "2 expansions"."""
+    return f"{n} expansion" if n == 1 else f"{n} expansions"
+
+
 MASTER_FLOOR_MINUTES = 9  # planning floor: rendered master must reach 8:30, planned words reach 9:00
 
 

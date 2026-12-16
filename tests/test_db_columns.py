@@ -42,6 +42,40 @@ def test_migrate_upgrades_a_database_made_by_the_old_schema(tmp_path: Path):
         assert {"status", "title", "source"} <= _columns(db, "ideas")
 
 
+IDEA_STORY_COLUMNS = {"setting", "protagonist", "keywords", "why_chapters", "updated_at"}
+
+
+def test_idea_bank_keeps_the_fields_the_story_needs(tmp_path: Path):
+    """08b-01: a fresh database has them from schema.sql."""
+    with Db(tmp_path / "s.db") as db:
+        db.migrate()
+        assert IDEA_STORY_COLUMNS <= _columns(db, "ideas")
+
+
+def test_migrate_adds_the_idea_story_columns_to_an_older_database(tmp_path: Path):
+    """08b-01: a bank made before these columns keeps its rows and gains the columns."""
+    path = tmp_path / "old.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        "create table channels(slug text primary key, display_name text not null, created_at text not null,"
+        " status text not null default 'active');"
+        "insert into channels values ('a','A','2026-11-01','active');"
+        "create table ideas(idea_id integer primary key autoincrement, channel text not null,"
+        " job_id text, premise text not null, twist text not null, embedding blob,"
+        " created_at text not null, used integer not null default 0,"
+        " status text not null default 'new', title text, source text);"
+        "insert into ideas(channel, premise, twist, created_at, status)"
+        " values ('a','old premise','old twist','2026-11-01','approved');"
+    )
+    conn.close()
+    with Db(path) as db:
+        db.migrate()
+        db.migrate()
+        assert IDEA_STORY_COLUMNS <= _columns(db, "ideas")
+        old = db.one("select premise, setting, keywords from ideas")
+        assert old is not None and old["premise"] == "old premise" and old["setting"] is None
+
+
 def test_clips_table_of_an_old_database_keeps_its_rows_and_gains_the_content_columns(tmp_path: Path):
     """08b-05: the clip cache stores what the site said about a clip (title, tags, size), the vector of that
     text and when the file was last used, next to the search words that fetched it."""

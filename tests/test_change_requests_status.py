@@ -269,8 +269,8 @@ def test_voice_point_three_names_the_routes_it_is_true_for() -> None:
     status = status_of("CR-C9-1", 1)
     assert "`POST /api/voices/design`" in status and "`POST /api/voices/clone`" in status
     assert "`apply_voice`" in status
-    assert "synchronous" in source("ns_dashboard/svc_voices.py")
-    assert '"apply_voice"' in source("ns_dashboard/jobs.py")
+    assert "job kind `voice`" in status and 'KIND = "voice"' in source("ns_dashboard/svc_voices.py")
+    assert '"apply_voice", "voice"' in source("ns_dashboard/jobs.py")
     from ns_common.models import VoiceMakeResponse
 
     assert list(VoiceMakeResponse.model_fields) == ["voice_id", "preview_wav_path"]

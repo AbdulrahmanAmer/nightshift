@@ -48,8 +48,9 @@ JOB_SIZES: Final[dict[str, str]] = {
     "scratch (9)",
     "long": "176 MB a minute: 10 clips (80), the render at about 6 Mbit/s (45), the segments joined into it "
     "(45), the voice (6)",
-    "clip_job": "100 MB of audio and analysis, then 50 MB a clip (60 s of 1080x1920 at about 7 Mbit/s); a "
-    "link adds the downloaded video (1.5 GB, 1080p at about 4 Mbit/s for an hour), a file its own size",
+    "clip_job": "100 MB of frames for the analysis, 33 KB a second of video (its audio as a 16 kHz WAV, the "
+    "transcript, the faces), then 100 MB a clip (60 s of 1080x1920 at about 7 Mbit/s, and its copy in the "
+    "Outbox); a link adds the downloaded video (1080p at about 4 Mbit/s), a file its own size",
 }
 CLIP_MIB: Final = 8
 SHORT_CLIPS: Final = 6
@@ -61,8 +62,10 @@ LONG_RENDER_MIB_PER_MIN: Final = 45
 LONG_SCRATCH_MIB_PER_MIN: Final = 45  # the render is made in segments and joined: a second copy while it runs
 LONG_VOICE_MIB_PER_MIN: Final = 6
 CLIP_JOB_BASE_MIB: Final = 100
-CLIP_JOB_PER_CLIP_MIB: Final = 50
-CLIP_JOB_URL_MIB: Final = 1536
+CLIP_JOB_PER_CLIP_MIB: Final = 100
+CLIP_JOB_BYTES_PER_S: Final = 33 * KIB
+CLIP_JOB_URL_BYTES_PER_S: Final = 512 * KIB
+UNKNOWN_VIDEO_S: Final = 3600.0  # a video nobody has measured yet is taken to be an hour long
 FAKE_CLIP_SHARE: Final = 0.1  # a fake clip source writes tiny placeholder files
 SHORT_BYTES: Final = (SHORT_CLIPS * CLIP_MIB + SHORT_RENDER_MIB + SHORT_VOICE_MIB + SHORT_SCRATCH_MIB) * MIB
 #: A resumed job whose sized stages are all done still writes its last files (sidecars, the Outbox move).
@@ -385,6 +388,7 @@ def format_need(
     count: int = 1,
     real_footage: bool = True,
     max_clips: int = 6,
+    video_s: float = UNKNOWN_VIDEO_S,
 ) -> Need:
     """What a job of this format writes, at the top of the channel's ranges (the longest it may draw).
 
@@ -393,8 +397,8 @@ def format_need(
 
     ``shorts_only``: ``count`` Shorts. ``master_first``: the master and its Shorts. ``series_compilation``,
     ``master_from_script`` and a series part: a master of the channel's middle length with 5 Shorts (the
-    part's own design is not read). ``clip``: a Clipper job of ``max_clips`` clips from a file already on the
-    drive.
+    part's own design is not read). ``clip``: a Clipper job of ``max_clips`` clips from a video of ``video_s``
+    seconds already on the drive.
     """
     if fmt == "shorts_only":
         return short_need(count, real_footage=real_footage)
@@ -403,7 +407,7 @@ def format_need(
     if fmt in ("series_compilation", "series_part", "master_from_script"):
         return long_need((long_minutes[0] + long_minutes[1]) / 2, 5, real_footage=real_footage)
     if fmt == "clip":
-        return clip_need(max_clips, real_footage=real_footage)
+        return clip_need(max_clips, video_s=video_s, real_footage=real_footage)
     raise ValueError(f"no disk estimate for format {fmt!r}")
 
 
@@ -414,19 +418,23 @@ def clip_need(
     rerun: bool = False,
     real_footage: bool = True,
     source_bytes: int = 0,
+    video_s: float = UNKNOWN_VIDEO_S,
 ) -> Need:
-    """A Clipper job: analysis files, ``max_clips`` clip renders, and the video itself when it is copied in.
+    """A Clipper job: audio and analysis files by the length of the video (``video_s``), ``max_clips`` clip
+    renders, and the video itself when it is copied in.
 
-    ``rerun`` (another template over a finished job) writes the renders only. A link adds the downloaded video
-    (``CLIP_JOB_URL_MIB``); a file on this PC adds ``source_bytes``, its own size: the import copies it
-    into the home (``source.import_source``) unless it already sits there.
+    ``rerun`` (another template over a finished job) writes the audio and the renders again. A link adds the
+    downloaded video; a file on this PC adds ``source_bytes``, its own size: the import copies it into the
+    home (``source.import_source``) unless it already sits there or can be linked.
     """
     del real_footage  # the Clipper cuts the owner's own video: nothing is fetched
     parts = [Part("render", "for the clip renders", _mib(max_clips * CLIP_JOB_PER_CLIP_MIB))]
+    scratch = int(video_s * CLIP_JOB_BYTES_PER_S) + (0 if rerun else _mib(CLIP_JOB_BASE_MIB))
+    parts.insert(0, Part("scratch", "of audio and analysis files", scratch))
     if not rerun:
-        parts.insert(0, Part("scratch", "of audio and analysis files", _mib(CLIP_JOB_BASE_MIB)))
         if url_source:
-            parts.insert(0, Part("source", "for the downloaded video", _mib(CLIP_JOB_URL_MIB)))
+            size = int(video_s * CLIP_JOB_URL_BYTES_PER_S)
+            parts.insert(0, Part("source", "for the downloaded video", size))
         elif source_bytes > 0:
             parts.insert(0, Part("source", "for the copy of your video", int(source_bytes)))
     return Need(f"{max_clips} clips", tuple(parts), "MB")

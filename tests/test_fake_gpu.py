@@ -614,7 +614,7 @@ def test_ns_verify_never_gives_a_simulated_number_as_evidence(tmp_path: Path) ->
     sync = SyncSupervisor(paths, rt, resolver=StubTable())
     try:
         deps = verify.Deps(whisper=lambda p, r: 1.5, nvenc=lambda: None, job=lambda p: 3.0, ram=lambda: 32.0,
-                           sleep=lambda s: None)  # fmt: skip
+                           sleep=lambda s: None, own_voices=lambda *a: [])  # fmt: skip
         report = verify.run_verify(paths, rt, sync, deps=deps)
     finally:
         sync.close()

@@ -106,6 +106,10 @@ def build_services(
     )
 
 
+#: The marker `studio calibrate` writes into each of its throw-away job folders.
+CALIBRATION_FILE = "calibration.json"
+
+
 def owner_script_of(job_dir: Path) -> bool:
     """True when the job folder holds a story the owner wrote (`JobRunRequest.script`), not a series part.
 
@@ -184,6 +188,15 @@ class JobContext:
     def owner_script(self) -> bool:
         """True for a job made from the owner's own script (`owner_script_of`)."""
         return owner_script_of(self.job_dir)
+
+    @property
+    def calibration(self) -> bool:
+        """True for a throw-away job of `studio calibrate` (its folder holds `CALIBRATION_FILE`, 04-07).
+
+        Such a job measures the critic on stories of the model's own: it never draws an idea from the
+        owner's bank.
+        """
+        return (self.job_dir / CALIBRATION_FILE).exists()
 
     def _attempts_data(self) -> dict[str, Any]:
         f = self.job_dir / "policy_attempts.json"

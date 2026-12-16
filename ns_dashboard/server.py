@@ -19,9 +19,12 @@ import webbrowser
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
+import anyio
+import anyio.to_thread
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
@@ -49,6 +52,7 @@ from ns_dashboard.supervisor_link import EventRelay, SupervisorLink
 from ns_dashboard.uploads import tmp_dir
 from ns_studio.errors import hint_of
 
+PICTURE_THREADS = 4  # thumbnails at work at once (one FFmpeg at a time; the others are cached ones)
 TRUE_WORDS = {"true", "1", "on", "yes"}
 CSP = (
     "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; "
@@ -231,6 +235,13 @@ def ok(data: Any, status: int = 200) -> SafeJSONResponse:
     return SafeJSONResponse(data, status_code=status)
 
 
+def listed(data: list[Any], total: int) -> SafeJSONResponse:
+    """A list answer: the list as it always was (a bare JSON array), and how many there are without the
+    request's `limit` in the `X-Total-Count` header, so a page can say "12 of 80" instead of counting what it
+    got."""
+    return SafeJSONResponse(data, headers={"X-Total-Count": str(total)})
+
+
 def create_app(
     paths: Paths | None = None,
     *,
@@ -390,7 +401,10 @@ def create_app(
             query_int(request, "limit", 100),
             query_int(request, "offset", 0),
         )
-        return ok(data)
+        total = await run_in_threadpool(
+            dash.outputs.count_outputs, q.get("status"), q.get("kind"), q.get("channel")
+        )
+        return listed(data, total)
 
     @app.get("/api/outputs/counts")
     async def outputs_counts(request: Request) -> SafeJSONResponse:
@@ -419,15 +433,22 @@ def create_app(
         return ok(await run_in_threadpool(dash.outputs.detail, output_id))
 
     # ------------------------------------------------------------ media
+    async def picture(fn: Callable[..., Path], *args: Any) -> FileResponse:
+        """A thumbnail, made by FFmpeg the first time, on threads counted apart (07-10): a page full of new
+        videos, each waiting for the one before it, must not use up the threads every other request needs."""
+        limiter = getattr(app.state, "picture_threads", None)
+        if limiter is None:
+            limiter = app.state.picture_threads = anyio.CapacityLimiter(PICTURE_THREADS)
+        path = await anyio.to_thread.run_sync(partial(fn, *args), limiter=limiter)
+        return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
+
     @app.get("/api/thumbs/{n}/{output_id:path}")
     async def media_thumb_choice(n: int, output_id: str) -> FileResponse:
-        path = await run_in_threadpool(dash.outputs.thumb_choice_path, output_id, n)
-        return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
+        return await picture(dash.outputs.thumb_choice_path, output_id, n)
 
     @app.get("/api/media/{output_id:path}/thumb.jpg")
     async def media_thumb(output_id: str) -> FileResponse:
-        path = await run_in_threadpool(dash.outputs.thumb_path, output_id)
-        return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
+        return await picture(dash.outputs.thumb_path, output_id)
 
     @app.api_route("/api/media/{output_id:path}", methods=["GET", "HEAD"])
     async def media_stream(output_id: str, request: Request) -> StreamingResponse:
@@ -477,7 +498,6 @@ def create_app(
 
     @app.post("/api/jobs/clip")
     async def jobs_clip(request: Request) -> SafeJSONResponse:
-        uploaded = None
         form_types = ("multipart/form-data", "application/x-www-form-urlencoded")
         if request.headers.get("content-type", "").startswith(form_types):
             form = await read_form(request)
@@ -485,12 +505,17 @@ def create_app(
             body["rights_confirmed"] = str(body.get("rights_confirmed", "")).strip().lower() in TRUE_WORDS
             upload = form.get("file")
             if upload is not None and getattr(upload, "filename", None):
-                dash.jobs.require_rights(body)
-                uploaded = await run_in_threadpool(dash.jobs.import_stream, upload.filename, upload.file)
+                try:
+                    job = await run_in_threadpool(
+                        dash.jobs.create_clip_from_stream, body, upload.filename, upload.file
+                    )
+                finally:
+                    await form.close()
+                return ok(job, 201)
             await form.close()
         else:
             body = await body_json(request)
-        return ok(await run_in_threadpool(dash.jobs.create_clip, body, uploaded), 201)
+        return ok(await run_in_threadpool(dash.jobs.create_clip, body), 201)
 
     @app.post("/api/jobs/clip/rerun")
     async def jobs_clip_rerun(request: Request) -> SafeJSONResponse:
@@ -502,7 +527,7 @@ def create_app(
         data = await run_in_threadpool(
             dash.jobs.list_jobs, q.get("status"), q.get("kind"), query_int(request, "limit", 50)
         )
-        return ok(data)
+        return listed(data, await run_in_threadpool(dash.jobs.count_jobs, q.get("status"), q.get("kind")))
 
     @app.get("/api/jobs/{job_id}")
     async def jobs_get(job_id: str) -> SafeJSONResponse:
@@ -623,7 +648,10 @@ def create_app(
 
     @app.post("/api/voices/preview")
     async def voices_preview(request: Request) -> Response:
-        data = await run_in_threadpool(dash.settings.voice_preview, await body_json(request))
+        """200 with the sound when it is kept, else 202 `{job_id}`: ask again when that job is done."""
+        data = await run_in_threadpool(dash.voices.preview, await body_json(request))
+        if isinstance(data, dict):
+            return JSONResponse(data, status_code=202)
         return Response(content=data, media_type="audio/wav")
 
     @app.get("/api/voices/pending")
@@ -686,14 +714,15 @@ def create_app(
         data = await run_in_threadpool(
             dash.library.stories, q.get("q"), q.get("channel"), query_int(request, "limit", 50)
         )
-        return ok(data)
+        return listed(data, await run_in_threadpool(dash.library.count_stories, q.get("q"), q.get("channel")))
 
     @app.get("/api/library/footage")
     async def library_footage(request: Request) -> SafeJSONResponse:
         data = await run_in_threadpool(
             dash.library.footage, request.query_params.get("q"), query_int(request, "limit", 60)
         )
-        return ok(data)
+        total = await run_in_threadpool(dash.library.count_footage, request.query_params.get("q"))
+        return listed(data, total)
 
     @app.post("/api/library/footage/fetch")
     async def library_footage_fetch(request: Request) -> SafeJSONResponse:

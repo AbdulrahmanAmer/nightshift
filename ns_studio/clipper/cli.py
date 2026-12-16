@@ -14,12 +14,13 @@ from typing import Annotated
 
 import typer
 
-from ns_common.config import load_channel
+from ns_common.config import load_channel, load_runtime
 from ns_common.errors import NsError
 from ns_common.logging import NsLogger
 from ns_common.paths import Paths
 from ns_studio.clipper.models import TEMPLATE_NAMES, ClipParams
-from ns_studio.clipper.source import is_url
+from ns_studio.clipper.report import REPORT_TEXT
+from ns_studio.clipper.source import is_url, require_heard
 from ns_studio.clipper.stages_clip import create_clip_job, resume_clip_job
 from ns_studio.context import FAKEABLE
 from ns_studio.diskroom import require_clip_room
@@ -76,7 +77,9 @@ def clip(
     template: Annotated[
         str | None, typer.Option("--template", help="auto or " + ", ".join(TEMPLATE_NAMES))
     ] = None,
-    max_clips: Annotated[int | None, typer.Option("--max-clips", help="Default 6.")] = None,
+    max_clips: Annotated[
+        int | None, typer.Option("--max-clips", help="At most this many; default: by the video's length.")
+    ] = None,
     min_s: Annotated[float | None, typer.Option("--min-s", help="Shortest clip (s), default 20.")] = None,
     max_s: Annotated[float | None, typer.Option("--max-s", help="Longest clip (s), default 60.")] = None,
     confirm_rights: Annotated[
@@ -107,7 +110,7 @@ def clip(
             source=video.strip() if is_url(video) else str(Path(video).resolve()),
             channel=channel,
             template=template or "auto",
-            max_clips=max_clips or 6,
+            max_clips=max_clips,
             min_s=min_s or 20.0,
             max_s=max_s or 60.0,
             rights_confirmed=True,
@@ -116,6 +119,8 @@ def clip(
             params.validate()
         except ValueError as e:
             raise typer.BadParameter(str(e)) from e
+        if "whisper" not in fake:
+            require_heard(load_runtime(paths).whisper.model, ch.language, "this channel is set to")
         # NS-E104 before the job folder is made when the drive has less room than this job writes (D-33)
         require_clip_room(
             paths, NsLogger("studio", paths.logs), max_clips=params.max_clips, url_source=is_url(video),
@@ -126,6 +131,7 @@ def clip(
         ran = run_job(ctx)
         typer.echo(f"done: {', '.join(ran)}")
         typer.echo(f"clips: {ctx.file('clips')}")
+        typer.echo(ctx.file(REPORT_TEXT).read_text(encoding="utf-8"))
 
 
 def _reselect(
@@ -150,7 +156,8 @@ def _reselect(
         new.validate()
     except ValueError as e:
         raise typer.BadParameter(str(e)) from e
-    require_clip_room(paths, NsLogger("studio", paths.logs), max_clips=new.max_clips, rerun=True, fake=fake)
+    require_clip_room(paths, NsLogger("studio", paths.logs), max_clips=new.max_clips, rerun=True, fake=fake,
+                      job_dir=paths.job_dir(job_id))
     ctx = resume_clip_job(paths, job_id, load_channel(paths, channel or old.channel), fake=fake)
     new.save(ctx.job_dir)
     ran = run_job(ctx)

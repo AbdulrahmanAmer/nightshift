@@ -15,7 +15,7 @@ What the voice and memory numbers measure (card verify-limits, spec 14.6):
   speech, reference) gives the whole batch call over its audio instead, and the row's log says so.
 - `tts.start_s` (full only): seconds from the service beginning that batch to its first sentence: the voice
   program's start, its model load and one sentence. `bench.tts_start_s` has a SOFT target of 15 s (L3).
-- `save_rtf` still gets the single calls' whole ratio (the worst), as before this card (L4).
+- `save_rtf` gets the speaking rate of the batch, never a call with a cold start in it (06-06).
 - `vram.idle` / `bench.idle_vram_mb`: what Nightshift left on the card, (in use after unload) minus (in use
   before the test loaded anything of ours), read only when the supervisor's status showed none of our
   services loaded; without such a moment the row is "n/a" with the reason and passes (L5).
@@ -61,7 +61,7 @@ from ns_common.paths import Paths, home_env
 from ns_common.tts_client import TtsClient, TtsItem, TtsStamp
 from ns_common.tts_timeout import save_rtf
 from ns_supervisor import check_names as names
-from ns_supervisor import procs, vram
+from ns_supervisor import ownvoices, procs, vram
 from ns_supervisor.benchmark import measure_tok_s
 from ns_supervisor.childenv import child_env, window_flags
 from ns_supervisor.gpu import SIMULATED_EVIDENCE, labelled, simulated_mark, smi_source
@@ -852,6 +852,8 @@ class Deps:
     gpu_name: Callable[[], str | None] | None = None
     ram: Callable[[], float | None] = ram_gb
     tts_engine: Callable[[str], str | None] = tts_engine_kind
+    # a voice of each kind made, heard and removed again (full run only)
+    own_voices: Callable[..., list[GateCheck]] = ownvoices.check
     sleep: Callable[[float], None] = time.sleep
     clock: Callable[[], float] = time.perf_counter  # times the voice's calls (tests give a fake one)
 
@@ -1160,6 +1162,11 @@ def run_verify(
                 log=f"six sentences in one request with the voice {voice!r} came back without sound",
             ))
             return
+        if got is not None or batch.stamps is None:
+            # 06-06: the voice stage sizes its time limit from this figure, so it is the speed of speaking and
+            # never a cold start (an engine without per-sentence times keeps its model loaded between calls).
+            # On the owner's card: 40 lines in 34 s, a limit of 240 s where the cold ratio gave 924.
+            save_rtf(paths, rate, quick=quick)
         ok = rate <= tg.rtf
         rec.checks.append(GateCheck(
             name=names.TTS_RATE, passed=ok, value=round(rate, 3), limit=f"<= {tg.rtf} RTF", log=how
@@ -1201,7 +1208,6 @@ def run_verify(
         # the run, an update and setup go on, and the next talker is still spoken. The speed is measured
         # after them, full run only, on the batch route (`speaking`).
         say = progress or (lambda line: None)
-        rtfs: list[float] = []
         failed: list[str] = []
         first_spoke = False
         try:
@@ -1235,7 +1241,6 @@ def run_verify(
                         continue
                     whole_s = d.clock() - t0
                     if audio_s > 0:
-                        rtfs.append(whole_s / audio_s)
                         first_spoke = first_spoke or i == 0
                     rec.checks.append(
                         GateCheck(
@@ -1251,17 +1256,14 @@ def run_verify(
         finally:
             client.client.close()
             later.client.close()
-        if rtfs:
-            # L4: the voice stage sizes its batch time limit from this figure, so it keeps getting exactly
-            # what it got before card verify-limits: the single calls' whole ratio (start and load included).
-            # The rate of `tts.rate` is smaller, and nothing yet shows a real job's limit may shrink to it.
-            save_rtf(paths, max(rtfs), quick=quick)
         note = "modes exercised" if not failed else f"modes exercised; did not speak: {', '.join(failed)}"
         return Out(True, ",".join(m for m, _ in picked), log=note)
 
     rec.run(names.TTS_VOICES, tts_modes, "NS-E202")
     if tts:
         release("tts")
+        if not quick:
+            rec.checks += d.own_voices(paths, rt, ctl, progress)
 
     # -- whisper ---------------------------------------------------------------------------
     def whisper() -> Out:

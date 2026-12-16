@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -402,12 +403,14 @@ def test_clone_transcribes_in_the_child_while_holding_the_whisper_tenant(fake: P
         def release(self, service: str, owner: str) -> None:
             events.append(("release", service))
 
+    acquirer = Acq()
     maker = RealVoiceMaker(
         Paths.from_env(), SupervisorLink("http://127.0.0.1:9", timeout_s=0.2),
-        acquirer=Acq(),  # type: ignore[arg-type]
+        acquirer=acquirer,  # type: ignore[arg-type]
         runner=runner_for(fake, tmp_path),
     )
-    assert maker._words_in(tmp_path / "me.wav") == "this is what I said"
+    call: Any = SimpleNamespace(acquirer=acquirer, owner="voice:me", step=lambda *_: None, check=lambda: None)
+    assert maker._words_in(tmp_path / "me.wav", call) == "this is what I said"
     assert events == [("acquire", "whisper"), ("release", "whisper")]
     rec = recorded(tmp_path)
     assert rec["argv"][2] == "transcribe" and rec["args"] == {"wav": str(tmp_path / "me.wav")}

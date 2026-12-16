@@ -29,6 +29,10 @@ VRAM_IDLE = "vram.idle"
 #: Prefix of the per-mode TTS checks (`tts.preset`, `tts.design`, `tts.clone`).
 TTS_MODE_PREFIX = "tts."
 TTS_PRESET = "tts.preset"
+#: `voices.preset`, `voices.design`, `voices.clone`: a voice of each kind made for the test, which said its
+#: lines (`ns_supervisor.ownvoices`: `ns verify --voices`, and the full run). Not under `tts.`: setup answers
+#: a failed `tts.` row by changing the voice engine.
+VOICES_PREFIX = "voices."
 #: The `value` of the row of a designed or cloned voice that did not speak: the row is `passed` (a voice that
 #: cannot speak is a warning, never a failure of `ns verify`, an update or setup; only the preset and the
 #: engine are checks that fail) and its `log` is the sentence the owner reads.

@@ -118,6 +118,15 @@ def like(q: str) -> str:
     return f"%{esc}%"
 
 
+def _keywords_of(stored: str | None) -> list[str]:
+    """The footage words saved with an idea (a JSON list; NULL or damaged text means none)."""
+    try:
+        loaded = json.loads(stored or "[]")
+    except json.JSONDecodeError:
+        return []
+    return [str(k).strip() for k in loaded if str(k).strip()] if isinstance(loaded, list) else []
+
+
 def _idea(row: sqlite3.Row) -> dict[str, Any]:
     status = row["status"] or "new"
     if status == "new" and row["used"]:
@@ -130,6 +139,10 @@ def _idea(row: sqlite3.Row) -> dict[str, Any]:
         "twist": row["twist"],
         "status": status,
         "source": row["source"] or "generated",
+        "setting": row["setting"] or "",
+        "protagonist": row["protagonist"] or "",
+        "keywords": _keywords_of(row["keywords"]),
+        "why_chapters": row["why_chapters"] or "",
         "job_id": row["job_id"],
         "created_at": row["created_at"],
     }
@@ -190,6 +203,11 @@ class LibraryService:
 
     def _idea_fields(self, body: dict[str, Any]) -> tuple[Channel, str, str, str]:
         """The channel, premise, status and source of a new idea; ApiError for anything `add_idea` would refuse."""
+        keywords = body.get("keywords")
+        if keywords is not None and (
+            not isinstance(keywords, list) or not all(isinstance(k, str) for k in keywords)
+        ):
+            raise ApiError(422, "invalid_idea", "'keywords' is a list of words to search footage with.")
         slug = str(body.get("channel") or "")
         ch = self.channels.load(slug)
         premise = str(body.get("premise") or "").strip()
@@ -209,15 +227,19 @@ class LibraryService:
         slug = ch.slug
         title = str(body.get("title") or "").strip()[:100] or premise[:60]
         now = now_iso()
+        keywords = [k.strip() for k in body.get("keywords") or [] if k.strip()][:8]
         with self.s.db.tx() as db:
             db.execute(
                 "INSERT OR IGNORE INTO channels(slug, display_name, created_at, status) VALUES (?, ?, ?, ?)",
                 (ch.slug, ch.display_name, ch.created_at or now, ch.status),
             )
             db.execute(
-                "INSERT INTO ideas(channel, premise, twist, created_at, used, status, title, source)"
-                " VALUES (?, ?, ?, ?, 0, ?, ?, ?)",
-                (slug, premise, str(body.get("twist") or "").strip(), now, status, title, source),
+                "INSERT INTO ideas(channel, premise, twist, created_at, used, status, title, source,"
+                " setting, protagonist, keywords, why_chapters, updated_at)"
+                " VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (slug, premise, str(body.get("twist") or "").strip(), now, status, title, source,
+                 str(body.get("setting") or "").strip(), str(body.get("protagonist") or "").strip(),
+                 json.dumps(keywords), str(body.get("why_chapters") or "").strip(), now),
             )
             new_id = db.one("SELECT last_insert_rowid() AS id")
         assert new_id is not None
@@ -243,23 +265,15 @@ class LibraryService:
         """new | approved | used | rejected (`dropped` is accepted); approved ideas are drawn first."""
         status = self.check_idea_status(idea_id, status)
         self.s.db.execute(
-            "UPDATE ideas SET status = ?, used = ? WHERE idea_id = ?", (status, 1 if status == "used" else 0, idea_id)
+            "UPDATE ideas SET status = ?, used = ?, updated_at = ? WHERE idea_id = ?",
+            (status, 1 if status == "used" else 0, now_iso(), idea_id),
         )
         return self.get_idea(idea_id)
 
     # --- stories ---
     def stories(self, q: str | None = None, channel: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
         """Written stories with their outputs and where they were posted."""
-        where, args = [], []
-        if q:
-            where.append(
-                "(working_title LIKE ? ESCAPE '\\' OR opening_line LIKE ? ESCAPE '\\' OR text LIKE ? ESCAPE '\\')"
-            )
-            args += [like(q)] * 3
-        if channel:
-            where.append("channel = ?")
-            args.append(channel)
-        clause = (" WHERE " + " AND ".join(where)) if where else ""
+        clause, args = self._stories_filter(q, channel)
         rows = self.s.db.query(
             "SELECT job_id, channel, format, working_title, opening_line, word_count, critic_avg, revisions,"
             f" created_at FROM stories{clause} ORDER BY created_at DESC LIMIT ?",
@@ -285,16 +299,30 @@ class LibraryService:
             s["status"] = story_status([o["status"] for o in s["outputs"]])
         return out
 
+    def count_stories(self, q: str | None = None, channel: str | None = None) -> int:
+        """How many stories `stories` finds without its limit (the answer's `X-Total-Count`)."""
+        clause, args = self._stories_filter(q, channel)
+        row = self.s.db.one(f"SELECT COUNT(*) AS n FROM stories{clause}", args)
+        return int(row["n"]) if row else 0
+
+    @staticmethod
+    def _stories_filter(q: str | None, channel: str | None) -> tuple[str, list[Any]]:
+        where: list[str] = []
+        args: list[Any] = []
+        if q:
+            where.append(
+                "(working_title LIKE ? ESCAPE '\\' OR opening_line LIKE ? ESCAPE '\\' OR text LIKE ? ESCAPE '\\')"
+            )
+            args += [like(q)] * 3
+        if channel:
+            where.append("channel = ?")
+            args.append(channel)
+        return (" WHERE " + " AND ".join(where)) if where else "", args
+
     # --- footage ---
     def footage(self, q: str | None = None, limit: int = 60) -> list[dict[str, Any]]:
         """Cached stock clips by keyword, licence and last use."""
-        where, args = [], []
-        if q:
-            where.append(
-                "(c.keywords LIKE ? ESCAPE '\\' OR c.clip_id LIKE ? ESCAPE '\\' OR c.source LIKE ? ESCAPE '\\')"
-            )
-            args += [like(q)] * 3
-        clause = (" WHERE " + " AND ".join(where)) if where else ""
+        clause, args = self._footage_filter(q)
         rows = self.s.db.query(
             "SELECT c.*, (SELECT MAX(used_at) FROM clip_usage u WHERE u.source = c.source"
             " AND u.clip_id = c.clip_id) AS last_used,"
@@ -317,6 +345,23 @@ class LibraryService:
                 }
             )
         return out
+
+    def count_footage(self, q: str | None = None) -> int:
+        """How many clips `footage` finds without its limit (the answer's `X-Total-Count`)."""
+        clause, args = self._footage_filter(q)
+        row = self.s.db.one(f"SELECT COUNT(*) AS n FROM clips c{clause}", args)
+        return int(row["n"]) if row else 0
+
+    @staticmethod
+    def _footage_filter(q: str | None) -> tuple[str, list[Any]]:
+        where: list[str] = []
+        args: list[Any] = []
+        if q:
+            where.append(
+                "(c.keywords LIKE ? ESCAPE '\\' OR c.clip_id LIKE ? ESCAPE '\\' OR c.source LIKE ? ESCAPE '\\')"
+            )
+            args += [like(q)] * 3
+        return (" WHERE " + " AND ".join(where)) if where else "", args
 
     def check_footage(self, q: str | None, orientation: str | None, count: Any, source: str | None) -> None:
         """Refuse `fetch_footage` for what is wrong with it (words, shape, source, missing key) before any download."""

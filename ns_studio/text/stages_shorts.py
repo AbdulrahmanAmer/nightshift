@@ -96,6 +96,20 @@ def ideas_budget(ctx: JobContext) -> Budget:
     )
 
 
+# Where the rest of the form starts when the model wrote all of it into the premise: a sentence that begins
+# "The twist is", or the name of another field with a colon.
+_FORM = re.compile(
+    r"(?<=[.!?])\s+The twist is\b|\s(?:Twist|Setting|Protagonist|Why chapters|Keywords)\s*:", re.IGNORECASE
+)
+
+
+def premise_only(text: str) -> str:
+    """The premise without the other fields of the form. They have places of their own in the idea; left in,
+    the writer gives the twist away, and the next draw copies the form from the list of earlier premises."""
+    at = _FORM.search(text)
+    return (text[: at.start()].strip() or text) if at else text
+
+
 def has_chapter_potential(idea: dict[str, Any]) -> bool:
     """True when the idea says how it stretches to chapters (its `why_chapters` is not empty or "n/a")."""
     return str(idea.get("why_chapters") or "").strip().lower().rstrip(".") not in NO_CHAPTER_POTENTIAL
@@ -311,19 +325,17 @@ def set_idea_aside(ctx: JobContext, row: Any, why: str) -> dict[str, Any]:
     Returns the record (idea id, title, category, reason). The row is changed only while it is still
     `approved` (never claimed by this or another job), so a second call changes nothing.
     """
-    cols = set(row.keys())
-    title = str((row["title"] if "title" in cols else "") or "").strip() or str(row["premise"])[:80]
+    title = str(row["title"] or "").strip() or str(row["premise"])[:80]
     category, reason = _split_reason(why)
     aside = {"idea_id": row["idea_id"], "title": title, "category": category, "reason": reason}
     # The record first: a kill between the two leaves the idea `approved` (checked again on a Retry), never
     # `new` with no record, which would let a Retry of a hand-started job write a story of its own instead.
     kept = _set_aside(ctx)
     ctx.write_json(SET_ASIDE_FILE, [*[a for a in kept if a.get("idea_id") != row["idea_id"]], aside])
-    sets, params = "status='new', used=0, job_id=NULL", []
-    if "updated_at" in cols:
-        sets, params = sets + ", updated_at=?", [now_iso()]
     ctx.db.execute(
-        f"update ideas set {sets} where idea_id=? and status='approved'", (*params, row["idea_id"])
+        "update ideas set status='new', used=0, job_id=NULL, updated_at=?"
+        " where idea_id=? and status='approved'",
+        (now_iso(), row["idea_id"]),
     )
     ctx.log.warn(
         "idea_set_aside",
@@ -367,21 +379,18 @@ def draw_banked_idea(ctx: JobContext, row: Any = None) -> dict[str, Any] | None:
     """Claim the oldest owner-approved idea of the channel (idea bank, spec 20.2) or return None.
 
     `row` is that idea's row when the caller has already read it (and checked it). The row becomes
-    `status='used'`, `used=1` and carries this job id. Columns the shared schema does not have yet
-    (`setting`, `protagonist`, `keywords`, `updated_at`; CR-C9-6) are read and written only when the
-    database has them. A row claimed by another run in the meantime counts as not found.
+    `status='used'`, `used=1` and carries this job id. A row claimed by another run in the meantime counts as
+    not found.
     """
     row = row if row is not None else _banked_row(ctx)
     if row is None:
         return None
     idea = banked_idea(ctx, row)
     blob = row["embedding"] or to_blob(ctx.services.embed.embed([idea["premise"]])[0])
-    cols = set(row.keys())
-    sets, params = "status='used', used=1, job_id=?, embedding=?", [ctx.job_id, blob]
-    if "updated_at" in cols:
-        sets, params = sets + ", updated_at=?", [*params, now_iso()]
     claimed = ctx.db.execute(
-        f"update ideas set {sets} where idea_id=? and status='approved'", (*params, row["idea_id"])
+        "update ideas set status='used', used=1, job_id=?, embedding=?, updated_at=?"
+        " where idea_id=? and status='approved'",
+        (ctx.job_id, blob, now_iso(), row["idea_id"]),
     )
     if claimed.rowcount != 1:
         return None
@@ -390,11 +399,14 @@ def draw_banked_idea(ctx: JobContext, row: Any = None) -> dict[str, Any] | None:
 
 
 def banked_idea(ctx: JobContext, row: Any) -> dict[str, Any]:
-    """The `Idea` of an `ideas` row of the bank (the keywords fall back to the channel's seed keywords)."""
-    cols = set(row.keys())
+    """The `Idea` of an `ideas` row of the bank (the keywords fall back to the channel's seed keywords).
+
+    A row made before the story fields existed has NULL in them: empty setting and protagonist, the channel's
+    keywords, as before.
+    """
 
     def text(name: str) -> str:
-        return str(row[name] or "").strip() if name in cols else ""
+        return str(row[name] or "").strip()
 
     keywords: list[str] = []
     if text("keywords"):
@@ -414,6 +426,7 @@ def banked_idea(ctx: JobContext, row: Any) -> dict[str, Any]:
             "setting": text("setting"),
             "protagonist": text("protagonist"),
             "keywords": keywords,
+            "why_chapters": text("why_chapters"),
         },
         "approved idea",
     ).model_dump()
@@ -449,7 +462,7 @@ class IdeasStage:
         by_hand = started_by_hand(ctx)
         aside: list[dict[str, Any]] = []
         while len(aside) < MAX_BANKED_REFUSALS:  # each pass sets one row aside or leaves the loop
-            row = _banked_row(ctx)
+            row = None if ctx.calibration else _banked_row(ctx)  # 04-07: calibration never takes the bank
             if row is None:
                 break
             why = idea_check.idea_problem(ctx, banked_idea(ctx, row))
@@ -487,10 +500,11 @@ class IdeasStage:
             "select premise from ideas where channel=? order by idea_id desc limit 50",
             (ctx.channel.slug,),
         )
-        out = call_json(
-            ctx, "ideas", n=8, budget=ideas_budget(ctx), avoid_premises=[r["premise"] for r in rows]
-        )
+        told = [premise_only(r["premise"]) for r in rows]
+        out = call_json(ctx, "ideas", n=8, budget=ideas_budget(ctx), avoid_premises=told)
         ideas = [parse_model(Idea, i, "idea").model_dump() for i in out["ideas"]]
+        for i in ideas:
+            i["premise"] = premise_only(i["premise"])
         ctx.write_json("ideas_all.json", ideas)
         vecs = ctx.services.embed.embed([i["premise"] for i in ideas])
         past = told_ideas(ctx)
@@ -709,6 +723,11 @@ def _plan_beats(ctx: JobContext) -> list[str]:
     return [str(b.get("summary") or b.get("name") or "") if isinstance(b, dict) else str(b) for b in beats]
 
 
+#: The best version of a Short that stayed under the bar and its critique, written before NS-E304: the story
+#: is not made into a video, but `studio calibrate` sets the bar from such stories too.
+BELOW_BAR_FILE = "working/below_bar.json"
+
+
 class CriticReviseStage:
     """Shorts 4: critic loop (at most 2 revisions), hard validators, `stories` row."""
 
@@ -783,6 +802,7 @@ class CriticReviseStage:
                 best = this
             assert best is not None
             if revisions >= 2:
+                ctx.write_json(BELOW_BAR_FILE, {"text": best.text, "critique": best.critique})
                 raise NsError(
                     "NS-E304", f"critic avg {best.avg:.1f} low {best.low:.0f} after {revisions} revisions"
                 )
@@ -840,7 +860,7 @@ class SplitStage:
             part = Part(
                 n=i,
                 text=text,
-                hook=p.get("hook") or split_sentences(text)[0],
+                hook=split_sentences(text)[0],
                 word_count=max(1, word_count(text)),
                 est_seconds=max(0.01, est_seconds(text, budget.wpm)),
                 cliffhanger=bool(p.get("cliffhanger", False)),

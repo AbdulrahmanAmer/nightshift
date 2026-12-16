@@ -29,6 +29,7 @@ from installer.stage2.web.samples import (
 )
 from installer.stage2.winenv import HOME_VAR
 from ns_common.paths import home_env
+from ns_common.voice_files import narrator
 
 SAMPLE_DIR = ("cache", "setup-test")
 
@@ -66,7 +67,7 @@ class V01Samples(Step):
     # ---- voice ----
     def _voice(self, ctx: StepContext, out: Path) -> str | None:
         ans = ctx.ensure_answers()
-        speaker = ans.voice.speaker or ans.voice.name or "Ryan"
+        speaker = narrator(ans.voice) or "Ryan"
         wav = out / "voice-sample.wav"
         wav.unlink(missing_ok=True)
         if ctx.simulate:

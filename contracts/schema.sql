@@ -27,7 +27,12 @@ CREATE TABLE IF NOT EXISTS ideas (
   used INTEGER NOT NULL DEFAULT 0,
   status TEXT NOT NULL DEFAULT 'new',   -- new | approved | used | rejected (idea bank, spec 20.3a)
   title TEXT,
-  source TEXT                        -- owner | assistant | generated
+  source TEXT,                       -- owner | assistant | generated
+  setting TEXT,                      -- the story's place, as the owner or the Assistant wrote it
+  protagonist TEXT,
+  keywords TEXT,                     -- JSON list of footage search words
+  why_chapters TEXT,                 -- why the story needs chapters
+  updated_at TEXT                    -- last time the bank changed this row's status
 );
 
 CREATE TABLE IF NOT EXISTS stories (

@@ -8,6 +8,7 @@ import io
 import json
 import math
 import re
+import shutil
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -144,22 +145,83 @@ class CalibrationStory:
 
 
 def default_generator(ctx: JobContext) -> str:
-    """Run the C5 stages ideas -> plan -> draft (no critic loop) and return the story text."""
-    from ns_studio.stages import REGISTRY, run_stage
+    """Run the stages a Short goes through up to its critic loop and return the text the pipeline would ship.
 
-    for name in ("ideas", "plan", "draft"):
+    The critic loop (`critic_revise`) is part of it: the critic bar is calibrated on the revised text, not on
+    the first draft (04-07).
+    """
+    from ns_studio.stages import REGISTRY, run_stage
+    from ns_studio.text.stages_shorts import BELOW_BAR_FILE
+
+    for name in ("ideas", "plan", "draft", "critic_revise"):
         stage = REGISTRY.get(name)
         if stage is None:
             raise NsError("NS-E306", f"stage {name!r} is not registered; C5 text stages are missing")
-        run_stage(ctx, stage, force=True)
+        if name != "critic_revise":
+            run_stage(ctx, stage, force=True)
+            continue
+        try:
+            run_stage(ctx, stage, force=True)
+        except NsError as e:
+            # NS-E304 from this stage: the best version is still under the bar. The bar is set from such
+            # stories too, so it is kept with its own critique. Any other failure stays one.
+            if e.code != "NS-E304" or not ctx.file(BELOW_BAR_FILE).exists():
+                raise
+            best = ctx.read_json(BELOW_BAR_FILE)
+            ctx.write_json("critic.json", best["critique"])
+            return str(best["text"])
     return str(ctx.read_json("story.json")["text"])
 
 
 def default_critic(ctx: JobContext, text: str) -> dict:
-    """Score `text` with the C5 `critic` prompt (looked up lazily so C5 may land later)."""
+    """The score of `text`: the critique the critic loop kept for it, else a new one from the `critic` prompt.
+
+    `critic_revise` writes `critic.json` for the very text it ships, so that is the score (no second, noisier
+    reading of the same words).
+    """
+    try:
+        kept = ctx.read_json("critic.json")
+    except (OSError, ValueError):
+        kept = None
+    if isinstance(kept, dict) and isinstance(kept.get("scores"), dict):
+        return kept
     prompts = importlib.import_module("ns_studio.text.prompts")
     validators = importlib.import_module("ns_studio.text.validators")
     return dict(prompts.call_json(ctx, "critic", story=text, banned=validators.load_banned()))
+
+
+def discard_job(ctx: JobContext) -> None:
+    """Remove what a throw-away calibration job left: its folder and its rows in `stories` and `ideas`."""
+    ctx.db.execute("delete from stories where job_id=?", (ctx.job_id,))
+    ctx.db.execute("delete from ideas where job_id=?", (ctx.job_id,))
+    try:
+        shutil.rmtree(ctx.job_dir)
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        ctx.log.warn("calibration_job_kept", f"could not remove {ctx.job_dir}: {e}", job_id=ctx.job_id)
+
+
+def _one_story(ctx: JobContext, i: int, gen: GeneratorFn, crit: CriticFn) -> CalibrationStory:
+    story = CalibrationStory(story_id=f"cal-{i:02d}", text="")
+    try:
+        story.text = gen(ctx).strip()
+    except NsError as e:
+        story.failed, story.error_code, story.note = True, e.code, str(e)
+        return story
+    if refusal_like(story.text):
+        story.refusal, story.note = True, "refusal or too short"
+        return story
+    try:
+        critique = crit(ctx, story.text)
+        story.scores = {k: float(critique["scores"][k]) for k in RUBRIC}
+    except (NsError, KeyError, TypeError, ValueError) as e:
+        story.failed = True
+        story.error_code = e.code if isinstance(e, NsError) else "critic"
+        story.note = f"critic failed: {e}"
+        return story
+    story.critic_avg = sum(story.scores.values()) / len(RUBRIC)
+    return story
 
 
 def generate(
@@ -168,35 +230,22 @@ def generate(
     *,
     generator: GeneratorFn | None = None,
     critic: CriticFn | None = None,
+    cleanup: Callable[[JobContext], None] | None = None,
 ) -> list[CalibrationStory]:
-    """Generate `n` stories and score each with the critic; refusals and failures are flagged, not raised."""
+    """Generate `n` stories and score each with the critic; refusals and failures are flagged, not raised.
+
+    `cleanup` is called with each story's job context once the story is judged (also when it failed).
+    """
     gen: GeneratorFn = generator or default_generator
     crit: CriticFn = critic or default_critic
     out: list[CalibrationStory] = []
     for i in range(1, n + 1):
         ctx = ctx_factory(i)
-        story = CalibrationStory(story_id=f"cal-{i:02d}", text="")
         try:
-            story.text = gen(ctx).strip()
-        except NsError as e:
-            story.failed, story.error_code, story.note = True, e.code, str(e)
-            out.append(story)
-            continue
-        if refusal_like(story.text):
-            story.refusal, story.note = True, "refusal or too short"
-            out.append(story)
-            continue
-        try:
-            critique = crit(ctx, story.text)
-            story.scores = {k: float(critique["scores"][k]) for k in RUBRIC}
-        except (NsError, KeyError, TypeError, ValueError) as e:
-            story.failed = True
-            story.error_code = e.code if isinstance(e, NsError) else "critic"
-            story.note = f"critic failed: {e}"
-            out.append(story)
-            continue
-        story.critic_avg = sum(story.scores.values()) / len(RUBRIC)
-        out.append(story)
+            out.append(_one_story(ctx, i, gen, crit))
+        finally:
+            if cleanup is not None:
+                cleanup(ctx)
     return out
 
 
@@ -263,12 +312,14 @@ def write_generation(paths: Paths, db: Db, slug: str, stories: Sequence[Calibrat
         w.writerow([s.story_id, *([""] * len(RUBRIC))])
     write_text_atomic(d / "stories.csv", stories_csv.getvalue())  # csv's own CRLF, as written before
     write_text_atomic(d / "scores.csv", scores_csv.getvalue())
+    # a new generation starts the table over: no story of an earlier run keeps its human score or stays behind
+    db.execute("delete from calibration where channel=?", (slug,))
     for s in stories:
         # newline=None: the platform's line ending, as Path.write_text gave (Notepad shows it in lines)
         write_text_atomic(d / f"{s.story_id}.txt", s.text + "\n", newline=None)
         db.execute(
-            "insert or replace into calibration(channel, story_id, critic_json, human_json) "
-            "values (?,?,?, (select human_json from calibration where channel=? and story_id=?))",
+            "insert or replace into calibration(channel, story_id, critic_json, human_json)"
+            " values (?,?,?,NULL)",
             (
                 slug,
                 s.story_id,
@@ -281,8 +332,6 @@ def write_generation(paths: Paths, db: Db, slug: str, stories: Sequence[Calibrat
                         "error_code": s.error_code,
                     }
                 ),
-                slug,
-                s.story_id,
             ),
         )
     return d

@@ -65,8 +65,8 @@ def eng(tmp_path: Path, models: Path, calls: Path) -> QwenttsEngine:
     return QwenttsEngine(tmp_path / "bin", models, timeout_s=60, launcher=launcher())
 
 
-def ok_without_output(cmd: list[str], **kw: Any) -> Any:
-    """A subprocess.run that succeeds and writes nothing."""
+def ok_without_output(cmd: list[str], *a: Any) -> Any:
+    """A tool run that succeeds and writes nothing."""
     return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
 
 
@@ -278,33 +278,33 @@ def test_synthesis_failures_are_ns_e310(eng: QwenttsEngine, monkeypatch: pytest.
     assert ei.value.code == "NS-E310" and "exited 3" in ei.value.detail and "out of memory" in ei.value.detail
 
     def raising(exc: BaseException) -> Any:
-        def run(cmd: list[str], **kw: Any) -> Any:
+        def run(cmd: list[str], *a: Any) -> Any:
             raise exc
 
         return run
 
     monkeypatch.delenv("NS_FAKE_QWEN_FAIL")
-    monkeypatch.setattr(subprocess, "run", raising(subprocess.TimeoutExpired(["x"], 33)))
+    monkeypatch.setattr(eng, "_to_end", raising(subprocess.TimeoutExpired(["x"], 33)))
     with pytest.raises(NsError) as ei2:
         eng.synth("Hi there.", RYAN)
     assert ei2.value.code == "NS-E310" and "timed out" in ei2.value.detail
-    monkeypatch.setattr(subprocess, "run", raising(FileNotFoundError("nope")))
+    monkeypatch.setattr(eng, "_to_end", raising(FileNotFoundError("nope")))
     with pytest.raises(NsError) as ei3:
         eng.synth("Hi there.", RYAN)
     assert ei3.value.code == "NS-E310" and "cannot start" in ei3.value.detail
 
 
 def test_missing_or_unreadable_output_is_ns_e310(eng: QwenttsEngine, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(subprocess, "run", ok_without_output)
+    monkeypatch.setattr(eng, "_to_end", ok_without_output)
     with pytest.raises(NsError) as ei:
         eng.synth("Hi there.", RYAN)
     assert ei.value.code == "NS-E310" and "no output" in ei.value.detail
 
-    def junk(cmd: list[str], **kw: Any) -> Any:
+    def junk(cmd: list[str], *a: Any) -> Any:
         Path(cmd[-1]).write_bytes(b"not a wav")
         return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
 
-    monkeypatch.setattr(subprocess, "run", junk)
+    monkeypatch.setattr(eng, "_to_end", junk)
     with pytest.raises(NsError) as ei2:
         eng.synth("Hi there.", RYAN)
     assert ei2.value.code == "NS-E310" and "WAV" in ei2.value.detail
@@ -338,7 +338,7 @@ def test_voice_building_failures_are_ns_e315(
 def test_codec_that_writes_nothing_is_ns_e315(
     eng: QwenttsEngine, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):
-    monkeypatch.setattr(subprocess, "run", ok_without_output)
+    monkeypatch.setattr(eng, "_to_end", ok_without_output)
     with pytest.raises(NsError) as ei:
         eng.make_embedding(ref_wav(tmp_path / "ref.wav"), "words")
     assert ei.value.code == "NS-E315" and "speaker.spk" in ei.value.detail

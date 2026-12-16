@@ -155,7 +155,7 @@ def test_ns_e201_is_true_for_every_raiser(case: str, tmp_home: Path, engine: Tes
     # the way out it names exists on this route: nothing is called "Retry" where the card has no such button
     assert "has Retry" not in text
     if case == "dashboard job at the GPU gate":
-        # this card has no "Retry from where it stopped" (ui/JobError.tsx: only a job that made a studio job)
+        # this card has no "Retry from where it stopped" (lib/jobWords.ts: only a job that made a studio job)
         assert not known.get("studio_job_ids") and "start this task again" in text
 
 
@@ -164,7 +164,7 @@ def test_the_ns_e201_hint_names_things_that_exist() -> None:
     root = Path(__file__).resolve().parents[1] / "ns_dashboard" / "ui" / "src"
     # the button of a failed job that can be continued, under its own label
     assert "Retry from where it stopped" in hint
-    assert '"Retry from where it stopped"' in (root / "ui" / "JobError.tsx").read_text(encoding="utf-8")
+    assert '"Retry from where it stopped"' in (root / "lib" / "jobWords.ts").read_text(encoding="utf-8")
     # the Queue says what holds the graphics card
     assert "the Queue says what holds it" in hint
     assert "GPU held by" in (root / "pages" / "Queue.tsx").read_text(encoding="utf-8")

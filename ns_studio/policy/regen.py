@@ -362,8 +362,10 @@ def run_job_guarded(ctx: JobContext, *, resume: bool = True) -> list[str]:
 
 
 def _run_job_guarded(ctx: JobContext, *, resume: bool) -> list[str]:
+    from ns_common.tts_client import FakeTts
     from ns_studio.channels.crud import design_name_problems, pool_name_problems, sync_channel_row
     from ns_studio.errors import StudioError
+    from ns_studio.media.voice import require_voice
     from ns_studio.voice_setup import apply_pending_voices
 
     # A series part is created by the dashboard without `make_job`: give its channel the display name of its
@@ -374,6 +376,9 @@ def _run_job_guarded(ctx: JobContext, *, resume: bool) -> list[str]:
         if problems:
             raise StudioError("NS-E320", "; ".join(problems))
     apply_pending_voices(ctx)
+    narrated = StageState.load(ctx.job_dir).entries.get("voice", {}).get("status") == "done"
+    if not isinstance(ctx.services.tts, FakeTts) and not narrated:
+        require_voice(ctx)
     first = True
     while True:
         try:

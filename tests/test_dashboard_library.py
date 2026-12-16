@@ -84,6 +84,36 @@ def test_idea_bank_lifecycle(tmp_home: Path):
     assert code_of(dash.library.list_ideas, None, "weird") == "bad_filter"
 
 
+def test_an_added_idea_keeps_its_setting_protagonist_keywords_and_chapter_plan(tmp_home: Path):
+    """08b-01: what the owner or the Assistant types for the story reaches the bank, not only the premise."""
+    dash, state = make(tmp_home)
+    seed_channel(state.db, state.paths, "after-dark")
+    idea = dash.library.add_idea(
+        {"channel": "after-dark", "premise": "A lighthouse keeper hears knocking.", "twist": "It is the tide.",
+         "setting": "a fog-bound island lighthouse", "protagonist": "Mara, the night keeper",
+         "keywords": ["lighthouse", "fog", " knocking "], "why_chapters": "each night the knocking is closer",
+         "status": "approved"}
+    )
+    assert idea["setting"] == "a fog-bound island lighthouse" and idea["protagonist"] == "Mara, the night keeper"
+    assert idea["keywords"] == ["lighthouse", "fog", "knocking"]
+    assert idea["why_chapters"] == "each night the knocking is closer"
+    row = state.db.one("SELECT setting, protagonist, keywords, why_chapters, updated_at FROM ideas")
+    assert row["setting"] == "a fog-bound island lighthouse" and json.loads(row["keywords"]) == ["lighthouse", "fog", "knocking"]
+    assert row["updated_at"]
+    assert dash.library.list_ideas("after-dark")[0]["setting"] == "a fog-bound island lighthouse"
+    plain = dash.library.add_idea({"channel": "after-dark", "premise": "A doorbell camera films tomorrow."})
+    assert plain["setting"] == "" and plain["protagonist"] == "" and plain["keywords"] == []
+    assert code_of(dash.library.add_idea, {"channel": "after-dark", "premise": "A long enough premise here.",
+                                           "keywords": "not a list"}) == "invalid_idea"
+
+
+def test_the_assistant_can_add_an_idea_with_its_story_fields(tmp_home: Path):
+    from ns_dashboard.assistant import tools
+
+    spec = next(t.spec for t in tools._tools() if t.spec.name == "add_idea")
+    assert {"setting", "protagonist", "keywords", "why_chapters"} <= set(spec.args_schema["properties"])
+
+
 def test_ideas_made_by_nightshift_show_their_used_flag(tmp_home: Path):
     dash, state = make(tmp_home)
     seed_channel(state.db, state.paths, "after-dark")

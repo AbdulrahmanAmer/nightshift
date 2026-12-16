@@ -119,8 +119,14 @@ def thumbnail(paths: Paths, output_id: str, video: Path, log: NsLogger | None = 
     """First-frame JPEG of `video`, generated once with FFmpeg and cached (rebuilt if the video changed)."""
     key = hashlib.sha1(output_id.encode("utf-8")).hexdigest()[:16]
     out = thumbs_dir(paths) / f"{key}.jpg"
+
+    def kept() -> bool:
+        return out.exists() and out.stat().st_mtime >= video.stat().st_mtime
+
+    if kept():  # a picture that is there never waits for one that is being made
+        return out
     with _thumb_lock:
-        if out.exists() and out.stat().st_mtime >= video.stat().st_mtime:
+        if kept():
             return out
         out.parent.mkdir(parents=True, exist_ok=True)
         tmp = out.with_name(f"{key}.tmp.jpg")

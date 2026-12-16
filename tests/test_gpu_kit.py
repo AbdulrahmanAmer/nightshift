@@ -17,6 +17,7 @@ from tests.gpukit_cases import (
     test_a_job_that_finished_while_the_kit_was_closed_is_not_resumed,
     test_a_newer_kit_collects_the_nights_an_older_one_armed,
     test_a_second_kit_at_the_same_time_is_refused,
+    test_a_video_whose_story_is_below_the_plain_limits_fails_k3_and_keeps_the_text,
     test_an_error_the_kit_did_not_expect_still_puts_back_and_writes_the_zip,
     test_automatic_runs_are_put_back_as_they_were,
     test_closing_the_window_is_an_interrupt,

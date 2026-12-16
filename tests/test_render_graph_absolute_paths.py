@@ -18,7 +18,6 @@ import pytest
 
 from ns_common import ffmpeg as ff
 from ns_common.models import VideoCfg
-from ns_studio.clipper import render as clipper_render
 from ns_studio.media import longform
 from ns_studio.media.longform import concat_list_text, render_segment
 from ns_studio.media.master import ChapterTiming
@@ -146,14 +145,6 @@ def test_escape_filter_path_makes_a_relative_path_absolute(tmp_path: Path, monke
     relative = escape_filter_path(Path("home") / "it's" / "cap.ass")
     assert relative == escape_filter_path(tmp_path / "home" / "it's" / "cap.ass")  # escaping is unchanged
     assert not relative.startswith("'home") and relative.endswith("cap.ass'")
-
-
-def test_clipper_filter_path_is_absolute_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.chdir(tmp_path)
-    assert (
-        clipper_render.filter_path(Path("nshome") / "c1.ass")
-        == _filter_text(tmp_path / "nshome" / "c1.ass")[1:-1]
-    )
 
 
 def test_concat_list_names_absolute_files_with_a_relative_home(

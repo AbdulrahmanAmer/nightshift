@@ -35,6 +35,7 @@ Windows readers refuse to run under pytest.
 from __future__ import annotations
 
 import argparse
+import collections
 import contextlib
 import importlib
 import json
@@ -62,6 +63,17 @@ from ns_common import nvsmi, sizes  # noqa: E402  (the one size formatter and th
 
 CHANNEL = "gpu-kit"
 GUARD_S = 30 * 60  # the time guard's spare: the video must end this long before the nightly run
+#: The plain limits K3 holds the story to (11-04), in one place. A video that exists is not yet a story worth
+#: watching: below any of these the step FAILS and says which. They are deliberately loose; the owner's own
+#: questions (QUESTIONS["watch"]) stay on top of them.
+STORY_LIMITS: dict[str, float] = {
+    "min_chapters": 3,  # a master is told in 5 to 7; fewer than 3 is not a told story
+    "words_vs_budget_min": 0.6,  # a chapter's words over its plan's word_budget (the product allows 0.7-1.1)
+    "words_vs_budget_max": 1.5,
+    "distinct_openings_min": 0.8,  # share of chapters that open with words no earlier chapter opened with
+    "reused_shots_max": 0.3,  # share of shots that show footage the video already showed
+}
+OPENING_WORDS = 4  # an "opening" is a chapter's first words
 NIGHT_LIMIT_S = 6 * 3600  # the task's limit (schedule_cfg.TASK_TIME_LIMIT_S): a night is read after it
 NIGHT_WINDOW_S = 30 * 60  # a run row belongs to a night from this long before its run time
 DRY_NIGHT_LIMIT_S = 1200  # -NightNow: the test night limit (NS_TEST_NIGHT_LIMIT_S)
@@ -72,7 +84,7 @@ EVENT_IDS = (1, 42, 41, 1074, 6006, 6008)  # power and restart events only
 STEPS = ("K0", "K1", "K2", "KS", "K3", "KC", "KV", "KN", "KA", "K4", "K5", "K6", "K7")
 TITLES = {"K0": "start", "K1": "record this PC", "K2": "test each model and run the proofs",
           "KS": "try the stock-footage keys", "K3": "make one story video",
-          "KC": "make one clip from the story video", "KV": "design a voice and clone one",
+          "KC": "make clips from the story video and a recording", "KV": "design a voice and clone one",
           "KN": "Nightshift Code on the graphics card", "KA": "ask the Assistant one question",
           "K4": "switch Automatic runs on for two nights", "K5": "night 1", "K6": "night 2",
           "K7": "collect everything and put Automatic runs back"}  # fmt: skip
@@ -114,7 +126,13 @@ with group, id, question and look_at, the file to look at), zip (the zip's path 
 and reason."""
 STOCK_QUERIES = ("lighthouse in fog", "rain on a window at night", "empty country road at dusk")
 CLIP_BOUND_S = 90 * 60  # the clip job of 3 minutes of video, with its models loaded (bounded)
+VOLUME_BOUND_S = 3 * 3600  # the clip job of a whole recording: transcribe, search, judge, cut several clips
+#: A person's recording for step 6's volume run is put here, under `<home>\\kit` (T13, 11-05). The kit makes
+#: none and fetches none: its own story video has no person, no camera and no second scene.
+RECORDING_DIR = "recording"
+RECORDING_SUFFIXES = frozenset({".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v", ".mpg", ".mpeg", ".ts"})
 VOICE_BOUND_S = 30 * 60
+VOICE_POLL_S = 5.0  # a voice takes a minute, a video hours (POLL_S)
 CODE_LOAD_S = 15 * 60  # the coding model's first load
 CODE_PROMPT_S = 5 * 60
 FREED_WITHIN_S = (
@@ -139,8 +157,9 @@ PLAN = (
     "     Code until it has ended)",
     "  4. Try each stored stock-footage key: one search and one small download (a minute)",
     "  5. Make one story video with the real models on the kit's own paused channel (about 3 hours)",
-    "  6. to 9. One clip from the video, a designed and a cloned test voice (removed again), Nightshift Code",
-    "     on the graphics card, one question to the Assistant (about an hour together)",
+    "  6. to 9. One clip from the video (and several from a recording of yours, if you put one in the",
+    "     install's folder kit\\recording: up to 3 hours more), a designed and a cloned test voice (removed",
+    "     again), Nightshift Code on the graphics card, one question to the Assistant (about an hour)",
     "  10. Switch Automatic runs on for the next two nights if they are off (seconds); the kit then stops",
     "  11. and 12. The two nights run by themselves, each making one more story video on the kit's channel;",
     "     run GPU-KIT.cmd again after the second morning",
@@ -1345,9 +1364,9 @@ class Kit:
                 who.append(f"the nightly run starts at {nxt:%H:%M}, within the hour")
         jobs = self.open_jobs()
         answered = answered and jobs is not None
-        clip = (self.state.get("clip") or {}).get("job_id")
+        clips = {(self.state.get(key) or {}).get("job_id") for key in ("clip", "clip_volume")}
         for j in jobs or []:
-            what = "the kit's own clip job" if j.get("job_id") == clip else f"the {j.get('kind')} job"
+            what = "the kit's own clip job" if j.get("job_id") in clips else f"the {j.get('kind')} job"
             state = "is running" if j.get("status") == "running" else "is waiting in the Queue"
             who.append(f"{what} {j.get('job_id')} {state}")
         work = self.product.live_work()
@@ -1466,8 +1485,8 @@ class Kit:
             job = self.state.get("job") or {}
             return bool(job.get("pid")) and self.product.alive(job["pid"], job.get("pid_created"))
         if step == "KC":
-            clip = self.state.get("clip") or {}
-            return bool(clip.get("job_id") or clip.get("posting"))
+            clips = [self.state.get(key) or {} for key in ("clip", "clip_volume")]
+            return any((c.get("job_id") or c.get("posting")) and not c.get("verdict") for c in clips)
         return False
 
     def run_times(self, after: datetime, count: int) -> list[datetime]:
@@ -1862,15 +1881,21 @@ class Kit:
                 shutil.copy2(video.with_suffix(suffix), story / ("sheet" + suffix))
         if not (story / "frames.png").is_file() and video.is_file():
             facts["grid_problem"] = self.product.frame_grid(video, story / "frames.png", 600)
+        job_dir = self.home / "data" / "jobs" / str(job["id"])
+        numbers = story_numbers(job_dir)
+        problems = story_problems(numbers) if story_text(job_dir) else ["there is no story.json to read"]
+        facts.update({"story_numbers": numbers, "story_problems": problems, "story_limits": STORY_LIMITS})
+        (story / "story.txt").write_text(story_text(job_dir), encoding="utf-8")  # beside the video, to read
         self.write_json("story/story.json", facts)
         length = float(facts["length_s"] or 0)
-        return Result(
-            "PASS",
-            self.marked(
-                f"video made: {video} ({int(length // 60)} min "
-                f"{int(length % 60)} s long, made in {took}); {channel}"
-            ),
-        )
+        made = f"video made: {video} ({int(length // 60)} min {int(length % 60)} s long, made in {took})"
+        if problems:
+            return Result(
+                "FAIL",
+                self.marked(f"{made}, but the story is below the limits: {'; '.join(problems)}. The story "
+                            f"text is in story/story.txt; {channel}"),
+            )  # fmt: skip
+        return Result("PASS", self.marked(f"{made}; {channel}"))
 
     # -------------------------------------------------------------------------------------- shared by 4, 6-9
     def room(self, need_s: float, what: str) -> Result | None:
@@ -2048,32 +2073,79 @@ class Kit:
 
     # -------------------------------------------------------------------------------------- KC clip
     def kc(self) -> Result:
-        """Create > Clips with its input made by the kit: about 3 minutes cut from the kit's story video, one
-        clip asked for. PASS names the clip job the kit posted (its job id, found again by its input path
-        after a kill) and that job's own outputs rows and QC report."""
-        video = self.story_video()
-        if video is None:
-            return Result("NOT RUN", "the story video was not made (step 5), so the clip has no input")
+        """Create > Clips, twice. First with its input made by the kit: about 3 minutes cut from the kit's
+        story video, one clip asked for. Then at volume (T13, 11-05): a person's recording that was put in
+        `kit\\recording`, as many clips as its length is good for. Without a recording the line says that
+        volume was not run. PASS names the clip jobs the kit posted (their ids, found again by their input
+        path after a kill) and those jobs' own outputs rows, QC reports and clip report."""
+        one = self.kc_story()
+        if not one.done:
+            return one
+        many = Result("NOT RUN", "not started after that failure")
+        if one.result != "FAIL":
+            many = self.kc_volume()
+        if not many.done:
+            return many
+        results = {one.result, many.result}
+        word = "FAIL" if "FAIL" in results else "PASS" if "PASS" in results else "NOT RUN"
+        return Result(word, f"{one.line}; VOLUME {many.result}: {many.line}")
+
+    def kc_story(self) -> Result:
         rec = self.state.setdefault("clip", {})
+        video = self.story_video()
+        if video is None and not rec.get("verdict"):
+            return Result("NOT RUN", "the story video was not made (step 5), so the clip has no input")
         src = self.ev / "clip" / "input-3min.mp4"
+
+        def make() -> str | None:
+            problem = None if src.is_file() or video is None else self.product.cut(video, src, 60, 180, False)
+            return f"its input could not be cut from the story video ({problem[:300]})" if problem else None
+
+        return self.kc_run(rec, "clip", src, {"max_clips": 1}, CLIP_BOUND_S, make)
+
+    def kc_volume(self) -> Result:
+        folder = self.ev / RECORDING_DIR
+        found = sorted(p for p in folder.glob("*") if p.suffix.lower() in RECORDING_SUFFIXES) \
+            if folder.is_dir() else []  # fmt: skip
+        rec = self.state.setdefault("clip_volume", {})
+        if not rec and not found:
+            return Result("NOT RUN", "how many clips a long recording gives, and how fast, is not shown. Put "
+                          "one recording of a person (20 minutes to 2 hours, yours to use) in "
+                          f"{folder} before step 6")  # fmt: skip
+        src = Path(rec.setdefault("source", str(found[0]) if found else ""))
+        return self.kc_run(rec, "volume", src, {}, VOLUME_BOUND_S, lambda: None)
+
+    def kc_run(self, rec: dict[str, Any], name: str, src: Path, options: dict[str, Any], bound: float,
+               make: Callable[[], str | None]) -> Result:  # fmt: skip
+        """One clip job of the kit's, from its input to its verdict, which is kept: a later run of the kit
+        follows the job it posted, and does not judge it again."""
+        if rec.get("verdict"):
+            return Result(*rec["verdict"])
+        result = self.kc_follow(rec, name, src, options, bound, make)
+        if result.done and rec.get("job_id"):
+            rec["verdict"] = [result.result, result.line]
+            self.save()
+        return result
+
+    def kc_follow(self, rec: dict[str, Any], name: str, src: Path, options: dict[str, Any], bound: float,
+                  make: Callable[[], str | None]) -> Result:  # fmt: skip
         if not rec.get("job_id") and rec.get("posting"):
             found = self.kc_find(src)  # a run killed between the POST and saving the id: that job is ours
             if found:
                 rec.update({"job_id": found["job_id"], "started": rec["posting"], "found_again": True})
                 self.save()
         if not rec.get("job_id"):
-            held = self.room(CLIP_BOUND_S, "the clip")
+            held = self.room(bound, "the clip" if name == "clip" else "the clips of the recording")
             if held is not None:
                 return held
-            if not src.is_file():
-                problem = self.product.cut(video, src, 60, 180, False)
-                if problem:
-                    return Result("NOT RUN", f"its input could not be cut from the story video "
-                                  f"({problem[:300]})")  # fmt: skip
-            self.change("clip_job", "none", "one clip job on the kit's channel (its clip waits in the Queue)")
+            problem = make()
+            if problem:
+                return Result("NOT RUN", problem)
+            what = "one clip job" if name == "clip" else "one clip job of the recording"
+            self.change(f"{name}_job", "none", f"{what} on the kit's channel (its clips wait in the Queue)")
             rec["posting"] = self.iso()
             self.save()  # the intent first: a kill after the POST finds the job by its input path
-            body = {"channel": CHANNEL, "path": str(src), "rights_confirmed": True, "max_clips": 1}
+            body = {"channel": CHANNEL, "path": str(src), "rights_confirmed": True, **options}
             status, answer = self.product.api("POST", "/api/jobs/clip", body)
             if status != 201 or not isinstance(answer, dict) or not answer.get("job_id"):
                 rec.pop("posting", None)
@@ -2086,7 +2158,7 @@ class Kit:
         job: dict[str, Any] = {}
         while True:
             st, got = self.product.api("GET", f"/api/jobs/{rec['job_id']}")
-            over = (self.now() - begun).total_seconds() > CLIP_BOUND_S
+            over = (self.now() - begun).total_seconds() > bound
             if (
                 st is None and not over
             ):  # the Dashboard stopped answering: brought up again, never polled dead
@@ -2108,10 +2180,10 @@ class Kit:
                 cst, _ = self.product.api("POST", f"/api/jobs/{rec['job_id']}/cancel", {})
                 rec.update({"cancelled_at_bound": True, "cancel_status": cst})
                 break
-            self.say(f"  the clip job: {job.get('status')}, {job.get('message') or ''} "
+            self.say(f"  the {name} job: {job.get('status')}, {job.get('message') or ''} "
                      f"({_span(begun, self.now())})")  # fmt: skip
             self.clock.sleep(POLL_S)
-        return self.kc_judge(rec, job, begun)
+        return self.kc_judge(rec, name, job, begun, bound)
 
     def kc_find(self, src: Path) -> dict[str, Any] | None:
         """The kit's clip job, found by its input path (the clip jobs of the kit's channel, newest first)."""
@@ -2123,7 +2195,8 @@ class Kit:
                 return r
         return None
 
-    def kc_judge(self, rec: dict[str, Any], job: dict[str, Any], begun: datetime) -> Result:
+    def kc_judge(self, rec: dict[str, Any], name: str, job: dict[str, Any], begun: datetime,
+                 bound: float) -> Result:  # fmt: skip
         got = job.get("result")
         result: dict[str, Any] = got if isinstance(got, dict) else {}
         sids = [str(s) for s in result.get("studio_job_ids") or [] if s]
@@ -2140,14 +2213,19 @@ class Kit:
         imported = [r["path"] for r in self.db("select path from sources where source_id = ?", (source_id,))]
         left = [f"the clip {o['path']} (in the Queue on the kit's channel)" for o in outs] + [
             f"the imported input {p}" for p in imported]  # fmt: skip
-        self.state["left_on_pc"] = left
+        stays_on_pc = self.state.setdefault("left_on_pc", [])
+        stays_on_pc += [x for x in left if x not in stays_on_pc]
         # since the job was queued, by the Dashboard's own clock (the logs' clock): listed, not proof
         since = _when(job.get("created_at")) if job.get("created_at") else begun
         warns = self.log_codes(("NS-W404", "NS-W401"), since)
         rec.update({"status": job.get("status"), "message": job.get("message"), "studio_job_ids": sids,
                     "outputs": outs, "qc": qc, "warnings": warns, "left_on_pc": left,
                     "ended": self.iso()})  # fmt: skip
-        self.write_json("clip/clip.json", rec)
+        if name == "volume":
+            rec["volume"] = self.volume_facts(sids, job)
+        else:
+            rec["footage"] = self.footage_facts()
+        self.write_json(f"clip/{name}.json", rec)
         self.save()
         said = f"; logged since it was queued: {', '.join(warns)}" if warns else ""
         stays = f"; left on the PC: {'; '.join(left)}" if left else ""
@@ -2161,7 +2239,7 @@ class Kit:
             return Result(
                 "FAIL",
                 self.marked(
-                    f"the clip job {jid} did not finish in {_secs(CLIP_BOUND_S)} "
+                    f"the clip job {jid} did not finish in {_secs(bound)} "
                     f"(it was {job.get('status')}: {job.get('message')}); {stopped}{said}"
                 ),
             )
@@ -2175,16 +2253,69 @@ class Kit:
                                               f"(studio job(s): {', '.join(sids) or 'none'})"
                                               f"{said}"))  # fmt: skip
         studio = ", ".join(sids)
+        if name == "volume":
+            facts = rec["volume"]
+            whole = len(passed) == len(outs) == facts["kept"] > 1 and not facts["dropped_without_reason"]
+            return Result("PASS" if whole else "FAIL",
+                          self.marked(f"clip job {jid} (studio job {studio}): {_volume_line(facts)}; QC "
+                                      f"{len(passed)} of {len(qc)} passed{said}{stays}"))  # fmt: skip
+        said = f"; {_footage_line(rec['footage'])}{said}"
         return Result("PASS", self.marked(f"clip job {jid} (studio job {studio}) cut 3 minutes of the "
                                           f"story video into {len(outs)} clip(s), QC {len(passed)} of "
                                           f"{len(qc)} "
                                           f"passed, in {_span(begun, self.now())}{said}{stays}"))  # fmt: skip
 
+    def volume_facts(self, sids: list[str], job: dict[str, Any]) -> dict[str, Any]:
+        """What a clip job at volume did, from the product's own records: its clip report (what was kept, what
+        was dropped and why), its stages' seconds and every hand-over of the graphics card (the ledger)."""
+        reports = [_read_json(self.home / "data" / "jobs" / s / "clip_report.json") for s in sids]
+        rows = {k: [r for rep in reports for r in rep.get(k) or []] for k in ("kept", "dropped", "unused",
+                                                                              "lost_windows")}  # fmt: skip
+        stages: dict[str, float] = {}
+        cards: list[dict[str, Any]] = []
+        for led in self.ledger():
+            if led.get("job_id") not in sids:
+                continue
+            if led.get("kind") == "stage":
+                name = str(led.get("stage"))
+                stages[name] = round(stages.get(name, 0.0) + float(led.get("seconds") or 0), 1)
+            elif led.get("kind") == "acquire":
+                cards.append({"stage": led.get("stage"), "seconds": led.get("seconds"),
+                              "outcome": led.get("outcome")})  # fmt: skip
+        ended = bool(job.get("started_at") and job.get("finished_at"))
+        took = (_when(job["finished_at"]) - _when(job["started_at"])).total_seconds() if ended else None
+        kept = len(rows["kept"])
+        return {"target": sum(int(rep.get("target") or 0) for rep in reports), "kept": kept,
+                "recording_s": sum(float(rep.get("duration_s") or 0) for rep in reports),
+                "dropped": len(rows["dropped"]), "unused": len(rows["unused"]),
+                "dropped_without_reason": sum(1 for r in rows["dropped"] if not r.get("why")),
+                "lost_windows": len(rows["lost_windows"]), "seconds": took,
+                "seconds_per_clip": round(took / kept, 1) if kept and took is not None else None,
+                "stages": stages, "hand_overs": cards, "reports": reports}  # fmt: skip
+
+    def footage_facts(self) -> dict[str, Any]:
+        """How varied the story video's stock footage is, from the product's own records: the shots it picked
+        (`clips/shots.json`), its clips' use by other videos (`clip_usage`) and QC's black parts."""
+        jid = str((self.state.get("job") or {}).get("id") or "")
+        folder = self.home / "data" / "jobs" / jid
+        long = _read_json(folder / "clips" / "shots.json").get("long") or {}
+        shots = [(s.get("source"), str(s.get("clip_id"))) for s in long.get("shots") or []]
+        used = self.db("select distinct u.source, u.clip_id, c.size_bytes, exists (select 1 from "
+                       "clip_usage o where o.source = u.source and o.clip_id = u.clip_id and "
+                       "o.job_id != u.job_id) as again "
+                       "from clip_usage u left join clips c on c.source = u.source and c.clip_id = u.clip_id "
+                       "where u.job_id = ?", (jid,))  # fmt: skip
+        black = ((_read_json(folder / "qc" / "long.json").get("checks") or {}).get("black_frames") or {})
+        return {"shots": len(shots), "clips": len(set(shots)), "shown_again": len(shots) - len(set(shots)),
+                "also_in_other_videos": sum(1 for r in used if r["again"]),
+                "bytes": sum(int(r["size_bytes"] or 0) for r in used),
+                "black_parts": black.get("value")}  # fmt: skip
+
     # -------------------------------------------------------------------------------------- KV voices
     def kv(self) -> Result:
         """Voice design from a description and a clone from the kit's own narration, each speaking one
-        sentence through the product's routes; each file non-silent by the product's own audio check; both
-        test voices removed again."""
+        sentence through the product's routes; each file non-silent by the product's own audio check and
+        saying that sentence by its speech recognition; both test voices removed again."""
         held = self.room(VOICE_BOUND_S, "the two test voices")
         if held is not None:
             return held
@@ -2223,10 +2354,15 @@ class Kit:
         self.save()  # the name first: a kill from here on still removes it
         self.remove_voice(name)  # (left by a run killed after the voice was made)
         begun = self.now()
-        status, answer = self.product.api("POST", f"/api/voices/{kind}", body, timeout=VOICE_BOUND_S)
+        status, asked = self.product.api("POST", f"/api/voices/{kind}", body, timeout=120)
+        if status != 200 or not isinstance(asked, dict) or not asked.get("job_id"):
+            return {"result": "FAIL", "line": f"refused (HTTP {status}: {str(asked)[:240]})"}
+        job = self.voice_job(str(asked["job_id"]), begun)
         took = _span(begun, self.now())
-        if status != 200 or not isinstance(answer, dict) or not answer.get("preview_wav_path"):
-            return {"result": "FAIL", "line": f"refused (HTTP {status}: {str(answer)[:240]})"}
+        answer = job.get("result") or {}
+        if job.get("status") != "done" or not answer.get("preview_wav_path"):
+            return {"result": "FAIL", "line": f"the job {asked['job_id']} ended {job.get('status')} after "
+                    f"{took}: {str(job.get('message'))[:240]}"}  # fmt: skip
         wav = Path(str(answer["preview_wav_path"]))
         from ns_common.paths import Paths
 
@@ -2240,9 +2376,37 @@ class Kit:
             keep.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(wav, keep)
         audible, measured = _audible(wav)
-        word = "PASS" if audible else "FAIL"
-        what = "spoke the sentence" if audible else "is silent or unreadable"
-        return {"result": word, "line": f"{name} {what}: {measured}, made in {took}", "measured": measured}
+        if not audible:
+            return {"result": "FAIL", "line": f"{name} is silent or unreadable: {measured}, made in {took}",
+                    "measured": measured}  # fmt: skip
+        # loud is not enough: a voice that babbles is loud too (11-06)
+        rc, out = self.product.cli("studio", ["voice", "heard", str(wav), "--text", VOICE_TEST_LINE], 900)
+        heard = next((ln.strip() for ln in reversed(out.splitlines()) if ln.strip()), "no answer")[:300]
+        what = "spoke the sentence" if rc == 0 else "did not say the sentence"
+        return {"result": "PASS" if rc == 0 else "FAIL", "measured": measured, "heard": heard,
+                "line": f"{name} {what}: {measured}, made in {took}; {heard}"}  # fmt: skip
+
+    def voice_job(self, job_id: str, begun: datetime) -> dict[str, Any]:
+        """The Dashboard's job that makes a voice, followed to its end; cancelled at the kit's bound and when
+        the kit is stopped, so it never makes the voice after the kit removed it."""
+        job: dict[str, Any] = {}
+        ended, told = False, ""
+        try:
+            while (self.now() - begun).total_seconds() <= VOICE_BOUND_S:
+                st, got = self.product.api("GET", f"/api/jobs/{job_id}")
+                job = got if st == 200 and isinstance(got, dict) else {}
+                ended = job.get("status") in ("done", "failed", "cancelled")
+                if ended:
+                    return job
+                now = f"{job.get('status') or 'no answer'}, {job.get('message') or ''}"
+                if now != told:
+                    told = now
+                    self.say(f"  the voice job: {now} ({_span(begun, self.now())})")
+                self.clock.sleep(VOICE_POLL_S)
+        finally:
+            if not ended:
+                self.product.api("POST", f"/api/jobs/{job_id}/cancel", {})
+        return job
 
     def narration_sample(self) -> Path | None:
         """A few seconds of the kit's own narration: a narration file of its job (4 to 30 s), else 12 s of the
@@ -2956,6 +3120,7 @@ class Kit:
                 ("proofs.json", "step 3 has not run yet"),
                 ("stock.json", "step 4 has not run yet"),
                 ("story/story.json", "step 5 has not finished"),
+                ("story/story.txt", "no finished video"),
                 ("story/frames.png", "no finished video (or FFmpeg failed: story.json says why)"),
                 ("story/sheet.txt", "no finished video"),
                 ("story/sheet.json", "no finished video"),
@@ -2966,6 +3131,7 @@ class Kit:
                 ("task_end.json", "not asked yet (after step 10)"),
                 ("standby.json", "not asked yet (after step 10)"),
                 ("clip/clip.json", "step 6 has not run (or had no input)"),
+                ("clip/volume.json", f"step 6 found no recording in the install's kit\\{RECORDING_DIR}"),
                 ("voices/voices.json", "step 7 has not run yet"),
                 ("voices/design-preview.wav", "no designed voice spoke yet"),
                 ("voices/clone-preview.wav", "no cloned voice spoke yet"),
@@ -3033,7 +3199,8 @@ class Kit:
             "",
             "Left on the PC on purpose (the person can remove them):",
             "- the kit's story video, the two night videos and the clip, in the Queue on the kit's channel",
-            "- the clip job's imported 3-minute input (Library > Sources), named in step 6's line",
+            "- the clips of the recording and the clip jobs' imported inputs (Library > Sources), named in "
+            "step 6's line",
             "- one Assistant conversation (the kit's question), in the Assistant's history",
             "- one OpenCode session (the kit's prompt), in OpenCode's own folder of the user's profile",
             "The model test (ns verify) leaves nothing: its sample job runs in a folder of its own that is "
@@ -3171,6 +3338,114 @@ def _put(z: zipfile.ZipFile, name: str, path: Path, masks: Masks, missing: list[
             z.writestr(name, scrub_bytes(path.name, path.read_bytes(), masks))
     except (OSError, zipfile.BadZipFile) as e:
         missing.append(f"{name}: {why or e}" if isinstance(e, FileNotFoundError) else f"{name}: {e}")
+
+
+def _read_json(path: Path) -> dict[str, Any]:
+    """The object in a file of the product's; empty when it is missing or unreadable (then the numbers made
+    from it are 0 or None, and the line shows it)."""
+    with contextlib.suppress(OSError, ValueError):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    return {}
+
+
+def _volume_line(f: dict[str, Any]) -> str:
+    per = f"{_secs(f['seconds_per_clip'])} for each" if f["seconds_per_clip"] else "no clip"
+    why = collections.Counter(str(r.get("why") or "no reason given") for rep in f["reports"]
+                              for r in rep.get("dropped") or [])  # fmt: skip
+    reasons = "; ".join(f"{n} x {text[:120]}" for text, n in why.most_common(3))
+    return (f"{f['kept']} of {f['target']} clips from {_secs(f['recording_s'])} of recording in "
+            f"{_secs(f['seconds'])} ({per}), {f['dropped']} dropped{f' ({reasons})' if reasons else ''}, "
+            f"{f['unused']} good but not needed, {f['lost_windows']} part(s) not searched, the graphics card "
+            f"handed over {len(f['hand_overs'])} time(s)")  # fmt: skip
+
+
+def _footage_line(f: dict[str, Any]) -> str:
+    black = "unknown" if f["black_parts"] is None else f"{f['black_parts']:g}"
+    return (f"the story video's footage: {f['shots']} shots from {f['clips']} clips ({f['shown_again']} "
+            f"shown again, {f['also_in_other_videos']} also in other videos, {sizes.size_text(f['bytes'])}), "
+            f"black parts: {black}")  # fmt: skip
+
+
+def story_text(job_dir: Path) -> str:
+    """The story as the product wrote it (`story.json`), one block per chapter under its title; "" when there
+    is none."""
+    story = _read_json(job_dir / "story.json")
+    chapters = story.get("chapters") if isinstance(story, dict) else None
+    if not isinstance(chapters, list):
+        return ""
+    return "\n\n".join(f"## {c.get('n')}. {c.get('title')}\n\n{c.get('text')}" for c in chapters
+                       if isinstance(c, dict)) + "\n"  # fmt: skip
+
+
+def _dicts(value: Any) -> list[dict[str, Any]]:
+    return [x for x in value if isinstance(x, dict)] if isinstance(value, list) else []
+
+
+def seen_again(shots: list[dict[str, Any]]) -> int:
+    """How many shots show a part of a clip that was on screen before. One long clip may fill several shots,
+    each with a part of its own; a shot that does not say its part counts as the whole clip."""
+    shown: dict[tuple[Any, Any], list[tuple[float, float]]] = {}
+    again = 0
+    for s in shots:
+        try:
+            part = (float(s["ss"]), float(s["ss"]) + float(s["end"]) - float(s["start"]))
+        except (KeyError, TypeError, ValueError):
+            part = (0.0, float("inf"))
+        before = shown.setdefault((s.get("source"), s.get("clip_id")), [])
+        again += any(part[0] < b - 0.05 and a < part[1] - 0.05 for a, b in before)  # (rounded in-points)
+        before.append(part)
+    return again
+
+
+def story_numbers(job_dir: Path) -> dict[str, Any]:
+    """What K3 measures of the story (11-04), from the job's own files and nothing else: the words of each
+    chapter against its budget in `plan.json`, how many chapters open with different words, and the share of
+    the master's shots that show footage already shown (`clips/shots.json`)."""
+    story, plan = _read_json(job_dir / "story.json"), _read_json(job_dir / "plan.json")
+    shots_file = _read_json(job_dir / "clips" / "shots.json")
+    chapters = _dicts(story.get("chapters") if isinstance(story, dict) else None)
+    planned = _dicts(plan.get("chapters") if isinstance(plan, dict) else None)
+    budgets = {c.get("n"): c.get("word_budget") for c in planned}
+    per_chapter = []
+    for c in chapters:
+        words, budget = len(str(c.get("text") or "").split()), budgets.get(c.get("n"))
+        ratio = words / budget if isinstance(budget, int | float) and budget > 0 else None
+        per_chapter.append({"n": c.get("n"), "words": words, "word_budget": budget, "ratio": ratio})
+    openings = [" ".join(str(c.get("text") or "").lower().split()[:OPENING_WORDS]) for c in chapters]
+    shots: list[dict[str, Any]] = []
+    for entry in shots_file.values() if isinstance(shots_file, dict) else []:
+        shots += _dicts(entry.get("shots") if isinstance(entry, dict) else None)
+    return {
+        "chapters": per_chapter,
+        "words": sum(c["words"] for c in per_chapter),
+        "distinct_openings": len(set(openings)),
+        "distinct_openings_share": round(len(set(openings)) / len(openings), 4) if openings else 0.0,
+        "shots": len(shots),
+        "reused_shots_share": round(seen_again(shots) / len(shots), 4) if shots else None,
+    }
+
+
+def story_problems(numbers: dict[str, Any]) -> list[str]:
+    """What is below `STORY_LIMITS` in `story_numbers`, one plain sentence each; empty when nothing is."""
+    lim, out = STORY_LIMITS, []
+    chapters = numbers.get("chapters") or []
+    if len(chapters) < lim["min_chapters"]:
+        out.append(f"the story has {len(chapters)} chapters (at least {lim['min_chapters']:g} are told)")
+    for c in chapters:
+        if c["ratio"] is None:
+            out.append(f"chapter {c['n']} has no word budget in plan.json to be measured against")
+        elif not lim["words_vs_budget_min"] <= c["ratio"] <= lim["words_vs_budget_max"]:
+            out.append(f"chapter {c['n']} has {c['words']} words against a budget of {c['word_budget']}")
+    if chapters and numbers.get("distinct_openings_share", 0) < lim["distinct_openings_min"]:
+        out.append(f"only {numbers.get('distinct_openings')} of {len(chapters)} chapters open differently")
+    share = numbers.get("reused_shots_share")
+    if share is None:
+        out.append("no shots were recorded to count reused footage in")
+    elif share > lim["reused_shots_max"]:
+        most = f"{lim['reused_shots_max']:.0%}"
+        out.append(f"{share:.0%} of the shots show footage already shown (at most {most})")
+    return out
 
 
 def _qc(job_dir: Path) -> dict[str, Any]:
