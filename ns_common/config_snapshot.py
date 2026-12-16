@@ -121,7 +121,8 @@ LEFT_ALONE: dict[str, str] = {
         "runs. A plain dict; 0.1.14 reads every mode that is still written."
     ),
     "secrets.dpapi": (
-        "The owner's API keys, encrypted to this Windows user: never duplicated into a second file, and a "
+        "The owner's API keys, DPAPI-encrypted for this PC and locked to one account by the file's access"
+        " list: never duplicated into a second file, and a "
         "key added after the update must survive a rollback."
     ),
     "opencode.json": "Written for the OpenCode tool by setup; no strict Nightshift model reads it.",

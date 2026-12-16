@@ -27,10 +27,14 @@ from tests.test_update_signing import ROOT, key_of, sigcheck
 needs_powershell = pytest.mark.skipif(pwsh.find_powershell() is None, reason="powershell not on PATH")
 SCRIPT = ROOT / "dev" / "release_keys.ps1"
 BACKUP_NAME = "nightshift-release-backup-key.txt"
-SECRET_CALL = ["secret", "set", "NS_RELEASE_SIGNING_KEY", "--repo", "AbdulrahmanAmer/nightshift"]
+#: What the `gh repo view` stand-in answers: the script takes the repository's name from gh, it has no copy.
+GH_REPO = "test-owner/nightshift-fork"
+SECRET_CALL = ["secret", "set", "NS_RELEASE_SIGNING_KEY", "--repo", GH_REPO]
 GH = """import json, os, sys
 argv = sys.argv[1:]
 given = sys.stdin.read() if argv[:2] == ["secret", "set"] else ""
+if argv[:2] == ["repo", "view"] and os.environ.get("GH_FAIL") != "repo":
+    print("test-owner/nightshift-fork")
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "gh-calls.jsonl"), "a", encoding="utf-8") as fh:
     fh.write(json.dumps({"argv": argv, "stdin": given}) + "\\n")
 sys.exit(1 if os.environ.get("GH_FAIL") == argv[0] else 0)
@@ -133,3 +137,18 @@ def test_a_failed_secret_step_leaves_no_key_behind(tmp_path: Path) -> None:
     assert signed_out.returncode == 1 and "gh auth login" in signed_out.stdout and len(rig.calls("secret")) == 1
     assert not rig.backup_file.exists() and rig.trusted() == {}
     assert rig.run().returncode == 0 and len(rig.trusted()) == 2  # failed, then retried: the keys are made
+
+
+@needs_powershell
+def test_the_repository_name_comes_from_gh_and_not_from_the_script(tmp_path: Path) -> None:
+    """11-15: no account name is written in the script. When gh cannot say which repository this checkout is,
+    the script stops before it makes a key, says so, and changes nothing."""
+    assert not re.search(r'\$Repo\s*=\s*"[^"]*/', SCRIPT.read_text(encoding="ascii")), "a repository name is written in the script"
+    rig = Rig(tmp_path / "a")
+    unknown = rig.run(GH_FAIL="repo")  # gh does not know the repository (no remote, no network)
+    assert unknown.returncode == 1 and "Nothing was changed" in unknown.stdout, unknown.stdout
+    assert "repository" in unknown.stdout and "gh repo view" in unknown.stdout, unknown.stdout
+    assert rig.calls("secret") == [] and not rig.backup_file.exists() and rig.trusted() == {}
+    done = rig.run()  # told the name, it uses it and nothing else
+    assert done.returncode == 0, done.stdout
+    assert rig.calls("secret")[0]["argv"][-1] == GH_REPO and GH_REPO in done.stdout

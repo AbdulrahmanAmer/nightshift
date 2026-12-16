@@ -237,6 +237,8 @@ class Paths:
     @property
     def formats_dir(self) -> Path: return self.config / "formats"   # the owner's edits (Library > Formats)
     @property
+    def drafts_dir(self) -> Path: return self.home / "drafts"   # the Assistant's stories (drafts.py DIR_NAME)
+    @property
     def data(self) -> Path: return self.home / "data"
     @property
     def backup_dir(self) -> Path: return self.data / "backup"

@@ -22,7 +22,7 @@ from tests.test_update_job import engine_down
 runner = CliRunner()
 ZIP_BYTES = b"PK-not-really-a-zip-but-fine-for-hashing"
 DIGEST = hashlib.sha256(ZIP_BYTES).hexdigest()
-BASE = "https://github.com/AbdulrahmanAmer/nightshift/releases/download"
+BASE = f"https://github.com/{releases.REPO}/releases/download"
 NOW = datetime(2026, 11, 20, 3, 0, tzinfo=UTC)
 
 

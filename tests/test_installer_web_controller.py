@@ -26,7 +26,7 @@ def step_event(step_id: str, status: str, detail: str | None = None) -> dict:
 
 def draft(home: Path, **over) -> dict:
     data = {
-        "ownerName": "Abdo",
+        "ownerName": "Sam",
         "channel": {"displayName": "After Dark Tales", "niche": "horror fiction", "language": "en"},
         "homePath": str(home), "llmTier": "small", "voice": {"speaker": "Ryan"},
         "modelsSource": {"kind": "internet", "path": None}, "runTime": "03:00", "mastersPerWeek": 1,

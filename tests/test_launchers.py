@@ -1820,3 +1820,49 @@ def test_the_diagnostics_shortcut_says_which_zip_it_made(tmp_path: Path) -> None
     assert "No diagnostics zip was made: the smaller zip without Python failed too" in said
     assert "Instead, send the folder " in said and "venv-repair.json" in said
     assert "zip is on your Desktop" not in said and "was made without Python instead" not in said
+
+
+@needs_powershell
+@pytest.mark.skipif(sys.platform != "win32", reason="a venv launcher as the ns.exe stand-in")
+def test_the_smaller_diagnostics_zip_hides_this_pcs_names_and_keys_in_the_logs(tmp_path: Path) -> None:
+    """10b-13: the zip made without Python holds the logs, which carry the profile folder, the PC's name, the
+    user's name, the install folder and a pasted key. They are masked the way the kit's scrub does (`<home>`,
+    `<profile>`, `<pc>`, `<user>`, `***`); ordinary text, and a log with nothing to hide, stay as they are."""
+    import zipfile
+
+    home, diag, work = _diagnostics_home(tmp_path / "dies", DIES)
+    desk = tmp_path / "dies" / "Desk"
+    desk.mkdir()
+    key = "k" * 28 + "1" * 28  # the shape of a Pexels key: 56 letters and digits
+    (home / "logs" / "studio-x.jsonl").write_text(
+        '{"path": "C:\\\\Users\\\\Quill7\\\\Videos\\\\a.mp4", "host": "QUILL-DESK", "user": "Quill7",'
+        f' "home": "{str(home).replace(chr(92), chr(92) * 2)}", "pexels_api_key": "{key}"}}\n'
+        f"opened {str(home).replace(chr(92), '/')}/outbox/a.mp4 as C:/Users/Quill7/Desktop/b.mp4\n"
+        f"Authorization: Bearer abcdef0123456789abcdef and a plain page {key}\n"
+        "Quill7 wrote a story about a QUILL-DESKTOP clock.\n",
+        encoding="utf-8",
+    )
+    env = {**os.environ, "NIGHTSHIFT_HOME": str(home), "USERPROFILE": "C:\\Users\\Quill7",
+           "USERNAME": "Quill7", "COMPUTERNAME": "QUILL-DESK"}
+    exe = pwsh.find_powershell()
+    assert exe is not None
+    proc = subprocess.run(
+        [exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(home / "nightshift-launch.ps1"),
+         "-Launcher", str(diag), "-DesktopDir", str(desk)],
+        input="\n", capture_output=True, text=True, timeout=180, cwd=str(work), env=env,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    (small,) = list(desk.glob("nightshift-diagnostics-small-*.zip"))
+    with zipfile.ZipFile(small) as z:
+        text = z.read([n for n in z.namelist() if n.endswith("studio-x.jsonl")][0]).decode("utf-8")
+        notes = z.read("bundle-notes.txt").decode("utf-8")
+        every = text + notes + "".join(z.read(n).decode("utf-8", "replace") for n in z.namelist())
+    for private in ("Quill7\\", "Quill7/", "C:\\\\Users\\\\Quill7", str(home), str(home).replace("\\", "/"),
+                    "QUILL-DESK\"", key, "abcdef0123456789abcdef"):
+        assert private not in every, (private, every)
+    assert '"user": "<user>"' in text and '"host": "<pc>"' in text, text
+    assert "<profile>" in text and "<home>" in text and "***" in text, text
+    # ordinary words stay readable: the user's name in a sentence, a word that starts with the PC's name
+    assert "Quill7 wrote a story about a QUILL-DESKTOP clock." in text, text
+    assert "redact" in notes.lower() or "hidden" in notes.lower(), notes
+    assert not list((home / "run").glob("diagnostics-*")), "the staging folder was left"

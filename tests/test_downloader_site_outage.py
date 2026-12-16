@@ -29,7 +29,7 @@ from installer.stage2.wizard import EXIT_FAILED, Wizard, describe_failure
 from ns_common.errors import NsError
 from tests.test_downloader import DATA, SHA
 
-URL = "https://github.com/AbdulrahmanAmer/nightshift/releases/download/v1/a.bin"
+URL = "https://github.com/example/repo/releases/download/v1/a.bin"
 
 
 def scripted(script: list, *, forever: object | None = None):

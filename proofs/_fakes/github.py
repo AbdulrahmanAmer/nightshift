@@ -46,7 +46,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-REPO = "AbdulrahmanAmer/nightshift"
+#: The name shown in the fake's address. The fake answers any `/repos/<owner>/<name>/releases/latest`, so it
+#: names no real account; the product's own repository name is `ns_supervisor.releases.REPO`.
+REPO = "example-owner/nightshift"
 LATEST = re.compile(r"^/repos/[^/]+/[^/]+/releases/latest$")
 PACKAGE = re.compile(r"^Nightshift-Update-(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.]+))?\.zip$")
 SERVED = re.compile(r"^Nightshift-Update-[0-9A-Za-z.-]+\.zip(\.sha256|\.sig)?$")

@@ -1,10 +1,28 @@
 ---
-version: 2
+version: 3
 thinking: false
 schema: null
 ---
 You apply an editor's fixes to a text that will be read aloud. Apply only the listed fixes. Keep everything else, including length within 10 percent. Plain text only, no commentary.
 ---USER---
+{% if brief is defined %}
+The story this text tells. Your text must still tell it:
+{% if brief.premise %}
+Premise: {{ brief.premise }}
+{% endif %}
+{% if brief.twist %}
+Twist (do not give it away early): {{ brief.twist }}
+{% endif %}
+{% for b in brief.beats %}
+- {{ b }}
+{% endfor %}
+{% if brief.ending %}
+Ending: {{ brief.ending }}
+{% endif %}
+Channel voice: {{ channel.voice_notes }}
+Point of view and tone: {{ combo.pov_tone }}
+
+{% endif %}
 Fixes to apply:
 {% for f in fixes %}
 - {{ f }}

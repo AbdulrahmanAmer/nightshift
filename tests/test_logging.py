@@ -36,3 +36,21 @@ def test_non_serializable_data_is_stringified(tmp_path: Path):
     log.warn("odd", path=Path("C:/a"))
     rec = json.loads(next(tmp_path.glob("*.jsonl")).read_text().splitlines()[0])
     assert rec["data"]["path"] == "C:\\a" or rec["data"]["path"] == "C:/a"
+
+
+def test_a_log_file_that_cannot_be_written_does_not_stop_the_caller(tmp_path: Path, capsys, monkeypatch):
+    """08b-14: a log another program holds locked, or a full disk, raised into the caller (a job ended with
+    NS-E327 over a log line). The line is lost, the caller goes on, and the first failure is said once on
+    stderr; the next line is written again as soon as the file can be."""
+    at = datetime(2026, 11, 1, 3, 0, tzinfo=UTC)
+    log = NsLogger("studio", tmp_path / "logs", echo=False, clock=lambda: at)
+    target = log.file_for(log.clock())
+    target.mkdir(parents=True)  # a directory where the file should be: opening it for append fails
+    log.info("first", "one")
+    log.info("second", "two")
+    err = capsys.readouterr().err
+    assert err.count("could not write") == 1 and str(target) in err, err
+    target.rmdir()
+    log.info("third", "three")
+    assert [json.loads(x)["event"] for x in target.read_text(encoding="utf-8").splitlines()] == ["third"]
+    assert "could not write" not in capsys.readouterr().err

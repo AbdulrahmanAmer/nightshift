@@ -43,3 +43,16 @@ def test_new_folders_and_files(tmp_home: Path):
     p.ensure()
     for d in (p.bin_uv, p.bin_qwentts, p.models_cv, p.exemplars):
         assert d.is_dir()
+
+
+def test_the_assistants_drafts_folder_has_its_own_property(tmp_home: Path):
+    """08b-17: `drafts/` was spelled in one place only (the assistant's drafts module); the contract had no
+    name for it. The property and that module's folder are the same folder, and `ensure()` leaves it to its
+    writer (nothing is made until a draft is)."""
+    from ns_dashboard.assistant import drafts
+
+    p = Paths.from_env()
+    assert p.drafts_dir == tmp_home / "drafts"
+    assert p.drafts_dir == drafts.drafts_dir(p)
+    p.ensure()
+    assert not p.drafts_dir.exists()

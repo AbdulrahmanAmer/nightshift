@@ -71,6 +71,7 @@ DOC_TESTS: tuple[str, ...] = (
     "tests/test_installer_driver_detection.py",  # OPERATOR.md names NS-W115
     "tests/test_installer_files.py",  # BUILD_SPEC.md, OPERATOR.md
     "tests/test_installer_first_run.py",  # OPERATOR.md
+    "tests/test_no_personal_names.py",  # git ls-files: every tracked file, documents included
     "tests/test_ns_update_git.py",  # BUILD_SPEC.md section 5, the `ns update` line
     "tests/test_owner_texts.py",  # OPERATOR.md: no studio or ns command typed in a window that adds it
     "tests/test_release_wiring.py",  # CHANGELOG.md, docs/REPO_SETTINGS.md, docs/HANDOFF.md
