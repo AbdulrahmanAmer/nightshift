@@ -5,7 +5,7 @@
                 renders  renders  renders promo meters meters
    4 columns: greeting x4 / f1 f2 f3 countdown / review x4 / post x4 / events plan / cal meters / renders x3 promo.
    Behaviour is unchanged from the previous page: same API calls, posting checklist, remembered progress, keys A / R / →. */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useApp, useLoad } from "../lib/app";
 import { api } from "../lib/api";
 import { dayInline, doneWords, MAKES_VIDEO, fmtClock, fmtDay, fmtDur, fmtWhen, kindLabel, nightComes, plural, stageWords, stoppedAt, store } from "../lib/format";
@@ -15,6 +15,7 @@ import { jobNow, jobTitle, ownerWords, visibleEvents } from "../lib/jobWords";
 import { placement } from "../lib/calendar";
 import { capList, moreWords } from "../lib/limits";
 import { queueHash, tabFromQuery } from "../lib/route";
+import { filterJobs, pickCounts, withChannel } from "../lib/channelChoice";
 import { JobError } from "../ui/JobError";
 import { LoadFailure } from "../ui/LoadFailure";
 import { Scene } from "../visuals/Scene";
@@ -47,7 +48,7 @@ const kindIcon = (k: string): IconName => (k === "long" ? "monitor" : k === "sho
 const partOfDay = () => { const h = new Date().getHours(); return h < 5 ? "Good night" : h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening"; };
 
 export default function Queue() {
-  const { route, status, refresh, channelName, go, ask, ownerName } = useApp();
+  const { route, status, refresh, channelName, go, ask, ownerName, channel, setChannel } = useApp();
   // The tab and the video on screen are the address's: a link to #/?tab=rejected, the back button and a click all end in the same place.
   const tab = tabFromQuery(route.query.get("tab"), TAB_IDS, "ready");
   const current = route.query.get("id");
@@ -56,16 +57,23 @@ export default function Queue() {
   // reloaded when the outbox counts move (a job just finished): the first dev run showed "Nothing to review"
   // under a "Ready 2" tab because the list was loaded once and only the counts kept polling
   const ob = status?.outbox;
-  const list = useLoad<Output[]>(() => api.get(`/outputs?status=${STATUS[tab]}`), [tab, ob?.pending, ob?.approved, ob?.rejected, ob?.uploaded], [], tab);
+  // The chosen channel's videos only (the server filters); a switch drops the old list, so a failed load never shows another channel's videos.
+  const list = useLoad<Output[]>(() => api.get(withChannel(`/outputs?status=${STATUS[tab]}`, channel)), [tab, channel, ob?.pending, ob?.approved, ob?.rejected, ob?.uploaded], [], `${tab}|${channel}`);
+  // The numbers beside the tabs are the list's: for one channel they are its own counts (the status counts every channel).
+  const mine = useLoad<NonNullable<typeof ob> | null>(() => (channel ? api.get(withChannel("/outputs/counts", channel)) : Promise.resolve(null)), [channel, ob?.pending, ob?.approved, ob?.rejected, ob?.uploaded], null, channel);
   // Job history for the events and render cards: loaded again whenever the engine changes state or the running job moves on
   // (its progress or stage), so the bars follow the job instead of freezing at the value read when it started.
   const jobs = useLoad<Job[]>(() => api.get("/jobs"), [status?.engine?.state, status?.job?.job_id, status?.job?.progress, status?.job?.message, status?.queue?.queued], []);
   // The publish time of the videos opened here (GET /outputs/{id}): the list does not carry it yet, so the calendar knows it only for these.
   const [publishAt, setPublishAt] = useState<Record<string, string | null>>({});
+  const shownJobs = filterJobs(jobs.data, channel);
   const items = tab === "ready" ? list.data.filter(needsOwner) : list.data;
   const o = pickOutput(items, current);
-  const counts = status?.outbox;
-  const chans = status?.channels || [];
+  const counts = pickCounts(status?.outbox, mine.data, channel);
+  const allChans = status?.channels || [];
+  const chans = channel ? allChans.filter((c) => c.slug === channel) : allChans;
+  const channelLabel = channelName(channel);
+  const backToAll = channel ? <Button variant="soft" onClick={() => setChannel("")}>Show all channels</Button> : undefined;
   const newest = items.reduce<string | null>((m, x) => (!m || x.created_at > m ? x.created_at : m), null);
   const pending = counts?.pending ?? (tab === "ready" ? items.length : 0);
   const owner = chans.find((c) => c.status === "active")?.display_name || chans[0]?.display_name;
@@ -96,37 +104,36 @@ export default function Queue() {
 
         {list.error && items.length > 0 && <LoadFailure what="the videos" load={list} kept className={SPAN["6/4"]} />}
         {tab === "ready" && o && !list.loading ? (
-          <Review key={o.output_id} o={o} items={items} tab={tab} onPublishAt={(id, at) => setPublishAt((p) => (id in p && p[id] === at ? p : { ...p, [id]: at }))} onTab={pick} onPick={setCurrent} onChanged={async (next) => { await refresh(); list.reload(); setCurrent(next); }} channelName={channelName} />
+          <Review key={o.output_id} o={o} items={items} tab={tab} onPublishAt={(id, at) => setPublishAt((p) => (id in p && p[id] === at ? p : { ...p, [id]: at }))} counts={counts} onTab={pick} onPick={setCurrent} onChanged={async (next) => { await refresh(); list.reload(); setCurrent(next); }} channelName={channelName} />
         ) : (
           <Card as="section" aria-labelledby="q-list" className={SPAN["6/4"]}>
-            <CardHeader id="q-list" title={tab === "ready" ? "Ready to review" : tab === "posted" ? "Approved and posted" : "Rejected"} actions={<QueueTabs tab={tab} onTab={pick} />} />
+            <CardHeader id="q-list" title={tab === "ready" ? "Ready to review" : tab === "posted" ? "Approved and posted" : "Rejected"} actions={<QueueTabs tab={tab} onTab={pick} counts={counts} />} />
             {list.error && !items.length ? <LoadFailure what="the videos" load={list} />
               : list.loading && !items.length ? <div aria-busy="true" className="h-[320px] rounded-ds-lg bg-ds-sunken" />
-              : tab === "ready" ? <EmptyState icon="film" title="Nothing to review" action={<LinkButton href="#/create" variant="primary">Make something now</LinkButton>}>Everything made so far is posted or rejected. New videos appear here {nightComes(status) ? "after tonight's run" : "when you make them"}</EmptyState>
-              : <ListView items={items} tab={tab} onResume={(id) => show("ready", id)} channelName={channelName} />}
+              : tab === "ready" ? <EmptyState icon="film" title={channel ? `Nothing to review for ${channelLabel}` : "Nothing to review"} action={<><LinkButton href="#/create" variant="primary">Make something now</LinkButton>{backToAll}</>}>{channel ? `${channelLabel} has no video waiting. Other channels may have some. ` : "Everything made so far is posted or rejected. "}New videos appear here {nightComes(status) ? "after tonight's run" : "when you make them"}</EmptyState>
+              : <ListView items={items} tab={tab} onResume={(id) => show("ready", id)} channelName={channelName} channel={channel} backToAll={backToAll} />}
           </Card>
         )}
 
         <LastNight className={SPAN["6/4"]} pending={pending} onReview={() => pick("ready")} channelName={channelName} />
-        <JobEvents jobs={jobs.data} load={jobs} channelName={channelName} className={SPAN["2/2"]} onReview={() => pick("ready")} />
+        <JobEvents jobs={shownJobs} load={jobs} channelName={channelName} className={SPAN["2/2"]} onReview={() => pick("ready")} />
         <TonightPlan chans={chans} status={status} className={SPAN["2/2"]} />
         <PostingCalendar chans={chans} ready={tab === "ready" ? items : []} publishAt={publishAt} className={SPAN["2/2"]} onOpen={(id) => show("ready", id)} />
         <MachineMeters className={cx("self-stretch @min-[1020px]:order-last", SPAN["2/2"])} />
-        <RenderJobs jobs={jobs.data} load={jobs} chans={chans} channelName={channelName} className={cx("self-stretch", SPAN["3/2"])} />
+        <RenderJobs jobs={shownJobs} load={jobs} chans={chans} channelName={channelName} className={cx("self-stretch", SPAN["3/2"])} />
         <PromoCard className={cx("self-stretch", SPAN["1/2"])} illustration={<VoiceIllustration />} title="Train a voice" description="Design a narrator from a few words, or clone one from a short sample" ctaLabel="Open Voices" onCta={() => go("#/library?tab=voices")} />
       </DashGrid>
     </div>
   );
 }
 
-function QueueTabs({ tab, onTab }: { tab: Tab; onTab: (t: Tab) => void }) {
-  const { status } = useApp(); const c = status?.outbox;
+function QueueTabs({ tab, onTab, counts: c }: { tab: Tab; onTab: (t: Tab) => void; counts?: { pending: number; approved: number; rejected: number; uploaded?: number } }) {
   const n = (v?: number) => (v ? ` ${v}` : "");
   return <SegmentedControl label="Queue" size="sm" value={tab} onChange={onTab} options={[{ value: "ready", label: `Ready${n(c?.pending)}` }, { value: "posted", label: `Approved and posted${n(c?.approved)}` }, { value: "rejected", label: `Rejected${n(c?.rejected)}` }]} />;
 }
 
-function ListView({ items, tab, onResume, channelName }: { items: Output[]; tab: Tab; onResume: (id: string) => void; channelName: (s?: string | null) => string }) {
-  if (!items.length) return <EmptyState icon="film" title="Nothing here yet">{tab === "posted" ? "Approved videos show up here until you paste their YouTube link" : "Rejected videos and your reasons show up here"}</EmptyState>;
+function ListView({ items, tab, onResume, channelName, channel, backToAll }: { items: Output[]; tab: Tab; onResume: (id: string) => void; channelName: (s?: string | null) => string; channel: string; backToAll?: ReactNode }) {
+  if (!items.length) return <EmptyState icon="film" title={channel ? `Nothing here for ${channelName(channel)}` : "Nothing here yet"} action={backToAll}>{channel ? "Other channels may have some. " : ""}{tab === "posted" ? "Approved videos show up here until you paste their YouTube link" : "Rejected videos and your reasons show up here"}</EmptyState>;
   return (
     <div className="@container">
       <ul className="grid grid-cols-1 gap-4 @min-[640px]:grid-cols-2 @min-[960px]:grid-cols-3">
@@ -152,7 +159,7 @@ function ListView({ items, tab, onResume, channelName }: { items: Output[]; tab:
 }
 
 type Prog = Record<string, boolean>;
-function Review({ o, items, tab, onPublishAt, onTab, onPick, onChanged, channelName }: { o: Output; items: Output[]; tab: Tab; onPublishAt: (id: string, at: string | null) => void; onTab: (t: Tab) => void; onPick: (id: string) => void; onChanged: (nextId: string | null) => Promise<void>; channelName: (s?: string | null) => string }) {
+function Review({ o, items, tab, counts, onPublishAt, onTab, onPick, onChanged, channelName }: { o: Output; items: Output[]; tab: Tab; counts?: { pending: number; approved: number; rejected: number; uploaded?: number }; onPublishAt: (id: string, at: string | null) => void; onTab: (t: Tab) => void; onPick: (id: string) => void; onChanged: (nextId: string | null) => Promise<void>; channelName: (s?: string | null) => string }) {
   const { toast, confirm, ask, demo } = useApp();
   const detail = useLoad<OutputDetail | null>(() => api.get(`/outputs/${api.enc(o.output_id)}`), [o.output_id], null);
   const d = detail.data;
@@ -229,7 +236,7 @@ function Review({ o, items, tab, onPublishAt, onTab, onPick, onChanged, channelN
   return (
     <>
       <Card as="section" aria-labelledby="q-review" className={cx("flex flex-col gap-5", SPAN["4/4"])}>
-        <CardHeader id="q-review" title={o.status === "approved" ? "Finish posting" : "Ready to review"} className="!mb-0" adornment={<Badge tone="accent" className="ds-num">{idx + 1} of {items.length}</Badge>} actions={<QueueTabs tab={tab} onTab={onTab} />} />
+        <CardHeader id="q-review" title={o.status === "approved" ? "Finish posting" : "Ready to review"} className="!mb-0" adornment={<Badge tone="accent" className="ds-num">{idx + 1} of {items.length}</Badge>} actions={<QueueTabs tab={tab} onTab={onTab} counts={counts} />} />
         {/* the player: the one rich surface on the page */}
         <div className="relative overflow-hidden rounded-ds-lg bg-ds-media">
           <div className={cx("relative", portrait ? "aspect-[16/10]" : "aspect-video")}>

@@ -12,8 +12,9 @@ import { visibleEvents } from "../lib/jobWords";
 import { capList, moreWords } from "../lib/limits";
 import { jobTitle } from "../pages/Queue";
 import { Mark } from "../ui/Mark";
-import { Button, Card, CardMenu, DigitalClock, Field, Icon, IconButton, Input, Kbd, SegmentedControl, StatusChip, StatusDot, type SegmentOption } from "../components/ref12";
+import { Button, Card, CardMenu, DigitalClock, Field, Icon, IconButton, Input, Kbd, SegmentedControl, Select, StatusChip, StatusDot, type SegmentOption } from "../components/ref12";
 import { startAutoTitle } from "../lib/autoTitle";
+import { ADD_HASH, choiceOptions, fromSwitch } from "../lib/channelChoice";
 import { SideTab } from "./SideTab";
 import { TitleBar } from "./TitleBar";
 import { host } from "../lib/host";
@@ -81,7 +82,7 @@ function AskField({ className }: { className?: string }) {
       <button ref={btn} type="button" aria-haspopup="dialog" aria-expanded={open} onClick={() => (open ? setOpen(false) : start())}
         onKeyDown={(e) => { if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); start(e.key); } }}
         className="ds-focus flex h-9 w-full min-w-0 items-center gap-2 rounded-ds-md border border-ds-border bg-ds-surface px-3 text-left text-ds-xs text-ds-muted shadow-ds-inset-sm transition-[border-color] duration-[120ms] hover:border-ds-focus">
-        <Icon name="search" size={15} /><span className="min-w-0 flex-1 truncate">Ask Nightshift or search</span><Kbd>Enter</Kbd>
+        <Icon name="search" size={15} /><span className="min-w-0 flex-1 truncate">Ask Nightshift or search</span><span className="@min-[1100px]:@max-[1499px]:hidden"><Kbd>Enter</Kbd></span>
       </button>
       {open && (
         <div role="dialog" aria-label="Ask Nightshift" className="fade-in absolute top-full left-0 z-40 mt-2 flex h-[min(560px,70dvh)] w-[min(460px,calc(100vw-32px))] flex-col overflow-hidden rounded-ds-xl bg-ds-app shadow-[var(--ds-shadow-3),0_0_0_1px_var(--ds-border-subtle)]">
@@ -92,6 +93,25 @@ function AskField({ className }: { className?: string }) {
           <Chat compact initialText={seed} key={seed} />
         </div>
       )}
+    </div>
+  );
+}
+
+/** The channel the whole dashboard works on: All channels, each channel (a paused one says so) and Add a channel, which opens the new-channel
+ *  editor. A native select, so the keyboard and a phone's picker work as they do everywhere; it is shown with one channel too, so adding
+ *  another is found. The choice is the app's (`channel`, kept in this browser) and every page follows it. */
+function ChannelSwitch({ className }: { className?: string }) {
+  const { status, channel, setChannel, go } = useApp();
+  const options = choiceOptions(status?.channels ?? null);
+  // Before the first status arrives the kept choice has no channel to name yet: it is listed by its id so the select never shows a value it has no option for.
+  if (channel && !options.some((o) => o.value === channel)) options.splice(options.length - 1, 0, { value: channel, label: channel });
+  const onChange = (v: string) => { const pick = fromSwitch(v); if (pick.add) go(ADD_HASH); else setChannel(pick.slug); };
+  return (
+    <div className={cx("relative min-w-0", className)}>
+      <Icon name="channels" size={14} className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-ds-muted" />
+      <Select aria-label="Channel" title="The channel every page works on" value={channel} onChange={(e) => onChange(e.target.value)} className="!h-9 w-full truncate !pl-8 !text-ds-xs !font-semibold">
+        {options.map((o) => <option key={o.value || "all"} value={o.value}>{o.label}</option>)}
+      </Select>
     </div>
   );
 }
@@ -162,11 +182,12 @@ function TopBar() {
   return (
     <header className="ds-bar @container rounded-ds-xl px-4 py-3">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-3 @min-[1100px]:flex-nowrap">
-        <div className="mr-auto min-w-0 @min-[1100px]:mr-0 @min-[1100px]:w-[188px] @min-[1100px]:shrink-0">
+        <div className="mr-auto min-w-0 @min-[1100px]:mr-0 @min-[1100px]:w-[150px] @min-[1100px]:shrink-0">
           <h1 className="truncate text-ds-xl leading-ds-tight font-semibold tracking-[-0.01em]">{title}</h1>
           <p className="truncate text-ds-2xs text-ds-text-2">{demo ? "Sample data: no engine answered" : sub}</p>
         </div>
-        <AskField className="order-last basis-full @min-[760px]:order-none @min-[760px]:basis-auto @min-[760px]:flex-[1_1_220px] @min-[1100px]:max-w-[340px]" />
+        <ChannelSwitch className="order-last basis-full @min-[760px]:order-none @min-[760px]:basis-[176px] @min-[760px]:shrink-0 @min-[1100px]:w-[196px] @min-[1100px]:basis-auto" />
+        <AskField className="order-last basis-full @min-[760px]:order-none @min-[760px]:basis-auto @min-[760px]:flex-[1_1_220px] @min-[1100px]:flex-[0_1_164px]" />
         <div className="hidden min-w-0 items-center gap-2 @min-[760px]:flex @min-[1100px]:ml-auto">
           <StatusChip tone={DOT[eng.tone]} live title="What the engine is doing">{eng.text}</StatusChip>
           {status?.test_mode && <StatusChip tone="attention" title={status.test_mode.detail}>{status.test_mode.label}</StatusChip>}
@@ -174,7 +195,7 @@ function TopBar() {
           <span className="hidden @min-[960px]:contents"><StatusChip tone="muted" title={runsOff ? `${RUNS_OFF}. Switch Automatic runs on in Settings` : "Next automatic run"}>{runsOff ? "Automatic runs off" : status?.next_run ? <>Next run <span className="ds-num">{fmtWhen(status.next_run)}</span></> : status?.schedule_registered ? `Automatic runs on at ${status.schedule_time || "the set time"}, no active channel` : "Automatic runs"}</StatusChip></span>
           {interactive && <span className="hidden @min-[960px]:contents"><StatusChip tone="attention" title="Windows would not run the nightly task while you are signed out (NS-W205)">{interactiveOnly(status?.schedule_time)}</StatusChip></span>}
         </div>
-        <span className="hidden @min-[1180px]:contents"><DigitalClock variant="inline" /></span>
+        <span className="hidden @min-[1400px]:contents"><DigitalClock variant="inline" /></span>
         <span className="hidden @min-[760px]:contents"><SegmentedControl label="Theme" value={theme} onChange={setTheme} options={THEMES} /></span>
         <div className="flex items-center gap-1">
           <Notifications />
