@@ -15,7 +15,7 @@ from ns_common.embed_client import cosine, embed_window, from_blob, to_blob
 from ns_common.errors import NsError
 from ns_common.models import Idea, Part, Seo, VisualBeat
 from ns_common.pacing import PAUSE_PER_WORD_S, SHORT_QC_MARGIN
-from ns_common.textstats import est_seconds, split_sentences, word_count
+from ns_common.textstats import est_seconds, fk_grade, split_sentences, word_count
 from ns_studio.context import JobContext
 from ns_studio.policy.meta import policy_list
 from ns_studio.stages import Tenant, register
@@ -33,7 +33,7 @@ from ns_studio.text.budget import (
 from ns_studio.text.idea_redraw import next_unused_idea
 from ns_studio.text.prompts import RUBRIC_KEYS, call_json, call_text, parse_model
 from ns_studio.text.seo import finalize_seo
-from ns_studio.text.story_profile import profile_of
+from ns_studio.text.story_profile import NORMAL, profile_of
 from ns_studio.text.validators import (
     STYLE_RULES,
     Violation,
@@ -567,13 +567,15 @@ MAX_SCORED_DRAFTS = 5
 MAX_DRAFTS = 12  # with the ones never scored because they break a rule, most often the length
 
 
-def style_fixes(violations: list[Violation]) -> list[str]:
-    """What a rewrite is asked to change for the style rules; nothing for a text that only reads easily."""
+def style_fixes(text: str, violations: list[Violation]) -> list[str]:
+    """What a rewrite is asked to change for the style rules; nothing for a text that reads easily."""
     asks = {
         "sentence_length": "Split every sentence of more than 30 words. The first one: ",
         "banned_phrase": "Replace these worn phrases with your own words: ",
         "opening_similarity": "Open with a different first line; an earlier story opens almost the same: ",
     }
+    if fk_grade(text) > NORMAL.grade_hi:
+        asks["reading_level"] = "Say it in simpler words and shorter sentences, for a listener: "
     return [asks[v.rule] + v.detail for v in violations if v.rule in asks]
 
 
@@ -597,13 +599,13 @@ def polish_style(
     """One rewrite of a passed text for the style rules it breaks; the old text stays unless the new one fits
     its window, breaks fewer of them and still meets the critic's bar."""
     found = check(now.text)
-    fixes = style_fixes(found)
+    fixes = style_fixes(now.text, found)
     if fixes:
         text = call_text(
             ctx, "revise", story=now.text, fixes=fixes, brief=brief, **window_vars(now.text, budget)
         ).strip()
         after = check(text) if text else found
-        if text and not must_fix(after) and len(style_fixes(after)) < len(fixes):
+        if text and not must_fix(after) and len(style_fixes(text, after)) < len(fixes):
             critique = call_json(ctx, "critic", story=text, banned=load_banned(), **critic_vars)
             new = Scored(text, critique, *critic_numbers(critique))
             if new.passes(ctx.channel.critic_bar):

@@ -6,7 +6,8 @@ from __future__ import annotations
 from pathlib import Path
 
 from ns_studio.stages import REGISTRY
-from ns_studio.text.validators import Violation, must_fix, raise_if
+from ns_studio.text.stages_shorts import style_fixes
+from ns_studio.text.validators import Violation, check_reading_level, must_fix, raise_if
 from tests.test_story_quality import Drafter, body, scored
 from tests.test_story_robust import _master
 
@@ -76,3 +77,12 @@ def test_a_chapter_with_a_worn_phrase_does_not_end_a_long_story(tmp_home: Path, 
     ctx.write_json("story_draft.json", draft)
     REGISTRY["chapters_critic"].run(ctx)
     assert len(ctx.read_json("story_revised.json")["chapters"]) == len(draft["chapters"])
+
+
+def test_a_text_that_is_too_hard_is_asked_for_in_simpler_words():
+    """2026-12-16, on the card: a draft at grade 11.86 was kept as it was."""
+    hard = "The epistemological ramifications of the aforementioned investigation remained indeterminate."
+    found = [v for v in [check_reading_level(hard)] if v]
+    assert found and "simpler" in " ".join(style_fixes(hard, found))
+    easy = "The dog ran home. The cat sat on the mat. We went to bed early."
+    assert style_fixes(easy, [v for v in [check_reading_level(easy)] if v]) == []
