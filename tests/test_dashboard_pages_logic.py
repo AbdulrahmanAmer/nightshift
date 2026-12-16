@@ -362,3 +362,31 @@ console.log(JSON.stringify({
     assert got["run"] == "The Doorbell" and got["runBare"] == "Story video for Night Desk"
     assert got["clip"] == "Clips from Stream night" and got["clipBare"] == "Clips for Night Desk"
     assert got["voice"] == "Making the voice Warm" and got["voiceBare"] == "Making the setup voice"
+
+
+# ---------------------------------------------------------------- 09-12 a list that is cut says how many are left
+
+def test_a_cut_list_says_how_many_more_there_are(tmp_path: Path):
+    got = run_ts(tmp_path, 'import { capList, moreWords, countWords, SERVER_CAPS } from "@/lib/limits";' + """
+const nine = Array.from({ length: 9 }, (_, i) => i);
+console.log(JSON.stringify({
+  cut: capList(nine, 3), exact: capList(nine.slice(0, 3), 3), fewer: capList([1], 3), none: capList([], 3),
+  words: [moreWords(0), moreWords(1), moreWords(6)],
+  counts: [countWords(12, SERVER_CAPS.stories, "stories"), countWords(50, SERVER_CAPS.stories, "stories"), countWords(60, SERVER_CAPS.footage, "clips cached"), countWords(1, SERVER_CAPS.stories, "story"), countWords(0, SERVER_CAPS.jobs, "jobs")],
+  caps: SERVER_CAPS,
+}));
+""")
+    assert got["cut"] == {"shown": [0, 1, 2], "more": 6}
+    assert got["exact"] == {"shown": [0, 1, 2], "more": 0}
+    assert got["fewer"] == {"shown": [1], "more": 0} and got["none"] == {"shown": [], "more": 0}
+    assert got["words"] == ["", "and 1 more", "and 6 more"]
+    # a count that reached what the server sends is "N or more", never a number that looks complete
+    assert got["counts"] == ["12 stories", "50 or more stories", "60 or more clips cached", "1 story", "0 jobs"]
+    assert got["caps"] == {"jobs": 50, "outputs": 100, "stories": 50, "footage": 60, "ideas": 200}
+
+
+def test_the_server_limits_in_limits_ts_are_the_servers():
+    """The page's caps are the defaults the dashboard server really uses (read from server.py, not retyped from memory)."""
+    server = (UI.parent / "server.py").read_text(encoding="utf-8")
+    for needle in ('query_int(request, "limit", 50)', 'query_int(request, "limit", 100)', 'query_int(request, "limit", 60)'):
+        assert needle in server, needle

@@ -8,6 +8,7 @@ import { useApp, useLoad } from "../lib/app";
 import { api, ApiError } from "../lib/api";
 import { fmtDay, fmtDur, plural, store } from "../lib/format";
 import type { Footage, Format, Idea, Job, PendingVoice, SeriesStory, Story, Voice, VoiceApplied, VoiceMade } from "../lib/types";
+import { countWords, SERVER_CAPS } from "../lib/limits";
 import { libraryHash, tabFromQuery } from "../lib/route";
 import { cx } from "../ui/kit";
 import { LoadFailure } from "../ui/LoadFailure";
@@ -86,7 +87,7 @@ function Ideas() {
     <DashGrid label="Ideas">
       <Card as="section" aria-labelledby="l-add" padding="md" className={SPAN["6/4"]}>
         <CardHeader id="l-add" level={3} title="Add an idea" className="!mb-3" actions={<SegmentedControl label="Show" size="sm" value={filter} onChange={setFilter}
-          options={[{ value: "all", label: `All ${ideas.data.length}` }, { value: "new", label: `New ${count("new")}` }, { value: "approved", label: `Approved ${count("approved")}` }, { value: "used", label: `Used ${count("used")}` }, { value: "rejected", label: `Dropped ${count("rejected")}` }]} />} />
+          options={[{ value: "all", label: `All ${ideas.data.length >= SERVER_CAPS.ideas ? `${SERVER_CAPS.ideas}+` : ideas.data.length}` }, { value: "new", label: `New ${count("new")}` }, { value: "approved", label: `Approved ${count("approved")}` }, { value: "used", label: `Used ${count("used")}` }, { value: "rejected", label: `Dropped ${count("rejected")}` }]} />} />
         <div className="grid grid-cols-1 gap-3 @container lg:grid-cols-[220px_minmax(0,1fr)_200px_auto]">
           <Input aria-label="Title" placeholder="Title" value={title} onChange={(e) => setTitle(e.target.value)} />
           <Input aria-label="Premise" placeholder="What happens, and the turn, in one or two sentences" value={premise} onChange={(e) => setPremise(e.target.value)} onKeyDown={(e) => e.key === "Enter" && add()} />
@@ -133,7 +134,7 @@ function Stories() {
   };
   return (
     <DashGrid label="Stories">
-      <div className={cx("flex flex-wrap items-center justify-between gap-3", SPAN["6/4"])}><Search value={q} onChange={setQ} placeholder="Search stories" />{!stories.error && <span className="text-ds-2xs text-ds-muted ds-num">{stories.data.length} stories</span>}</div>
+      <div className={cx("flex flex-wrap items-center justify-between gap-3", SPAN["6/4"])}><Search value={q} onChange={setQ} placeholder="Search stories" />{!stories.error && <span className="text-ds-2xs text-ds-muted ds-num">{countWords(stories.data.length, SERVER_CAPS.stories, "stories")}</span>}</div>
       {stories.error && <LoadFailure what="the stories" load={stories} kept={stories.data.length > 0} className={SPAN["6/4"]} />}
       {stories.data.length ? stories.data.map((s) => {
         const [label, tone] = st[s.status] || [s.status, "neutral" as Tone];
@@ -499,7 +500,7 @@ function FootageTab() {
     <DashGrid label="Footage">
       <div className={cx("flex flex-wrap items-center justify-between gap-3", SPAN["6/4"])}>
         <div className="flex flex-wrap items-center gap-2"><Search value={q} onChange={setQ} placeholder="Search footage by keyword" /><Button size="sm" variant="soft" leadingIcon="download" disabled={!q.trim() || fetching} onClick={fetchNew}>{fetching ? "Fetching" : "Fetch 2 clips"}</Button></div>
-        {!clips.error && <span className="text-ds-2xs text-ds-muted ds-num">{clips.data.length} clips cached</span>}
+        {!clips.error && <span className="text-ds-2xs text-ds-muted ds-num">{countWords(clips.data.length, SERVER_CAPS.footage, "clips cached")}</span>}
       </div>
       {clips.error && <LoadFailure what="the footage" load={clips} kept={clips.data.length > 0} className={SPAN["6/4"]} />}
       {clips.data.length ? clips.data.map((c) => (

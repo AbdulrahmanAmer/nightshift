@@ -9,6 +9,7 @@ import type { Job, MorningNote, Status } from "../lib/types";
 import { cx } from "../ui/kit";
 import { Chat } from "../pages/Assistant";
 import { visibleEvents } from "../lib/jobWords";
+import { capList, moreWords } from "../lib/limits";
 import { jobTitle } from "../pages/Queue";
 import { Mark } from "../ui/Mark";
 import { Button, Card, CardMenu, DigitalClock, Field, Icon, IconButton, Input, Kbd, SegmentedControl, StatusChip, StatusDot, type SegmentOption } from "../components/ref12";
@@ -107,7 +108,7 @@ function Notifications() {
   useDismiss(open, () => setOpen(false), ref);
   // Notes Nightshift left while nobody was at the screen, newest first (the file keeps them in the order they came). Mark all read removes the ones listed here, by id: a note that arrives while the list is open waits for the next look.
   const notes = useLoad<MorningNote[]>(() => (status ? api.get<MorningNote[]>("/notes").then((l) => [...l].reverse()) : Promise.resolve([])), [status?.engine?.state, open], []);
-  const events = visibleEvents(jobs.data).slice(0, 6);
+  const { shown: events, more: eventsMore } = capList(visibleEvents(jobs.data), 6);
   const unread = events.filter((j) => (j.created_at || "") > readAt);
   const markRead = () => { const t = new Date().toISOString(); setReadAt(t); store.set("ns-notif-read", t); if (notes.data.length) api.post("/notes/clear", { ids: notes.data.map((n) => n.id) }).then(() => notes.reload()).catch((e: any) => toast(e?.code === "notes_busy" ? "Nightshift is writing a note right now; try again" : (e?.message || "The notes could not be marked read; try again"), "warn")); };
   const label = unread.length ? `Notifications, ${unread.length} unread` : "Notifications";
@@ -136,6 +137,7 @@ function Notifications() {
                   </li>
                 );
               })}
+              {eventsMore > 0 && <li className="px-2 py-1 text-ds-2xs text-ds-muted">{moreWords(eventsMore)}. The Queue lists them</li>}
             </ul>
           ) : jobs.error ? <p className="px-2 py-4 text-ds-sm text-ds-text-2">The jobs could not be loaded. {jobs.error}</p> : <p className="px-2 py-4 text-ds-sm text-ds-text-2">Nothing yet. Finished and stopped jobs show up here</p>}
           <div className="mt-1 border-t border-ds-border-subtle px-2 pt-2"><Button variant="ghost" size="sm" trailingIcon="chevronRight" className="-ml-2" onClick={() => { setOpen(false); markRead(); go("#/"); }}>Open Queue</Button></div>

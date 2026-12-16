@@ -7,6 +7,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useApp, useLoad } from "../lib/app";
 import { api } from "../lib/api";
 import { jobNow } from "../lib/jobWords";
+import { capList, moreWords, SERVER_CAPS } from "../lib/limits";
 import { JobError } from "../ui/JobError";
 import { LoadFailure } from "../ui/LoadFailure";
 import { dayInline, doneWords, fmtClock, fmtDur, fmtWhen, POOL_LABELS, stageWords, stoppedAt, stagesOf, store } from "../lib/format";
@@ -46,7 +47,8 @@ export default function Create() {
   }, [running.length]); // eslint-disable-line react-hooks/exhaustive-deps
   const cancel = async (id: string) => { try { await api.post(`/jobs/${encodeURIComponent(id)}/cancel`); toast("Cancelling", "warn"); jobs.reload(); } catch (e: any) { toast(e.message, "bad"); } };
   const finishedClips = clips.data.filter((o) => o.kind === "clip");
-  const earlier = jobs.data.filter((j) => !["queued", "running"].includes(j.status) && !j.dismissed_at).slice(0, 6);
+  const [allEarlier, setAllEarlier] = useState(false);
+  const { shown: earlier, more: earlierMore } = capList(jobs.data.filter((j) => !["queued", "running"].includes(j.status) && !j.dismissed_at), allEarlier ? Infinity : 6);
 
   // wizard state: every field from the previous StoryFlow and ClipFlow
   const [step, setStep] = useState(route.query.get("kind") ? Math.max(1, draft0.step) : draft0.step);
@@ -234,6 +236,8 @@ export default function Create() {
           <Card as="section" aria-labelledby="c-earlier">
             <CardHeader id="c-earlier" title="Earlier" />
             {earlier.length ? <ul className="flex flex-col gap-3">{earlier.map((j) => <EarlierRow key={j.job_id} j={j} channelName={channelName} templates={templates.data} onChanged={jobs.reload} />)}</ul> : jobs.error && !jobs.data.length ? <p className="text-ds-sm text-ds-text-2">The earlier jobs could not be loaded</p> : <p className="text-ds-sm text-ds-text-2">No earlier jobs</p>}
+            {(earlierMore > 0 || allEarlier) && <Button size="sm" variant="ghost" className="mt-2 -ml-2" onClick={() => setAllEarlier(!allEarlier)}>{allEarlier ? "Show fewer" : `${moreWords(earlierMore)}. Show them`}</Button>}
+            {jobs.data.length >= SERVER_CAPS.jobs && <p className="mt-2 text-ds-2xs text-ds-muted">Only the newest {SERVER_CAPS.jobs} jobs are listed</p>}
           </Card>
         </div>
 

@@ -12,6 +12,7 @@ import { dayInline, doneWords, MAKES_VIDEO, fmtClock, fmtDay, fmtDur, fmtWhen, k
 import type { ChannelSummary, InterruptedJob, Job, LeftForTime, MorningNote, Output, OutputDetail, Run } from "../lib/types";
 import { cx } from "../ui/kit";
 import { jobNow, jobTitle, ownerWords, visibleEvents } from "../lib/jobWords";
+import { capList, moreWords } from "../lib/limits";
 import { queueHash, tabFromQuery } from "../lib/route";
 import { JobError } from "../ui/JobError";
 import { LoadFailure } from "../ui/LoadFailure";
@@ -335,7 +336,7 @@ function JobEvents({ jobs, load, channelName, className, onReview }: { jobs: Job
   // Dismissing is the server's (`dismissed_at`), the same as Create's Hide and the bell. What this browser hid before that stays hidden.
   const [legacy] = useState<string[]>(() => store.get<string[]>("ns-dismissed-events", []));
   const dismiss = async (id: string) => { try { await api.post(`/jobs/${encodeURIComponent(id)}/dismiss`); load.reload(); } catch (e: any) { toast(e.message, "bad"); } };
-  const events = visibleEvents(jobs, legacy).slice(0, 3);
+  const { shown: events, more: eventsMore } = capList(visibleEvents(jobs, legacy), 3);
   return (
     <Card as="section" aria-labelledby="q-events" className={cx("self-stretch overflow-visible", className)}>
       <CardHeader id="q-events" title="Job events" actions={<Button variant="ghost" size="sm" leadingIcon="scenes" onClick={() => go("#/create")}>All jobs</Button>} />
@@ -362,6 +363,7 @@ function JobEvents({ jobs, load, channelName, className, onReview }: { jobs: Job
               </li>
             );
           })}
+          {eventsMore > 0 && <li className="text-ds-2xs text-ds-muted">{moreWords(eventsMore)}. All jobs lists them</li>}
         </ul>
       ) : load.error ? null : <EmptyState icon="bell" title={load.loading ? "Loading jobs" : "No job events yet"}>Finished and stopped jobs show up here with their reasons</EmptyState>}
     </Card>
@@ -383,7 +385,7 @@ function TonightPlan({ chans, status, className }: { chans: ChannelSummary[]; st
     if (ok !== true) return;
     try { const r = await api.post<{ note?: string }>("/engine/release_gpu", { owner }); toast(r?.note || "The graphics card is free", "ok"); refresh(); } catch (e: any) { toast(e.message, "bad"); }
   };
-  const plan = chans.filter((c) => c.status === "active" && c.tonight !== false).slice(0, 2);
+  const plan = chans.filter((c) => c.status === "active" && c.tonight !== false);
   const at = fmtClock(status?.next_run) || ""; // no time beside a plan that will not run by itself
   const voice = (c: ChannelSummary) => (typeof c.voice === "string" ? c.voice : c.voice?.name || c.voice?.speaker || "Built-in voice");
   return (
@@ -418,8 +420,8 @@ function PostingCalendar({ chans, ready, className, onOpen }: { chans: ChannelSu
   const selected = days.find((d) => d.iso === sel) ? sel : days[0]!.iso;
   const isToday = selected === isoDay(today);
   const month = new Date(selected + "T12:00:00").toLocaleDateString("en-GB", { month: "long", year: "numeric" });
-  const slots: AgendaSlot[] = chans.filter((c) => c.status === "active" && c.publish_window).slice(0, 2).map((c) => {
-    const mine = isToday ? ready.filter((o) => o.channel === c.slug).slice(0, 2) : [];
+  const slots: AgendaSlot[] = chans.filter((c) => c.status === "active" && c.publish_window).map((c) => {
+    const mine = isToday ? ready.filter((o) => o.channel === c.slug) : [];
     return {
       time: (c.publish_window || "").replace("-", " – "),
       events: mine.length
@@ -442,7 +444,7 @@ function RenderJobs({ jobs, load, chans, channelName, className }: { jobs: Job[]
   // A scheduled job is queued with a future schedule_at: it shows its start time, not "Waiting", and sorts after the running ones.
   const held = (j: Job) => j.status === "queued" && !!j.schedule_at && new Date(j.schedule_at).getTime() > Date.now();
   const ordered = [...live.filter((j) => !held(j)), ...live.filter(held).sort((a, b) => +new Date(a.schedule_at!) - +new Date(b.schedule_at!))];
-  const rows = [...ordered, ...jobs.filter((j) => !live.includes(j))].slice(0, 4);
+  const { shown: rows, more: rowsMore } = capList([...ordered, ...jobs.filter((j) => !live.includes(j))], 4);
   const tasks: Task[] = rows.map((j) => {
     const running = j.status === "running" || j.status === "queued"; const failed = j.status === "failed"; const sched = held(j);
     // held by its channel's pause (P47): the server's own words, with the videos the request still owes
@@ -460,7 +462,7 @@ function RenderJobs({ jobs, load, chans, channelName, className }: { jobs: Job[]
       <CardHeader id="q-renders" title="Render jobs" adornment={chans.length ? <AvatarGroup people={chans.map((c) => ({ name: c.display_name }))} max={3} onAdd={() => go("#/channels?edit=new")} addLabel="Add a channel" /> : undefined}
         actions={<Button variant="ghost" size="sm" leadingIcon="scenes" onClick={() => go("#/create")}>Open Create</Button>} />
       <LoadFailure what="the jobs" load={load} kept={jobs.length > 0} className="mb-3" />
-      {tasks.length ? <TaskList tasks={tasks} selectedId={ordered[0]?.job_id} onSelect={() => go("#/create")} />
+      {tasks.length ? <><TaskList tasks={tasks} selectedId={ordered[0]?.job_id} onSelect={() => go("#/create")} />{rowsMore > 0 && <p className="mt-3 text-ds-2xs text-ds-muted">{moreWords(rowsMore)}. Open Create lists them</p>}</>
         : load.error ? null : <EmptyState icon="scenes" title="No jobs yet">Story videos and clips you start show their progress here</EmptyState>}
     </Card>
   );
@@ -572,7 +574,7 @@ function LastNight({ className, pending, onReview, channelName }: { className?: 
       {held.length > 0 && <ul className="mt-2 flex flex-col gap-1 text-ds-xs text-ds-text-2">{held.map((x, i) => <li key={i}>{x.job_id ? `${channelName(x.channel)} is paused: its half-made job waits for the resume` : `${plural(x.jobs, "job")} not started: ${channelName(x.channel)} is paused`}</li>)}</ul>}
       {left.length > 0 && <ul className="mt-2 flex flex-col gap-1 text-ds-xs text-ds-text-2">{left.map((x, i) => <li key={i}>{leftWords(x, channelName, status)}</li>)}</ul>}
       {skipped.length > 0 && <ul className="mt-2 flex flex-col gap-1 text-ds-xs text-ds-text-2">{skipped.map((x) => <li key={x.channel}>{channelName(x.channel)}: {plural(x.jobs, "job")} skipped because {x.reason === "vram" ? "other programs held the graphics card's memory (NS-E208)" : "an earlier one stopped"}</li>)}</ul>}
-      {failed.length > 0 && <ul className="mt-2 flex flex-col gap-1 text-ds-xs text-ds-danger">{failed.slice(0, 3).map((f) => <li key={f.job_id}>{channelName(f.channel)}: {f.code ? `${f.code}. ` : ""}{f.error || "stopped"}</li>)}</ul>}
+      {failed.length > 0 && <ul className="mt-2 flex flex-col gap-1 text-ds-xs text-ds-danger">{failed.slice(0, 3).map((f) => <li key={f.job_id}>{channelName(f.channel)}: {f.code ? `${f.code}. ` : ""}{f.error || "stopped"}</li>)}{failed.length > 3 && <li>{moreWords(failed.length - 3)} that stopped, in Create under Earlier</li>}</ul>}
     </Card>
   );
 }
