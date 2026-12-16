@@ -16,6 +16,8 @@ All notable changes to Nightshift are recorded here. The format follows
 - `studio run --fake-services=tts` (or any other single service) leaves the other engines real: they are started and
   swapped on the card as in a normal run.
 - `dev/prove.py` works on any PC without naming its tools and its lock.
+- The release key and its backup are made by the release preparation itself (`dev/release_keys.ps1 -Create -IfMissing`):
+  no USB stick and no step of the owner. The backup is saved first, in a folder only that Windows account can read.
 
 ### Fixed
 - A story that is too long or too short is fixed one scene at a time in a saved working file, instead of being typed
