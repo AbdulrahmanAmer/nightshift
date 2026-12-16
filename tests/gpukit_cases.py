@@ -183,6 +183,24 @@ class NightClock:
         return self.t
 
 
+def kit_story_files(ctx: Any, kind: str) -> None:
+    """`story.json`, `plan.json` and `clips/shots.json` as the product writes them, for K3 to measure: five
+    chapters of 300 words against a budget of 300, each opening differently and showing its own clips. `kind`
+    spoils one thing: `thin` (chapter 2 has 100 words), `same` (every chapter opens alike), `reused` (every
+    shot shows one clip)."""
+    chapters, plan = [], []
+    for n in range(1, 6):
+        words = 100 if kind == "thin" and n == 2 else 300
+        opening = "The door was open again." if kind == "same" else f"On night {n} the keeper heard the sea."
+        text = " ".join([opening, *["tide"] * (words - len(opening.split()))])
+        chapters.append({"n": n, "title": f"Chapter {n}", "text": text, "word_count": words})
+        plan.append({"n": n, "title": f"Chapter {n}", "beats": ["b"], "cliff": "c", "word_budget": 300})
+    ctx.write_json("story.json", {"working_title": "The House That Waited", "chapters": chapters})
+    ctx.write_json("plan.json", {"target_minutes": 9, "target_words": 1500, "chapters": plan})
+    shots = [{"source": "fake", "clip_id": "c1" if kind == "reused" else f"c{i}"} for i in range(20)]
+    ctx.write_json("clips/shots.json", {"long": {"total_s": 760.0, "treatment": "x", "shots": shots}})
+
+
 class KitStage:
     """A stub stage of the master plan. The runner around it is the product's (it writes the ledger's
     stage and job_end lines); `kit_qc` writes the QC files and `kit_outbox` the video, its sheet and its
@@ -217,6 +235,7 @@ class KitStage:
         ctx.write_json(self.outputs[0], {"stage": self.name})
         if self.name == "kit_story":  # the narration, as the voice stage writes it (audio/<segment>.wav)
             tone_bursts(Path(ctx.file("audio/s001.wav")))
+            kit_story_files(ctx, w.story_kind)
         if self.name == "kit_qc":
             loud = qc.loudness_check(Loudness(-14.2, -1.4))
             result = QcResult(item="long", passed=True, checks={"loudness": loud}, reason=None)
@@ -627,6 +646,7 @@ class World:
         self.kill_at: str | None = None
         self.fail_at: str | None = None
         self.hold_at: str | None = None
+        self.story_kind = "good"  # what the stub story stage writes (`kit_story_files`)
         self.stage_held, self.stage_may_go = threading.Event(), threading.Event()
         self.out_of_time_at: str | None = None
         self.say_hooks: dict[str, Any] = {}
@@ -1016,6 +1036,10 @@ def test_the_kit_reads_what_the_product_writes(world: World) -> None:
     assert all(s["outcome"] == "done" and isinstance(s["seconds"], int | float) for s in story["stages"])
     assert (story["lufs"], story["true_peak_dbtp"], story["qc_passed"]) == (-14.2, -1.4, True)
     assert story["length_s"] == 760.0 and story["video"].endswith("The House That Waited.mp4")
+    assert story["story_problems"] == [] and story["story_numbers"]["words"] == 1500  # 11-04
+    numbers = story["story_numbers"]
+    assert numbers["distinct_openings"] == 5 and numbers["reused_shots_share"] == 0
+    assert (world.ev / "story" / "story.txt").read_text(encoding="utf-8").startswith("## 1. Chapter 1")
     assert (
         (world.ev / "story" / "sheet.txt")
         .read_text(encoding="utf-8")
@@ -1038,6 +1062,26 @@ def test_the_kit_reads_what_the_product_writes(world: World) -> None:
 
 
 # ------------------------------------------------------------------------------------------------ blocker 2
+@pytest.mark.parametrize(
+    ("kind", "said"),
+    [("thin", "chapter 2 has 100 words against a budget of 300"),
+     ("same", "only 1 of 5 chapters open differently"),
+     ("reused", "95% of the shots show a clip already shown")],
+)  # fmt: skip
+def test_a_video_whose_story_is_below_the_plain_limits_fails_k3_and_keeps_the_text(
+    world: World, kind: str, said: str
+) -> None:
+    """11-04: a video that exists is not a story worth watching: K3 FAILS, says which limit, and the story
+    text and its numbers are saved beside the video; the kit goes on with the nights."""
+    world.story_kind = kind
+    assert world.run() == 1
+    assert world.results()["K3"] == "FAIL" and world.results()["K4"] == "PASS"
+    assert said in world.state()["steps"]["K3"]["line"]
+    story = json.loads((world.ev / "story" / "story.json").read_text(encoding="utf-8"))
+    assert story["video"].endswith("The House That Waited.mp4") and said in "; ".join(story["story_problems"])
+    assert (world.ev / "story" / "story.txt").is_file()
+
+
 def test_the_kit_channel_is_never_planned_and_is_put_back_on_every_exit(world: World) -> None:
     world.traps.armed.add("studio running")  # Ctrl+C in the middle of the video
     assert world.run() == 130
@@ -1224,6 +1268,7 @@ def test_the_collected_folder_and_zip_hold_every_part(world: World) -> None:
         "verify.json",
         "proofs.json",
         "story/story.json",
+        "story/story.txt",
         "story/frames.png",
         "story/sheet.txt",
         "story/sheet.json",

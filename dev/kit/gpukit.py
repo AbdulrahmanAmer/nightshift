@@ -62,6 +62,17 @@ from ns_common import nvsmi, sizes  # noqa: E402  (the one size formatter and th
 
 CHANNEL = "gpu-kit"
 GUARD_S = 30 * 60  # the time guard's spare: the video must end this long before the nightly run
+#: The plain limits K3 holds the story to (11-04), in one place. A video that exists is not yet a story worth
+#: watching: below any of these the step FAILS and says which. They are deliberately loose; the owner's own
+#: questions (QUESTIONS["watch"]) stay on top of them.
+STORY_LIMITS: dict[str, float] = {
+    "min_chapters": 3,  # a master is told in 5 to 7; fewer than 3 is not a told story
+    "words_vs_budget_min": 0.6,  # a chapter's words over its plan's word_budget (the product allows 0.7-1.1)
+    "words_vs_budget_max": 1.5,
+    "distinct_openings_min": 0.8,  # share of chapters that open with words no earlier chapter opened with
+    "reused_shots_max": 0.3,  # share of shots that show a clip the video already showed
+}
+OPENING_WORDS = 4  # an "opening" is a chapter's first words
 NIGHT_LIMIT_S = 6 * 3600  # the task's limit (schedule_cfg.TASK_TIME_LIMIT_S): a night is read after it
 NIGHT_WINDOW_S = 30 * 60  # a run row belongs to a night from this long before its run time
 DRY_NIGHT_LIMIT_S = 1200  # -NightNow: the test night limit (NS_TEST_NIGHT_LIMIT_S)
@@ -1862,15 +1873,21 @@ class Kit:
                 shutil.copy2(video.with_suffix(suffix), story / ("sheet" + suffix))
         if not (story / "frames.png").is_file() and video.is_file():
             facts["grid_problem"] = self.product.frame_grid(video, story / "frames.png", 600)
+        job_dir = self.home / "data" / "jobs" / str(job["id"])
+        numbers = story_numbers(job_dir)
+        problems = story_problems(numbers) if story_text(job_dir) else ["there is no story.json to read"]
+        facts.update({"story_numbers": numbers, "story_problems": problems, "story_limits": STORY_LIMITS})
+        (story / "story.txt").write_text(story_text(job_dir), encoding="utf-8")  # beside the video, to read
         self.write_json("story/story.json", facts)
         length = float(facts["length_s"] or 0)
-        return Result(
-            "PASS",
-            self.marked(
-                f"video made: {video} ({int(length // 60)} min "
-                f"{int(length % 60)} s long, made in {took}); {channel}"
-            ),
-        )
+        made = f"video made: {video} ({int(length // 60)} min {int(length % 60)} s long, made in {took})"
+        if problems:
+            return Result(
+                "FAIL",
+                self.marked(f"{made}, but the story is below the limits: {'; '.join(problems)}. The story "
+                            f"text is in story/story.txt; {channel}"),
+            )  # fmt: skip
+        return Result("PASS", self.marked(f"{made}; {channel}"))
 
     # -------------------------------------------------------------------------------------- shared by 4, 6-9
     def room(self, need_s: float, what: str) -> Result | None:
@@ -2956,6 +2973,7 @@ class Kit:
                 ("proofs.json", "step 3 has not run yet"),
                 ("stock.json", "step 4 has not run yet"),
                 ("story/story.json", "step 5 has not finished"),
+                ("story/story.txt", "no finished video"),
                 ("story/frames.png", "no finished video (or FFmpeg failed: story.json says why)"),
                 ("story/sheet.txt", "no finished video"),
                 ("story/sheet.json", "no finished video"),
@@ -3171,6 +3189,78 @@ def _put(z: zipfile.ZipFile, name: str, path: Path, masks: Masks, missing: list[
             z.writestr(name, scrub_bytes(path.name, path.read_bytes(), masks))
     except (OSError, zipfile.BadZipFile) as e:
         missing.append(f"{name}: {why or e}" if isinstance(e, FileNotFoundError) else f"{name}: {e}")
+
+
+def _read_json(path: Path) -> Any:
+    with contextlib.suppress(OSError, ValueError):
+        return json.loads(path.read_text(encoding="utf-8"))
+    return None
+
+
+def story_text(job_dir: Path) -> str:
+    """The story as the product wrote it (`story.json`), one block per chapter under its title; "" when there
+    is none."""
+    story = _read_json(job_dir / "story.json")
+    chapters = story.get("chapters") if isinstance(story, dict) else None
+    if not isinstance(chapters, list):
+        return ""
+    return "\n\n".join(f"## {c.get('n')}. {c.get('title')}\n\n{c.get('text')}" for c in chapters
+                       if isinstance(c, dict)) + "\n"  # fmt: skip
+
+
+def _dicts(value: Any) -> list[dict[str, Any]]:
+    return [x for x in value if isinstance(x, dict)] if isinstance(value, list) else []
+
+
+def story_numbers(job_dir: Path) -> dict[str, Any]:
+    """What K3 measures of the story (11-04), from the job's own files and nothing else: the words of each
+    chapter against its budget in `plan.json`, how many chapters open with different words, and the share of
+    the master's shots that show a clip already shown (`clips/shots.json`)."""
+    story, plan = _read_json(job_dir / "story.json"), _read_json(job_dir / "plan.json")
+    shots_file = _read_json(job_dir / "clips" / "shots.json")
+    chapters = _dicts(story.get("chapters") if isinstance(story, dict) else None)
+    planned = _dicts(plan.get("chapters") if isinstance(plan, dict) else None)
+    budgets = {c.get("n"): c.get("word_budget") for c in planned}
+    per_chapter = []
+    for c in chapters:
+        words, budget = len(str(c.get("text") or "").split()), budgets.get(c.get("n"))
+        ratio = words / budget if isinstance(budget, int | float) and budget > 0 else None
+        per_chapter.append({"n": c.get("n"), "words": words, "word_budget": budget, "ratio": ratio})
+    openings = [" ".join(str(c.get("text") or "").lower().split()[:OPENING_WORDS]) for c in chapters]
+    shots: list[dict[str, Any]] = []
+    for entry in shots_file.values() if isinstance(shots_file, dict) else []:
+        shots += _dicts(entry.get("shots") if isinstance(entry, dict) else None)
+    clips = {(s.get("source"), s.get("clip_id")) for s in shots}
+    return {
+        "chapters": per_chapter,
+        "words": sum(c["words"] for c in per_chapter),
+        "distinct_openings": len(set(openings)),
+        "distinct_openings_share": round(len(set(openings)) / len(openings), 4) if openings else 0.0,
+        "shots": len(shots),
+        "reused_shots_share": round(1 - len(clips) / len(shots), 4) if shots else None,
+    }
+
+
+def story_problems(numbers: dict[str, Any]) -> list[str]:
+    """What is below `STORY_LIMITS` in `story_numbers`, one plain sentence each; empty when nothing is."""
+    lim, out = STORY_LIMITS, []
+    chapters = numbers.get("chapters") or []
+    if len(chapters) < lim["min_chapters"]:
+        out.append(f"the story has {len(chapters)} chapters (at least {lim['min_chapters']:g} are told)")
+    for c in chapters:
+        if c["ratio"] is None:
+            out.append(f"chapter {c['n']} has no word budget in plan.json to be measured against")
+        elif not lim["words_vs_budget_min"] <= c["ratio"] <= lim["words_vs_budget_max"]:
+            out.append(f"chapter {c['n']} has {c['words']} words against a budget of {c['word_budget']}")
+    if chapters and numbers.get("distinct_openings_share", 0) < lim["distinct_openings_min"]:
+        out.append(f"only {numbers.get('distinct_openings')} of {len(chapters)} chapters open differently")
+    share = numbers.get("reused_shots_share")
+    if share is None:
+        out.append("no shots were recorded to count reused footage in")
+    elif share > lim["reused_shots_max"]:
+        most = f"{lim['reused_shots_max']:.0%}"
+        out.append(f"{share:.0%} of the shots show a clip already shown (at most {most})")
+    return out
 
 
 def _qc(job_dir: Path) -> dict[str, Any]:
