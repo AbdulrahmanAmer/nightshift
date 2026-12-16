@@ -436,3 +436,71 @@ class _Hold:
         if self._handle is not None:
             self._k32.CloseHandle(self._handle)
             self._handle = None
+
+
+# ------------------------------------------------------------------ 04-07: calibration beside the pipeline
+def _job_dirs() -> list[str]:
+    jobs_root = Paths.from_env().job_dir("x").parent
+    return sorted(p.name for p in jobs_root.iterdir()) if jobs_root.exists() else []
+
+
+def _bank_one_idea(paths: Paths, db: Db) -> None:
+    db.execute(
+        "insert into ideas(channel, premise, twist, created_at, status, source) values (?,?,?,?,?,?)",
+        ("after-dark", "The owner's own approved premise.", "The owner's twist.", "2026-11-01", "approved",
+         "owner"),
+    )
+
+
+def test_calibration_runs_the_pipeline_without_the_owners_bank_and_leaves_nothing_behind(
+    tmp_home: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """04-07: the owner's approved idea stays approved; the throw-away jobs leave no folder, story or idea."""
+    runner = CliRunner()
+    add = runner.invoke(app, ["channel", "add", "--slug", "after-dark", "--name", "AD", "--niche", "horror"])
+    assert add.exit_code == 0, add.output
+    paths = Paths.from_env()
+    db = Db(paths.db_path)
+    db.migrate()
+    _bank_one_idea(paths, db)
+    before_ideas = db.one("select count(*) as n from ideas")["n"]
+    before_jobs = _job_dirs()
+    res = runner.invoke(app, ["calibrate", "--channel", "after-dark", "--n", "2", "--fake-services"])
+    assert res.exit_code == 0, res.output
+    bank = db.one("select status, used, job_id from ideas where premise like 'The owner%'")
+    assert (bank["status"], bank["used"], bank["job_id"]) == ("approved", 0, None)
+    assert _job_dirs() == before_jobs
+    assert db.one("select count(*) as n from stories")["n"] == 0
+    assert db.one("select count(*) as n from ideas")["n"] == before_ideas
+
+
+def test_calibration_scores_the_text_the_pipeline_would_ship(tmp_home: Path, monkeypatch: pytest.MonkeyPatch):
+    """04-07: the story is critic_revise's output, scored by that stage's own critique (no second critic)."""
+    from ns_studio.stages import REGISTRY
+
+    ran: list[str] = []
+    real = REGISTRY["critic_revise"].run
+
+    def spy(ctx):
+        ran.append(ctx.job_id)
+        return real(ctx)
+
+    monkeypatch.setattr(REGISTRY["critic_revise"], "run", spy)
+    runner = CliRunner()
+    runner.invoke(app, ["channel", "add", "--slug", "after-dark", "--name", "AD", "--niche", "horror"])
+    res = runner.invoke(app, ["calibrate", "--channel", "after-dark", "--n", "1", "--fake-services"])
+    assert res.exit_code == 0, res.output
+    assert len(ran) == 1
+    rows = _read_stories_csv(Paths.from_env().calibration_dir / "after-dark" / "stories.csv")
+    assert rows[0]["failed"] == "0" and rows[0]["critic_avg"]
+
+
+def test_a_rerun_does_not_carry_an_old_human_score_onto_a_new_story(tmp_home: Path):
+    """04-07: `insert or replace` took the human score of the same story id from the run before."""
+    paths, db = _env(tmp_home)
+    first = _make_stories([8.0, 7.0])
+    cal.write_generation(paths, db, "after-dark", first)
+    db.execute("update calibration set human_json='{\"avg\": 9.0}' where story_id='cal-01'")
+    cal.write_generation(paths, db, "after-dark", _make_stories([6.0]))
+    rows = db.query("select story_id, human_json from calibration where channel='after-dark'")
+    assert [(r["story_id"], r["human_json"]) for r in rows] == [("cal-01", None)]

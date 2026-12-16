@@ -446,7 +446,7 @@ class IdeasStage:
         by_hand = started_by_hand(ctx)
         aside: list[dict[str, Any]] = []
         while len(aside) < MAX_BANKED_REFUSALS:  # each pass sets one row aside or leaves the loop
-            row = _banked_row(ctx)
+            row = None if ctx.calibration else _banked_row(ctx)  # 04-07: calibration never takes the bank
             if row is None:
                 break
             why = idea_check.idea_problem(ctx, banked_idea(ctx, row))
