@@ -249,16 +249,23 @@ class ActionFailed(Exception):
     """An action could not do what it was asked; the message goes to the window."""
 
 
-def dashboard_answers(url: str = "http://127.0.0.1:8100/") -> bool:
-    """True when the dashboard answers on its port."""
+def dashboard_answers(url: str = "http://127.0.0.1:8100") -> bool:
+    """True when the Nightshift dashboard answers on its port: ``GET /api/health`` says 200, ``{"ok": true}``.
+
+    Any other program on the port (a 404, a page that answers 200 to every path) is not the dashboard
+    (10a-16): the Done screen's "Opening the dashboard" is only true of this answer.
+    """
     import urllib.error
     import urllib.request
 
     try:
-        with urllib.request.urlopen(url, timeout=1.5) as r:  # noqa: S310 - fixed loopback URL
-            return 200 <= r.status < 500
+        with urllib.request.urlopen(url.rstrip("/") + "/api/health", timeout=1.5) as r:  # noqa: S310 - loopback
+            if r.status != 200:
+                return False
+            body = json.loads(r.read(4096).decode("utf-8", "replace"))
     except (OSError, urllib.error.URLError, ValueError):
         return False
+    return isinstance(body, dict) and body.get("ok") is True
 
 
 def launch_captured(
@@ -2229,20 +2236,38 @@ class SetupController:
         var_line = flags.get("home_var_line")
         commands_line = flags.get("commands_line")
         sizes = {g["id"]: g for g in state["plan"]["groups"]}
-        models = {i["label"]: i for i in sizes["models"]["items"]}
         llm = next((i for i in sizes["models"]["items"] if i["label"].startswith("Story model")), None)
+
+        # What the Done screen says is installed is what arrived (10a-10): a model row counts when its file
+        # was verified or downloaded (status "done", the bytes it has), not when it was planned.
+        arrived = {r["key"]: r for r in state["downloads"]["items"] if r["status"] == "done"}
 
         def gb(n: float | None) -> str:
             return f"{n / 1024 ** 3:.1f} GB" if n else "installed"
 
-        voices = sum((i["bytes"] or 0) for i in sizes["models"]["items"] if i["label"].startswith("Voice"))
-        rest = sum((i["bytes"] or 0) for k, i in models.items()
-                   if k in ("Story memory", "Caption timing", "Face finder for Clipper"))
+        def size_of(item: dict[str, Any]) -> int | None:
+            row = arrived.get(item["key"])
+            return None if row is None else int(row["bytesDone"] or row["bytesTotal"] or 0) or None
+
+        def said(group: list[dict[str, Any]]) -> str:
+            got = [i for i in group if i["key"] in arrived]
+            if not got:
+                return "not installed"
+            text = gb(sum(size_of(i) or 0 for i in got))
+            return text if len(got) == len(group) else f"{text} (some files are missing)"
+
+        items = sizes["models"]["items"]
+        voices = [i for i in items if i["label"].startswith("Voice")]
+        small = ("Story memory", "Caption timing", "Face finder for Clipper")
+        rest = [i for i in items if i["label"] in small]
+        code_step = next((st["status"] for st in state["steps"] if st["id"] == "s05_opencode_prewarm"), None)
+        wants_code = bool(answers.get("installCode", True))
         installed = [
-            {"label": llm["label"] if llm else "Story model", "detail": gb(llm["bytes"] if llm else None)},
-            {"label": "Voices: presets and your own", "detail": gb(voices)},
-            {"label": "Captions, memory, faces", "detail": gb(rest)},
-            {"label": "Nightshift Code", "detail": "yes" if answers.get("installCode", True) else "no"},
+            {"label": llm["label"] if llm else "Story model", "detail": said([llm] if llm else [])},
+            {"label": "Voices: presets and your own", "detail": said(voices)},
+            {"label": "Captions, memory, faces", "detail": said(rest)},
+            {"label": "Nightshift Code",
+             "detail": "yes" if wants_code and code_step == "done" else "no"},
             {"label": "Night run", "detail": self._night_detail(night)},
             {"label": "Everything else", "detail": str(self.home)},
         ]

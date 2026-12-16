@@ -231,6 +231,33 @@ def test_copy_from_source_ignores_wrong_hash_and_missing(tmp_path: Path):
     assert dl.copy_from_source(tmp_path / "nope", tmp_path / "o" / "a.bin", SHA) is False
 
 
+def test_an_unpinned_file_from_a_folder_must_have_the_size_it_is_known_to_have(tmp_path: Path):
+    """10a-06: a same-named custom model of another size is not taken for the one that was asked for."""
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "custom.gguf").write_bytes(b"x" * 90)
+    dest = tmp_path / "o" / "custom.gguf"
+    assert dl.copy_from_source(src, dest, None, size=100) is False
+    assert not dest.exists() and not dest.with_name("custom.gguf.copy").exists()
+    (src / "custom.gguf").write_bytes(b"x" * 100)
+    assert dl.copy_from_source(src, dest, None, size=100) is True and dest.stat().st_size == 100
+    other = tmp_path / "o" / "unknown-size.gguf"          # no size is known: the name is all there is
+    (src / "unknown-size.gguf").write_bytes(b"y" * 7)
+    assert dl.copy_from_source(src, other, None) is True
+
+
+def test_the_item_with_a_size_carries_it_to_the_copy(tmp_path: Path):
+    """The plan item of a custom model has ``size``; the plan must hand it to the copy from a folder."""
+    src = tmp_path / "usb"
+    src.mkdir()
+    (src / "custom.gguf").write_bytes(b"wrong size")
+    item = dl.DownloadItem(
+        name="custom", url="https://x.test/custom.gguf", dest=tmp_path / "h" / "custom.gguf", size=len(DATA))
+    res = dl.run_plan([item], client=make_client(), models_source=src)
+    assert res.copied == [] and res.downloaded == ["custom"]
+    assert (tmp_path / "h" / "custom.gguf").read_bytes() == DATA
+
+
 # ---------------------------------------------------------------------------------------------- zips
 def _zip_bytes(files: dict[str, bytes]) -> bytes:
     buf = io.BytesIO()
