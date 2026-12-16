@@ -119,3 +119,26 @@ def test_every_ownership_entry_is_well_formed():
 def test_main_cli_exit_codes():
     assert cs.main(["--branch", "feat/c4-tts", "--files", "ns_tts/a.py"]) == 0
     assert cs.main(["--branch", "feat/c4-tts", "--files", "ns_common/a.py"]) == 1
+
+
+def test_an_orchestrator_branch_is_told_which_shared_files_it_changes(capsys, monkeypatch, tmp_path):
+    """11-14: every branch of today is `orchestrator/<topic>`, which may change everything, so the check
+    passed without looking at a path. It still blocks nothing there, but it now says which shared files (the
+    protected paths) the pull request changes, on the run's log and in its summary."""
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    files = ["ns_common/db.py", "contracts/schema.sql", "dev/x.py", "tests/test_x.py",
+             "contracts/CHANGE_REQUESTS.md"]
+    assert cs.main(["--branch", "orchestrator/t16-upkeep", "--files", *files]) == 0
+    said = capsys.readouterr().out
+    assert "shared code changed: ns_common/db.py, contracts/schema.sql" in said, said
+    assert "dev/x.py" not in said.split("shared code changed:")[1] and "CHANGE_REQUESTS" not in said
+    assert "ns_common/db.py" in summary.read_text(encoding="utf-8")
+    # nothing shared: nothing said
+    assert cs.main(["--branch", "orchestrator/docs", "--files", "docs/a.md", "tests/test_x.py"]) == 0
+    assert "shared code changed" not in capsys.readouterr().out
+
+
+def test_shared_changes_lists_only_protected_paths():
+    assert cs.shared_changes(["pyproject.toml", "a.py", "contracts/CHANGE_REQUESTS.md", "uv.lock"]) == [
+        "pyproject.toml", "uv.lock"]
