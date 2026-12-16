@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import statistics
+from datetime import UTC, datetime
 from pathlib import Path
 
 from ns_studio.media.clips import ClipCache, Searcher, assign_clips
@@ -185,6 +186,7 @@ def test_a_cached_clip_stores_its_title_tags_size_and_last_use(tmp_home: Path):
     cand = Searcher([src]).search("hang shadow stain", "portrait")[0]
     path = cache.ensure(cand, ["hang shadow stain"])
     row = ctx.db.one("select * from clips where clip_id=?", (cand.id,))
+    assert row is not None
     assert row["title"] == cand.title and json.loads(row["tags"]) == list(cand.tags)
     assert row["size_bytes"] == path.stat().st_size and row["last_used_at"]
     assert json.loads(row["keywords"]) == ["hang shadow stain"]
@@ -199,5 +201,102 @@ def test_a_row_made_before_the_content_columns_is_filled_in_when_it_is_used_agai
     ctx.db.execute("update clips set title=NULL, tags=NULL, size_bytes=NULL, last_used_at=NULL")
     cache.ensure(cand, ["b"])  # a hit: no download
     row = ctx.db.one("select * from clips where clip_id=?", (cand.id,))
+    assert row is not None
     assert len(src.downloads) == 1 and row["title"] == cand.title and row["tags"] and row["size_bytes"]
     assert row["last_used_at"] and json.loads(row["keywords"]) == ["a", "b"]
+
+
+# ---- 03-06: the clip cache has a size limit ---------------------------------------------------------------
+
+
+def _file(ctx, cache: ClipCache, name: str, mb: int, *, used: str, source: str = "stub"):
+    """A cached clip of `mb` MB last used at `used` (ISO day)."""
+    path = cache.path_for(source, name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"x" * (mb << 20))
+    ctx.db.execute(
+        "insert or replace into clips(source, clip_id, url, license, width, height, duration, local_path,"
+        " fetched_at, keywords, size_bytes, last_used_at) values (?,?,?,?,?,?,?,?,?,?,?,?)",
+        (source, name, "u", "l", 1080, 1920, 10.0, str(path), used + "T00:00:00+00:00", "[]", mb << 20,
+         used + "T00:00:00+00:00"),
+    )
+    return path
+
+
+def _cache_with_cap(ctx, cap_mb: float, **kw) -> ClipCache:
+    from ns_studio.media.footage import FootageLimits
+
+    return ClipCache(ctx.db, ctx.paths, [], log=ctx.log, limits=FootageLimits(cache_cap_mb=cap_mb, **kw),
+                     now=lambda: datetime(2026, 12, 16, tzinfo=UTC))
+
+
+def _job_with_shots(ctx, job: str, paths: list[Path], *, finished: bool) -> None:
+    d = ctx.paths.job_dir(job)
+    (d / "clips").mkdir(parents=True, exist_ok=True)
+    shots = [{"source": "stub", "clip_id": p.stem, "path": str(p), "start": 0, "end": 2} for p in paths]
+    (d / "clips" / "shots.json").write_text(json.dumps({"s1": {"shots": shots}}), encoding="utf-8")
+    state = {"clips": {"status": "done"}}
+    if finished:
+        state["outbox"] = {"status": "done"}
+    (d / "stage_state.json").write_text(json.dumps(state), encoding="utf-8")
+
+
+def test_a_cache_over_its_cap_drops_the_least_recently_used_files_first(tmp_home: Path):
+    ctx = make_ctx(tmp_home)
+    cache = _cache_with_cap(ctx, 25)
+    old, mid, new = (_file(ctx, cache, n, 10, used=d) for n, d in
+                     (("old", "2026-10-01"), ("mid", "2026-11-01"), ("new", "2026-12-01")))
+    assert cache.evict_to_cap() == 1  # 30 MB held, cap 25: the oldest goes, 20 MB are left
+    assert not old.exists() and mid.exists() and new.exists()
+    row = ctx.db.one("select local_path from clips where clip_id='old'")
+    assert row is not None and row["local_path"] is None  # the row stays: usage history points at it
+    assert cache.evict_to_cap() == 0  # under the cap: nothing more
+
+
+def test_a_file_an_unfinished_job_uses_is_never_deleted_a_finished_jobs_file_may_be(tmp_home: Path):
+    ctx = make_ctx(tmp_home)
+    cache = _cache_with_cap(ctx, 5)
+    waiting = _file(ctx, cache, "waiting", 10, used="2026-09-01")
+    done = _file(ctx, cache, "done", 10, used="2026-09-02")
+    _job_with_shots(ctx, "job-unfinished", [waiting], finished=False)
+    _job_with_shots(ctx, "job-finished", [done], finished=True)
+    assert cache.evict_to_cap() == 1
+    assert waiting.exists() and not done.exists()
+    assert cache.evict_to_cap() == 0  # still over its cap, and says so rather than touch the protected file
+    assert any(e["event"] == "clip_cache_over_cap" for e in _events(ctx))
+
+
+def test_files_this_run_uses_and_files_used_within_the_grace_hours_stay(tmp_home: Path):
+    ctx = make_ctx(tmp_home)
+    cache = _cache_with_cap(ctx, 1, evict_grace_hours=24)
+    mine = _file(ctx, cache, "mine", 5, used="2026-09-01")
+    recent = _file(ctx, cache, "recent", 5, used="2026-12-15")  # 'now' is 2026-12-16 00:00: 24 h ago
+    stale = _file(ctx, cache, "stale", 5, used="2026-12-14")
+    cache.touched.add(mine)
+    assert cache.evict_to_cap() == 1
+    assert mine.exists() and recent.exists() and not stale.exists()
+
+
+def test_the_expiry_after_90_days_also_spares_a_file_an_unfinished_job_uses(tmp_home: Path):
+    ctx = make_ctx(tmp_home)
+    cache = _cache_with_cap(ctx, 1000)
+    kept = _file(ctx, cache, "kept", 1, used="2026-07-01")
+    gone = _file(ctx, cache, "gone", 1, used="2026-07-02")
+    _job_with_shots(ctx, "job-unfinished", [kept], finished=False)
+    assert cache.tidy() == 1
+    assert kept.exists() and not gone.exists()
+
+
+def test_the_clips_stage_tidies_the_cache_before_it_downloads(tmp_home: Path):
+    from ns_studio.media.clips import ClipsStage
+    from tests.test_clips import _prepare_job
+
+    ctx = make_ctx(tmp_home)
+    ctx.paths.config.mkdir(parents=True, exist_ok=True)
+    owner = ctx.paths.config / "footage_limits.yaml"
+    owner.write_text("cache_cap_mb: 3\nevict_grace_hours: 0\n", encoding="utf-8")
+    cache = ClipCache(ctx.db, ctx.paths, [])
+    old = _file(ctx, cache, "old", 5, used="2026-10-01")
+    _prepare_job(ctx)
+    ClipsStage().run(ctx)
+    assert not old.exists()

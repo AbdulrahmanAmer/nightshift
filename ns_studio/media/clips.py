@@ -12,7 +12,7 @@ import random
 import re
 import time
 import zlib
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -26,12 +26,15 @@ from ns_common.paths import Paths
 from ns_studio.context import JobContext
 from ns_studio.media.clip_sources import ClipCandidate, ClipSource, Orientation, give_log
 from ns_studio.media.footage import (
+    MB,
     FootageLimits,
     PickPolicy,
     Sections,
     clip_in_point,
+    files_of_unfinished_jobs,
     load_limits,
     mb,
+    norm_path,
     pick_best,
 )
 from ns_studio.media.formats import footage_orientation, shot_range
@@ -339,19 +342,81 @@ class ClipCache:
         if self.log:
             self.log.info("clip_cached", source=cand.source, clip_id=cand.id)
 
-    def purge_expired(self) -> int:
-        """Delete cached files older than 90 days (rows stay, `local_path` cleared, for usage history)."""
+    def purge_expired(self, protect: Collection[str] = ()) -> int:
+        """Delete cached files older than 90 days (rows stay, `local_path` cleared, for usage history).
+
+        A file in `protect` (`norm_path` strings) is kept: a job that is not finished still uses it."""
         cutoff = (self.now() - timedelta(days=CACHE_DAYS)).isoformat()
         rows = self.db.query(
             "select source, clip_id, local_path from clips where fetched_at < ? and local_path is not null",
             (cutoff,),
         )
+        gone = 0
         for r in rows:
-            Path(r["local_path"]).unlink(missing_ok=True)
-            self.db.execute(
-                "update clips set local_path=NULL where source=? and clip_id=?", (r["source"], r["clip_id"])
-            )
-        return len(rows)
+            if norm_path(r["local_path"]) in protect:
+                continue
+            self._drop(r["source"], r["clip_id"], r["local_path"])
+            gone += 1
+        return gone
+
+    def _drop(self, source: str, clip_id: str, local_path: str) -> None:
+        Path(local_path).unlink(missing_ok=True)
+        self.db.execute("update clips set local_path=NULL where source=? and clip_id=?", (source, clip_id))
+        if self._disk is not None:
+            self._disk.discard((source, clip_id))
+
+    def protected(self) -> set[str]:
+        """Files no eviction may delete: what this run took from the cache and what an unfinished job uses."""
+        return {norm_path(p) for p in self.touched} | files_of_unfinished_jobs(self.paths)
+
+    def evict_to_cap(self, protect: Collection[str] | None = None) -> int:
+        """Delete the least recently used files until the cache is within `cache_cap_mb`; the number deleted.
+
+        Never a file in `protect` (default: `protected()`), and never one used within `evict_grace_hours`
+        (another job may be using it). When only such files are left the cache stays over its cap and the log
+        says so (`clip_cache_over_cap`).
+        """
+        protect = self.protected() if protect is None else protect
+        cap = int(self.limits.cache_cap_mb * MB)
+        rows = self.db.query(
+            "select source, clip_id, local_path, coalesce(last_used_at, fetched_at) used from clips"
+            " where local_path is not null order by used"
+        )
+        held: list[tuple[Any, int]] = []
+        for r in rows:
+            try:
+                held.append((r, Path(r["local_path"]).stat().st_size))
+            except OSError:  # the file is gone: forget its path
+                self._drop(r["source"], r["clip_id"], r["local_path"])
+        total = sum(n for _r, n in held)
+        if total <= cap:
+            return 0
+        recent = (self.now() - timedelta(hours=self.limits.evict_grace_hours)).isoformat()
+        gone = freed = 0
+        for r, n in held:
+            if total <= cap:
+                break
+            if norm_path(r["local_path"]) in protect or str(r["used"]) >= recent:
+                continue
+            self._drop(r["source"], r["clip_id"], r["local_path"])
+            total -= n
+            freed += n
+            gone += 1
+        if self.log:
+            if gone:
+                self.log.info("clip_cache_evicted", f"{gone} clip files deleted to keep the cache within its "
+                              "cap", files=gone, freed_mb=mb(freed), cache_mb=mb(total), cap_mb=mb(cap))
+            if total > cap:
+                self.log.warn("clip_cache_over_cap", "the clip cache is over its cap: the rest is in use "
+                              "or was used within the grace hours", cache_mb=mb(total), cap_mb=mb(cap))
+        return gone
+
+    def tidy(self) -> int:
+        """What a footage stage does before it downloads: expire old files, then keep to the cache's cap.
+
+        Returns the number of files deleted."""
+        protect = self.protected()
+        return self.purge_expired(protect) + self.evict_to_cap(protect)
 
 
 def blocked_clips(db: Db, channel: str, job_id: str, now: datetime) -> set[tuple[str, str]]:
@@ -1010,7 +1075,7 @@ class ClipsStage:
         treatment = visual_treatment(ctx.combo.visual_treatment)
         fmt = job_format(ctx, "short")
         cache = ClipCache.for_job(ctx)
-        cache.purge_expired()
+        cache.tidy()
         searcher = Searcher(ctx.services.clip_sources, log=ctx.log, lemma=make_lemmatizer(ctx.paths))
         blocked = blocked_for_job(ctx, ("clips/shots.json",))
         probe = treatment_probe(treatment, (fmt.canvas.w, fmt.canvas.h)) if ff.available() else None

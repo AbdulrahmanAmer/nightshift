@@ -9,9 +9,12 @@ values (03-01, 03-06).
 
 from __future__ import annotations
 
+import json
+import os
 import zlib
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import yaml
@@ -244,3 +247,40 @@ def clip_in_point(
 def mb(n: int | float) -> float:
     """Bytes as megabytes, one decimal (log lines)."""
     return round(n / MB, 1)
+
+
+#: The shot files of a job, which name the clip files it uses (`Shot.path`).
+SHOT_FILES = ("clips/shots.json", "clips/shorts_shots.json")
+
+
+def norm_path(p: str | Path) -> str:
+    """A path as a comparable string (case and separators of the platform)."""
+    return os.path.normcase(os.path.abspath(str(p)))
+
+
+def files_of_unfinished_jobs(paths: Paths) -> set[str]:
+    """The clip files that jobs not yet published still use: those named in the shot files of every job whose
+    `outbox` stage is not done (running, failed, waiting for a resume, or not begun). Deleting one would break
+    the render or the redo of that job. A shot file that cannot be read protects nothing, but the job's other
+    files still do."""
+    out: set[str] = set()
+    root = paths.jobs_dir
+    if not root.is_dir():
+        return out
+    for job in root.iterdir():
+        if not job.is_dir():
+            continue
+        try:
+            state = json.loads((job / "stage_state.json").read_text(encoding="utf-8"))
+            finished = state.get("outbox", {}).get("status") == "done"
+        except (OSError, ValueError, AttributeError):
+            finished = False
+        if finished:
+            continue
+        for name in SHOT_FILES:
+            try:
+                data = json.loads((job / name).read_text(encoding="utf-8"))
+                out.update(norm_path(shot["path"]) for e in data.values() for shot in e.get("shots", []))
+            except (OSError, ValueError, AttributeError, KeyError, TypeError):
+                continue
+    return out

@@ -150,7 +150,7 @@ def run_clips_master(ctx: JobContext) -> None:
     plan = ctx.read_json("visual_plan.json")
     treatment = visual_treatment(ctx.combo.visual_treatment)
     cache = ClipCache.for_job(ctx, long=True)
-    cache.purge_expired()
+    cache.tidy()
     searcher = Searcher(ctx.services.clip_sources, log=ctx.log, lemma=make_lemmatizer(ctx.paths))
     blocked = blocked_for_job(ctx, ("clips/shots.json",))
     # the Short path's black check and redo rules, on the master's own canvas (rc8 WP5, review f8)
