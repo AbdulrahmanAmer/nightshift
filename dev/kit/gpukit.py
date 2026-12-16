@@ -115,6 +115,7 @@ and reason."""
 STOCK_QUERIES = ("lighthouse in fog", "rain on a window at night", "empty country road at dusk")
 CLIP_BOUND_S = 90 * 60  # the clip job of 3 minutes of video, with its models loaded (bounded)
 VOICE_BOUND_S = 30 * 60
+VOICE_POLL_S = 5.0  # a voice takes a minute, a video hours (POLL_S)
 CODE_LOAD_S = 15 * 60  # the coding model's first load
 CODE_PROMPT_S = 5 * 60
 FREED_WITHIN_S = (
@@ -2183,8 +2184,8 @@ class Kit:
     # -------------------------------------------------------------------------------------- KV voices
     def kv(self) -> Result:
         """Voice design from a description and a clone from the kit's own narration, each speaking one
-        sentence through the product's routes; each file non-silent by the product's own audio check; both
-        test voices removed again."""
+        sentence through the product's routes; each file non-silent by the product's own audio check and
+        saying that sentence by its speech recognition; both test voices removed again."""
         held = self.room(VOICE_BOUND_S, "the two test voices")
         if held is not None:
             return held
@@ -2223,10 +2224,15 @@ class Kit:
         self.save()  # the name first: a kill from here on still removes it
         self.remove_voice(name)  # (left by a run killed after the voice was made)
         begun = self.now()
-        status, answer = self.product.api("POST", f"/api/voices/{kind}", body, timeout=VOICE_BOUND_S)
+        status, asked = self.product.api("POST", f"/api/voices/{kind}", body, timeout=120)
+        if status != 200 or not isinstance(asked, dict) or not asked.get("job_id"):
+            return {"result": "FAIL", "line": f"refused (HTTP {status}: {str(asked)[:240]})"}
+        job = self.voice_job(str(asked["job_id"]), begun)
         took = _span(begun, self.now())
-        if status != 200 or not isinstance(answer, dict) or not answer.get("preview_wav_path"):
-            return {"result": "FAIL", "line": f"refused (HTTP {status}: {str(answer)[:240]})"}
+        answer = job.get("result") or {}
+        if job.get("status") != "done" or not answer.get("preview_wav_path"):
+            return {"result": "FAIL", "line": f"the job {asked['job_id']} ended {job.get('status')} after "
+                    f"{took}: {str(job.get('message'))[:240]}"}  # fmt: skip
         wav = Path(str(answer["preview_wav_path"]))
         from ns_common.paths import Paths
 
@@ -2240,9 +2246,37 @@ class Kit:
             keep.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(wav, keep)
         audible, measured = _audible(wav)
-        word = "PASS" if audible else "FAIL"
-        what = "spoke the sentence" if audible else "is silent or unreadable"
-        return {"result": word, "line": f"{name} {what}: {measured}, made in {took}", "measured": measured}
+        if not audible:
+            return {"result": "FAIL", "line": f"{name} is silent or unreadable: {measured}, made in {took}",
+                    "measured": measured}  # fmt: skip
+        # loud is not enough: a voice that babbles is loud too (11-06)
+        rc, out = self.product.cli("studio", ["voice", "heard", str(wav), "--text", VOICE_TEST_LINE], 900)
+        heard = next((ln.strip() for ln in reversed(out.splitlines()) if ln.strip()), "no answer")[:300]
+        what = "spoke the sentence" if rc == 0 else "did not say the sentence"
+        return {"result": "PASS" if rc == 0 else "FAIL", "measured": measured, "heard": heard,
+                "line": f"{name} {what}: {measured}, made in {took}; {heard}"}  # fmt: skip
+
+    def voice_job(self, job_id: str, begun: datetime) -> dict[str, Any]:
+        """The Dashboard's job that makes a voice, followed to its end; cancelled at the kit's bound and when
+        the kit is stopped, so it never makes the voice after the kit removed it."""
+        job: dict[str, Any] = {}
+        ended, told = False, ""
+        try:
+            while (self.now() - begun).total_seconds() <= VOICE_BOUND_S:
+                st, got = self.product.api("GET", f"/api/jobs/{job_id}")
+                job = got if st == 200 and isinstance(got, dict) else {}
+                ended = job.get("status") in ("done", "failed", "cancelled")
+                if ended:
+                    return job
+                now = f"{job.get('status') or 'no answer'}, {job.get('message') or ''}"
+                if now != told:
+                    told = now
+                    self.say(f"  the voice job: {now} ({_span(begun, self.now())})")
+                self.clock.sleep(VOICE_POLL_S)
+        finally:
+            if not ended:
+                self.product.api("POST", f"/api/jobs/{job_id}/cancel", {})
+        return job
 
     def narration_sample(self) -> Path | None:
         """A few seconds of the kit's own narration: a narration file of its job (4 to 30 s), else 12 s of the

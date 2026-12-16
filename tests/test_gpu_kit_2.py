@@ -14,6 +14,8 @@ from tests.gpukit_cases import (
     test_a_nested_zip_is_scrubbed_entry_by_entry,
     test_a_night_that_makes_nothing_for_the_kit_is_a_fail_with_its_reason,
     test_a_refused_key_says_why_and_the_video_does_not_start,
+    test_a_test_voice_that_is_loud_but_says_something_else_fails,
+    test_a_voice_job_that_never_ends_is_cancelled_at_the_kits_bound,
     test_each_stored_stock_key_is_tried_through_the_products_route_before_the_video,
     test_the_one_reader_of_the_nights_record,
     test_the_owners_own_routes_to_automatic_runs_are_theirs,
