@@ -1035,3 +1035,43 @@ def test_launch_captured_gives_up_waiting_but_not_on_the_launcher():
         ["x"], popen=lambda argv, **kw: FakeLauncher("", None), sleep=lambda s: None, up=lambda: False,
         wait_s=0.0)
     assert code is None
+
+
+# ---- 10a-16: "the dashboard answers" is the dashboard, not any program on its port
+def _serve(handler_body):
+    import http.server
+    import threading
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):                                   # noqa: N802
+            status, ctype, body = handler_body(self.path)
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def test_dashboard_answers_only_for_the_dashboards_own_health_answer():
+    from installer.stage2.web.controller import dashboard_answers
+
+    cases = {
+        "another program that answers 404": ((404, "text/plain", b"nope"), False),
+        "another program that answers 200 to every path": ((200, "text/html", b"<html>hello</html>"), False),
+        "a server that answers ok:false": ((200, "application/json", b'{"ok": false}'), False),
+        "the dashboard": ((200, "application/json", b'{"ok": true}'), True),
+    }
+    for name, (reply, expected) in cases.items():
+        server = _serve(lambda path, reply=reply: reply)
+        try:
+            url = f"http://127.0.0.1:{server.server_address[1]}"
+            assert dashboard_answers(url) is expected, name
+        finally:
+            server.shutdown()
+            server.server_close()

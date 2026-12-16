@@ -249,16 +249,23 @@ class ActionFailed(Exception):
     """An action could not do what it was asked; the message goes to the window."""
 
 
-def dashboard_answers(url: str = "http://127.0.0.1:8100/") -> bool:
-    """True when the dashboard answers on its port."""
+def dashboard_answers(url: str = "http://127.0.0.1:8100") -> bool:
+    """True when the Nightshift dashboard answers on its port: ``GET /api/health`` says 200 and ``{"ok": true}``.
+
+    Any other program on the port (a 404, a page that answers 200 to every path) is not the dashboard
+    (10a-16): the Done screen's "Opening the dashboard" is only true of this answer.
+    """
     import urllib.error
     import urllib.request
 
     try:
-        with urllib.request.urlopen(url, timeout=1.5) as r:  # noqa: S310 - fixed loopback URL
-            return 200 <= r.status < 500
+        with urllib.request.urlopen(url.rstrip("/") + "/api/health", timeout=1.5) as r:  # noqa: S310 - loopback
+            if r.status != 200:
+                return False
+            body = json.loads(r.read(4096).decode("utf-8", "replace"))
     except (OSError, urllib.error.URLError, ValueError):
         return False
+    return isinstance(body, dict) and body.get("ok") is True
 
 
 def launch_captured(
