@@ -164,19 +164,33 @@ def run(
     cmd = [os.path.abspath(exe) if cwd is not None else exe, "-hide_banner", "-y", "-nostdin", *args]
     if log:
         log.debug("ffmpeg_run", cmd=" ".join(cmd), cwd=str(cwd) if cwd is not None else None)
-    proc = subprocess.run(
-        cmd, capture_output=True, text=True, timeout=timeout_s, encoding="utf-8", errors="replace",
-        cwd=cwd,
-    )
+    try:
+        proc = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=timeout_s, encoding="utf-8", errors="replace",
+            cwd=cwd,
+        )
+    except subprocess.TimeoutExpired as e:  # `run` has already killed it
+        raise NsError("NS-E401", f"ffmpeg did not finish within {timeout_s} seconds and was stopped",
+                      cmd=cmd) from e
     if proc.returncode != 0:
         tail = "\n".join(proc.stderr.strip().splitlines()[-8:])
         raise NsError("NS-E401", tail, cmd=cmd)
     return proc
 
 
+#: Longest one `ffprobe` of a file may take. It reads headers; a call that takes minutes is a stuck disk or share.
+PROBE_TIMEOUT_S = 120
+
+
 def probe(path: Path) -> dict:
     cmd = [ffprobe_exe(), "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(path)]
-    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    try:
+        proc = subprocess.run(
+            cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=PROBE_TIMEOUT_S
+        )
+    except subprocess.TimeoutExpired as e:
+        raise NsError("NS-E401", f"ffprobe did not finish within {PROBE_TIMEOUT_S} seconds and was stopped",
+                      path=str(path)) from e
     if proc.returncode != 0:
         raise NsError("NS-E401", proc.stderr.strip()[-400:], path=str(path))
     return json.loads(proc.stdout)
