@@ -476,3 +476,39 @@ def test_setup_run_again_moves_the_install_to_the_new_model(tmp_path: Path) -> N
     after = runtime_cfg._follow(ctx, rt).runtime
     assert Path(after.llama.model_path).name == SOUTH["file"] and after.llama.flags.ctx == 24576
     assert after.llama.port == 18999
+
+
+# ------------------------------------------------------------------------------------------------- 04-10
+def test_the_nights_estimates_forget_the_former_models_times(tmp_path: Path, online: list[str]) -> None:
+    """The stages that hold the language model start again after a swap, the others keep their history; lines
+    from before the model was written are the first model's; back on the old model its times count again."""
+    from ns_studio import ledger
+
+    inst = north_install(tmp_path)
+
+    def stage(name: str, tenant: str, seconds: float, **more: Any) -> dict[str, Any]:
+        return {"kind": "stage", "outcome": "done", "plan": "p", "stage": name, "tenant": tenant,
+                "seconds": seconds, "job_id": f"{name}{seconds}", **more}  # fmt: skip
+
+    lines = [stage("draft", "llama", 900), stage("voice", "tts", 50),
+             {"kind": "cut_expected", "plan": "p", "stage": "draft", "seconds": 5000, "job_id": "cut"},
+             {"kind": "cut_expected", "plan": "p", "stage": "voice", "seconds": 60, "job_id": "cut"},
+             {"kind": "acquire", "service": "llama", "load_s": 80}]  # fmt: skip
+
+    def counted() -> tuple[list[float], list[float], list[float]]:
+        use = ledger.of_model(lines, *ledger.story_model(inst.paths))
+        return (ledger.stage_samples(use, "p", "draft"), ledger.stage_samples(use, "p", "voice"),
+                ledger.load_samples(use, "llama"))  # fmt: skip
+
+    rt = load_runtime(inst.paths)
+    rt.llama.story_model_path = None
+    save_runtime(inst.paths, rt)
+    assert counted() == ([900, 5000], [50, 60], [80])
+    ship(inst, entry(SOUTH))
+    assert modelswap.adopt(inst.paths, inst.app, lambda s: None).state == modelswap.MOVED
+    assert counted() == ([], [50, 60], [])
+    lines.append(stage("draft", "llama", 300, llm=SOUTH["file"]))
+    assert counted() == ([300], [50, 60], [])
+    ship(inst, entry(NORTH))
+    modelswap.adopt(inst.paths, inst.app, lambda s: None)
+    assert counted() == ([900, 5000], [50, 60], [80])
