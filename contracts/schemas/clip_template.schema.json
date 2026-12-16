@@ -78,7 +78,8 @@
         "stacked",
         "tracked",
         "center",
-        "screen_cam"
+        "screen_cam",
+        "whole"
       ],
       "title": "Layout",
       "type": "string"
@@ -153,7 +154,7 @@
       "type": "number"
     },
     "track_ramp_s": {
-      "default": 1,
+      "default": 1.0,
       "title": "Track Ramp S",
       "type": "number"
     }

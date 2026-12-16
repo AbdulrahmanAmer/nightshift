@@ -9,7 +9,8 @@ from ns_dashboard.templates import load_templates
 from ns_studio.media.formats import FORMATS_DIR, load_formats
 
 SHIPPED = [
-    "gaming_facecam", "podcast_stacked", "podcast_single", "talking_head", "center_crop", "screen_plus_cam",
+    "gaming_facecam", "podcast_stacked", "podcast_single", "talking_head", "whole_frame",
+    "center_crop", "screen_plus_cam",
 ]
 
 
@@ -44,7 +45,8 @@ def test_lists_auto_then_every_shipped_clip_layout(tmp_home: Path):
     got = load_templates(Paths.from_env())
     assert [t["id"] for t in got] == ["auto", *SHIPPED]
     clip_formats = {i for i, f in load_formats().items() if f.kind == "clip"}
-    assert {f"clip_{i}" for i in SHIPPED} == clip_formats  # nothing is listed that is not a preset
+    # nothing is listed that is not a preset, but for the one layout that borrows another's preset
+    assert {f"clip_{i}" for i in SHIPPED if i != "whole_frame"} == clip_formats
 
 
 def test_regions_and_caption_anchor_come_from_the_preset(tmp_home: Path):

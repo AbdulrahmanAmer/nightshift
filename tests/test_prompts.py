@@ -110,13 +110,13 @@ def test_clip_select_prompt_asks_for_one_to_three_emphasis_words():
     assert p.version >= 3
 
 
-def test_clip_select_prompt_asks_for_cleaned_caption_text_and_the_schema_allows_it():
-    p = P.load_prompt("clip_select")
-    text = (P.PROMPTS_DIR / "clip_select.md").read_text(encoding="utf-8")
-    assert "caption_text" in text and "casing and punctuation" in text and "Do not add" in text
-    assert p.version >= 4
+def test_clip_seo_prompt_asks_for_cleaned_caption_text_and_the_schema_allows_it():
+    p = P.load_prompt("clip_seo")
+    assert "caption_text" in p.system and "casing and punctuation" in p.system and "Do not add" in p.system
+    assert p.version >= 2
+    assert P.PROMPT_SCHEMAS["clip_seo"]["properties"]["caption_text"] == {"type": "string"}
     clip = P.PROMPT_SCHEMAS["clip_plan"]["properties"]["clips"]["items"]
-    assert clip["properties"]["caption_text"] == {"type": "string"} and "emphasis" in clip["properties"]
+    assert "emphasis" in clip["properties"] and "caption_text" not in clip["properties"]
 
 
 def test_missing_frontmatter_is_rejected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -292,7 +292,7 @@ def test_master_prompt_schemas():
         "short_hook": "short_hook",
         "policy_check": "policy_check",
         "clip_select": "clip_plan",
-        "clip_seo": "seo",
+        "clip_seo": "clip_seo",
     }
     assert {n: P.load_prompt(n).schema for n in expected} == expected
     required = set(P.PROMPT_SCHEMAS["policy_check"]["required"])

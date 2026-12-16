@@ -8,6 +8,10 @@ All notable changes to Nightshift are recorded here. The format follows
 ## [Unreleased]
 
 ### Added
+- The number of clips follows the length of the video (up to 40) unless a limit is set, and a finished clip job says how
+  many it made and why the other moments were left out.
+- A clip layout that shows the whole picture at full width, for screens and slides.
+- The GPU kit cuts a real recording at volume and reports time, drops and footage.
 - `ns doctor` says what would stop a scheduled night on this PC (waking, missed start, battery, sign-in), and the logs
   say how long each step of a start took.
 - The top bar has a channel switch: all channels, one of them, or a new one. Queue, Library, Create, Results, Channels
@@ -17,6 +21,11 @@ All notable changes to Nightshift are recorded here. The format follows
 - The dashboard's header names what is not real: fake engines, a fake voice, placeholder footage or a test copy.
 
 ### Changed
+- One bad moment, answer or render costs only that clip, not the clip job. Edited videos are framed shot by shot.
+- Clips' captions keep one colour unless the speakers are known.
+- A clip job asks for the room its video's length needs. A refused job stores nothing and a failed one keeps the upload.
+- Nightshift's copy of a clip video goes a week after its last use, only when the same original is still on this PC.
+- A video or channel in a language the installed speech model does not know is refused before any work.
 - The card's needs are measured while an engine works, and two models stay on the card together only when their
   measured needs fit; an estimate never counts.
 - A clip job writes its titles beside the selection, so the story model is loaded once.

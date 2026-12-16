@@ -121,21 +121,21 @@ def test_text_source_lists_the_hesitations_and_keeps_like_on_purpose():
 
 
 def test_text_source_says_how_the_cleaned_clip_text_reaches_the_captions():
-    """17.2 describes what the merged clip_select v4 and the captions stage do with `caption_text` (F-H95)."""
+    """17.2 describes what the clip_seo prompt and the captions stage do with `caption_text` (F-H95)."""
     line = _text_source()
     assert "not asked to restore" not in line and "restored by the model" not in line
-    prompt = (ROOT / "ns_studio" / "prompts" / "clip_select.md").read_text(encoding="utf-8")
+    prompt = (ROOT / "ns_studio" / "prompts" / "clip_seo.md").read_text(encoding="utf-8")
     assert "caption_text" in prompt and "caption_text" in line  # the model is asked, and 17.2 names the field
     version = re.search(r"^version: (\d+)$", prompt, re.MULTILINE)
     assert version is not None and f"version {version.group(1)}" in line
-    assert "caption_text" in select.Cand.__dataclass_fields__
+    assert "caption_text" in clip_seo.ClipSheet.__dataclass_fields__
     # the sidecar: its file name is the constant the stages use, and the plan is not where it lives
     assert sc.CAPTION_WORDS_FILE == "clip_caption_words.json"
     assert f"`{sc.CAPTION_WORDS_FILE}`" in line and "`CAPTION_WORDS_FILE`" in line
     assert "not in `clip_plan.json`" in line
     assert "caption_text" not in ClipPlanItem.model_fields  # nothing to put it in: the plan has no such field
     # not a listed output: a missing file would make --resume ask the model for the selection again
-    assert sc.CAPTION_WORDS_FILE not in sc.SelectStage.outputs
+    assert sc.CAPTION_WORDS_FILE not in sc.SeoStage.outputs
     assert sc.CAPTION_WORDS_FILE in sc.CaptionsStage.optional_inputs
     # the acceptance rule: ASR words stay, a model word is taken on its letters, the share is the constant
     share = round(select.MIN_CLEANED_SHARE * 100)

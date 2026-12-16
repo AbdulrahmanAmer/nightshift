@@ -21,6 +21,8 @@ from typing import Any
 
 import pytest
 
+from ns_common.models import CLIP_MAX_S, CLIP_MIN_S, CLIPS_MAX
+
 UI = Path(__file__).resolve().parents[1] / "ns_dashboard" / "ui"
 SRC = UI / "src"
 ESBUILD = UI / "node_modules" / "esbuild" / "bin" / "esbuild"
@@ -163,12 +165,12 @@ def test_a_broken_or_foreign_draft_is_ignored_and_numbers_are_clamped(tmp_path: 
     got = run_ts(tmp_path, 'import { loadDraft, saveDraft, emptyDraft } from "@/lib/createDraft";' + MEM + """
 const now = new Date(2026, 11, 16, 10, 0, 0);
 const a = mem(); a.setItem("ns-create-draft-story", "{not json");
-const b = mem(); b.setItem("ns-create-draft-clips", JSON.stringify({ step: 99, maxClips: 40, minS: 1, maxS: 9999, format: "weird", text: 5, channel: ["x"] }));
+const b = mem(); b.setItem("ns-create-draft-clips", JSON.stringify({ step: 99, maxClips: 99, minS: 1, maxS: 9999, format: "weird", text: 5, channel: ["x"] }));
 const c = mem(); c.setItem("ns-create-draft-story", JSON.stringify({ step: -3, format: "weird", title: 7 }));
 console.log(JSON.stringify({ a: loadDraft(a, "story", now), b: loadDraft(b, "clips", now), c: loadDraft(c, "story", now) }));
 """)
     assert got["a"]["text"] == "" and got["a"]["step"] == 0
-    assert got["b"]["maxClips"] == 10 and got["b"]["minS"] == 5 and got["b"]["maxS"] == 179
+    assert got["b"]["maxClips"] == 40 and got["b"]["minS"] == 5 and got["b"]["maxS"] == 179
     assert got["b"]["step"] == 5 and got["b"]["channel"] == ""
     assert got["c"]["format"] == "master_first" and got["c"]["title"] == "" and got["c"]["step"] == 0
 
@@ -562,9 +564,23 @@ console.log(JSON.stringify({
 
 
 def test_the_clip_option_limits_are_the_servers(tmp_path: Path):
-    """The Create steppers may go as far as POST /jobs/clip accepts (svc_jobs.py: max_clips 1-10, min_s 5-178, max_s 6-179), not narrower."""
+    """The Create steppers may go as far as POST /jobs/clip accepts (ns_common/models.py), not narrower."""
     got = run_ts(tmp_path, 'import { CLIP_LIMITS } from "@/lib/createDraft";console.log(JSON.stringify(CLIP_LIMITS));')
-    server = (UI.parent / "svc_jobs.py").read_text(encoding="utf-8")
-    assert f'"max_clips", 6, {got["maxClips"][0]}, {got["maxClips"][1]}' in server
-    assert f'"min_s", 20, {got["minS"][0]}, {got["minS"][1]}' in server
-    assert f'"max_s", 60, {got["maxS"][0]}, {got["maxS"][1]}' in server
+    assert got["maxClips"] == [1, CLIPS_MAX]
+    assert got["minS"] == [CLIP_MIN_S, CLIP_MAX_S - 1] and got["maxS"] == [CLIP_MIN_S + 1, CLIP_MAX_S]
+
+
+def test_the_length_of_the_video_decides_the_number_of_clips_unless_the_owner_does(tmp_path: Path):
+    got = run_ts(tmp_path, 'import { emptyDraft } from "@/lib/createDraft";import { clipLimit, clipCountWords } from "@/lib/clipReport";'
+                 'const e = emptyDraft("clips").maxClips;console.log(JSON.stringify([e, clipLimit(e), clipLimit(12), clipCountWords(e), clipCountWords(1), clipCountWords(12)]));')
+    assert got == [0, None, 12, "As many as the video is good for", "1 at most", "12 at most"]
+
+
+def test_a_finished_clip_job_says_what_it_made_and_what_it_left_out(tmp_path: Path):
+    got = run_ts(tmp_path, """import { clipReportWords } from "@/lib/clipReport";
+const row = { k: 1, title: "The door", start_s: 3725, end_s: 3760 };
+const r = { target: 12, duration_s: 7200, kept: [row, row], dropped: [{ ...row, why: "too short" }], unused: [row], lost_windows: [{ start_s: 0, end_s: 600, why: "the answer could not be read" }], framing_notes: {} };
+console.log(JSON.stringify([clipReportWords(r), clipReportWords({ ...r, target: 2, dropped: [], lost_windows: [] }), clipReportWords(null), clipReportWords({})]));""")
+    assert got[0] == {"made": "2 of 12 clips made", "left": ["1:02:05 to 1:02:40, The door: too short", "0:00:00 to 0:10:00 was not searched: the answer could not be read"]}
+    assert got[1] == {"made": "2 of 2 clips made", "left": []}
+    assert got[2] is None and got[3] is None

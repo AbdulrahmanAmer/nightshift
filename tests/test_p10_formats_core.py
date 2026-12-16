@@ -100,7 +100,7 @@ def test_one_broken_user_format_does_not_stop_the_others(tmp_home: Path) -> None
     assert "unknown format" in ei2.value.detail
 
 
-def test_a_clip_job_still_finds_its_six_layouts_next_to_a_broken_file(tmp_home: Path) -> None:
+def test_a_clip_job_still_finds_its_layouts_next_to_a_broken_file(tmp_home: Path) -> None:
     from ns_studio.clipper import layout as lay
 
     paths = Paths.from_env()
@@ -115,6 +115,7 @@ def test_a_clip_job_still_finds_its_six_layouts_next_to_a_broken_file(tmp_home: 
             "talking_head",
             "center_crop",
             "screen_plus_cam",
+            "whole_frame",
         }
     finally:
         lay.load_templates.cache_clear()
@@ -192,10 +193,10 @@ def test_clip_layout_kind_of_every_shipped_preset_equals_clip_templates_yaml() -
     from ns_studio.clipper import layout as lay
 
     compat = yaml.safe_load(lay.templates_path().read_text(encoding="utf-8"))
-    assert len(compat) == 6
+    assert len(compat) == 7  # the whole frame is drawn with the centre layout's preset
     for name, body in compat.items():
         fmt = F.get_format(body["format"])
-        assert F.clip_layout_kind(fmt) == body["layout"], name
+        assert F.clip_layout_kind(fmt) == ("center" if name == "whole_frame" else body["layout"]), name
         assert F.clip_layout_problems(fmt) == [], name
 
 

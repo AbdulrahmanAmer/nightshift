@@ -13,10 +13,11 @@ resumed job needs only what its unfinished stages still write (``Need.remaining`
 
 from __future__ import annotations
 
+import json
 from collections.abc import Collection
 from pathlib import Path
 
-from ns_common import diskneed
+from ns_common import diskneed, ffmpeg
 from ns_common.devmode import fake_footage
 from ns_common.errors import NsError
 from ns_common.logging import NsLogger
@@ -66,23 +67,48 @@ def story_need(
             shorts_per_master=channel.shorts_per_master,
             count=count,
             real_footage=real_footage(paths, fake),
-            max_clips=_clip_count(resume_dir) if fmt == "clip" else 6,
+            max_clips=_clip_count(resume_dir) if fmt == "clip" else 1,
+            video_s=_job_video_s(resume_dir),
         )
     except ValueError:
         return None
     return need.remaining(done_stages(resume_dir)) if resume_dir is not None else need
 
 
-def _clip_count(job_dir: Path | None) -> int:
-    """How many clips a Clipper job asked for (``clip_params.json``); the default when it cannot be read."""
-    if job_dir is None:
-        return 6
-    from ns_studio.clipper.models import ClipParams
+UNKNOWN_VIDEO_S = diskneed.UNKNOWN_VIDEO_S
 
+
+def _job_video_s(job_dir: Path | None) -> float:
+    """The length of the video a Clipper job works on (`source.json`); an hour when it is not known."""
+    if job_dir is None:
+        return UNKNOWN_VIDEO_S
     try:
-        return max(1, int(ClipParams.load(job_dir).max_clips))
+        return float(json.loads((job_dir / "source.json").read_text(encoding="utf-8"))["duration_s"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return UNKNOWN_VIDEO_S
+
+
+def _clip_count(job_dir: Path | None) -> int:
+    """How many clips a Clipper job makes: its own limit, else by the length of its video (`source.json`)."""
+    from ns_studio.clipper.models import ClipParams, auto_clips
+
+    duration = _job_video_s(job_dir)
+    if job_dir is None:
+        return auto_clips(duration)
+    try:
+        return ClipParams.load(job_dir).target(duration)
     except (NsError, OSError, ValueError, TypeError):
-        return 6
+        return auto_clips(duration)
+
+
+def video_seconds(source: Path | str | None) -> float:
+    """The length of a video file; `UNKNOWN_VIDEO_S` for a link or a file FFprobe cannot read."""
+    if not source or str(source).lower().startswith(("http://", "https://")):
+        return UNKNOWN_VIDEO_S
+    try:
+        return float(ffmpeg.duration_s(Path(source)))
+    except (NsError, OSError, ValueError, KeyError):
+        return UNKNOWN_VIDEO_S
 
 
 def require_story_room(
@@ -106,17 +132,15 @@ def source_copy_bytes(paths: Paths, source: Path | str | None) -> int:
     """Bytes the Clipper's import copies into the home for a file: its size, 0 when it is already in there.
 
     A file in the home's ``imports/clipper/<source id>`` folder (an upload that was adopted) is already where
-    the import wants it. A video in ``imports/clipper/_downloads`` is not: it was downloaded for the job, and
-    the import (``ImportStage`` with a file path, so ``link=False``) copies it to its own folder before the
-    download is deleted, so for a moment it is on the drive twice and the copy counts.
+    the import wants it, and one in ``imports/clipper/_downloads`` gets a second name on the same drive
+    instead of a copy (``source.bring``). A file elsewhere is counted whole: whether it can be linked is only
+    known when it is tried.
     """
     if not source or str(source).lower().startswith(("http://", "https://")):
         return 0
     try:
         p = Path(source)
-        clipper = (paths.home / "imports" / "clipper").resolve()
-        here = p.resolve()
-        if here.is_relative_to(clipper) and not here.is_relative_to(clipper / "_downloads"):
+        if p.resolve().is_relative_to((paths.home / "imports" / "clipper").resolve()):
             return 0
         return p.stat().st_size
     except OSError:
@@ -126,15 +150,22 @@ def source_copy_bytes(paths: Paths, source: Path | str | None) -> int:
 def clip_need(
     paths: Paths,
     *,
-    max_clips: int = 6,
+    max_clips: int | None = None,
     url_source: bool = False,
     rerun: bool = False,
     source: Path | str | None = None,
     fake: Collection[str] = (),
+    job_dir: Path | None = None,
 ) -> diskneed.Need:
-    """What a Clipper job writes (see ``diskneed.clip_need``); ``source`` is the file it will import."""
+    """What a Clipper job writes (see ``diskneed.clip_need``); ``source`` is the file it will import,
+    ``job_dir`` the folder of the job a rerun cuts again. Without a limit of the owner's (``max_clips=None``)
+    the length of the video says how many clips."""
+    from ns_studio.clipper.models import auto_clips
+
+    video_s = _job_video_s(job_dir) if job_dir is not None else video_seconds(source)
     return diskneed.clip_need(
-        max_clips,
+        max_clips if max_clips is not None else auto_clips(video_s),
+        video_s=video_s,
         url_source=url_source,
         rerun=rerun,
         real_footage=real_footage(paths, fake),
@@ -146,14 +177,23 @@ def require_clip_room(
     paths: Paths,
     log: NsLogger | None,
     *,
-    max_clips: int = 6,
+    max_clips: int | None = None,
     url_source: bool = False,
     rerun: bool = False,
     source: Path | str | None = None,
     fake: Collection[str] = (),
+    job_dir: Path | None = None,
 ) -> diskneed.Verdict:
-    """NS-E104 (writing nothing) when the home's volume cannot hold one more Clipper job."""
-    need = clip_need(paths, max_clips=max_clips, url_source=url_source, rerun=rerun, source=source, fake=fake)
+    """NS-E104 (writing nothing) when the home's volume cannot hold one more Clipper job. Copies of videos
+    whose clips were made a while ago are let go first when it is tight (``release_old_sources``)."""
+    need = clip_need(
+        paths, max_clips=max_clips, url_source=url_source, rerun=rerun, source=source, fake=fake,
+        job_dir=job_dir,
+    )
+    if not diskneed.check(need, paths.home).ok:
+        from ns_studio.clipper.source import release_old_sources
+
+        release_old_sources(paths, log)
     return diskneed.require_room(need, paths.home, log=log)
 
 

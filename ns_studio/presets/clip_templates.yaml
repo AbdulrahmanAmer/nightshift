@@ -40,6 +40,13 @@ center_crop:
   layout: center
   description: Centre 9:16 crop inside the safe area over a blurred, darkened full-frame fill.
   needs: none
+  when: Only when the owner picks it.
+
+whole_frame:
+  format: clip_center_crop
+  layout: whole
+  description: The whole source frame at full canvas width over the blurred fill of the centre layout.
+  needs: none
   when: No faces, screen recordings, slides.
 
 screen_plus_cam:

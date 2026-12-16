@@ -1,19 +1,21 @@
 """C8 Clipper: clip selection (spec 19.2 C4).
 
 Pipeline: windows of at most 12 min with 2 min overlap -> LLM candidates per window -> merge overlapping
-candidates -> snap edges to sentence boundaries from the word timings -> drop filler -> keep the best
-`max_clips` with at least `spacing_s` between starts and no overlap. Raises NS-E407 when nothing is left.
+candidates -> snap edges to sentence boundaries from the word timings -> drop filler -> keep the best ones, as
+many as the owner allows or the length of the video gives, with at least `spacing_s` between starts and no
+overlap, and a few spares that replace a clip that fails later. Raises NS-E407 when nothing is left.
 Everything except the LLM call is pure, so a selection can be re-run from `transcript.json` with new
 parameters; raw LLM answers are cached per window by the stage.
 """
 from __future__ import annotations
 
 import difflib
+import math
 import re
 import string
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
-from typing import Any
+from typing import Any, Literal
 
 from ns_common.errors import NsError
 from ns_common.models import ClipPlanItem, Transcript, Word
@@ -31,7 +33,12 @@ def is_filler_word(word: str) -> bool:
     return word.strip(" .,!?;:…-\"'").lower() in HESITATIONS
 
 
-MIN_WORDS_PER_S = 2.2
+# A moment is too sparse under this many words a second, or under 0.6 of what this speaker does in the whole
+# video when that is less: calm speech is 1.8 to 2.3 with its pauses, and a slow storyteller below it (02-07).
+MIN_WORDS_PER_S = 1.6
+OWN_PACE_SHARE = 0.6
+MIN_SCORE = 0.4        # the model's own score of a moment; under it the moment is filler (02-03)
+MIN_JUDGE_SCORE = 5.0  # of 10
 MAX_FILLER_RATIO = 0.4
 SNAP_TOL_S = 5.0
 PAD_BEFORE_S = 0.10
@@ -59,7 +66,7 @@ class Cand:
     layout_reason: str | None = None
     caption_style: str | None = None  # chosen by the model among the channel's caption styles
     emphasis: list[str] = field(default_factory=list)  # the model's 1-3 key words, not yet checked
-    caption_text: str | None = None  # the model's cleaned words of the span (casing, punctuation), unchecked
+    snapped: bool = False  # both cuts lie on sentence boundaries
 
     @property
     def duration(self) -> float:
@@ -134,7 +141,6 @@ def _num(d: dict[str, Any], *keys: str) -> float | None:
 
 MAX_EMPHASIS = 3
 MAX_TITLE_CHARS = 70  # spec 19.5: a candidate title is honest and at most 70 characters
-MAX_CAPTION_TEXT_CHARS = 6000
 
 
 def _emphasis_words(v: Any) -> list[str]:
@@ -178,8 +184,10 @@ def to_cand(d: dict[str, Any], duration_s: float) -> Cand | None:
         layout_reason=_opt_str(d.get("layout_reason") or d.get("reason")),
         caption_style=_opt_str(d.get("caption_style")),
         emphasis=_emphasis_words(d.get("emphasis")),
-        caption_text=_opt_str(d.get("caption_text"), MAX_CAPTION_TEXT_CHARS),
     )
+
+
+LOST = "lost"  # set in an answer `ask` made up for a window the model could not answer
 
 
 def collect_candidates(
@@ -187,16 +195,19 @@ def collect_candidates(
     ask: Callable[[float, float], Any],
     cache: dict[str, Any] | None = None,
     *,
-    cache_tag: str = "",
+    key: Callable[[float, float], str],
+    window_s: float = WINDOW_S,
 ) -> list[Cand]:
-    """Ask the LLM once per window (answers cached under `cache`) and return every raw candidate."""
+    """Ask the LLM once per window and return every raw candidate. `key` names the question of a window: its
+    answer is kept in `cache` under that name."""
     cache = cache if cache is not None else {}
     out: list[Cand] = []
-    for ws, we in make_windows(tr.duration_s):
-        key = f"{ws:.1f}-{we:.1f}-{cache_tag}"
-        if key not in cache:
-            cache[key] = ask(ws, we)
-        for d in extract_items(cache[key]):
+    for ws, we in make_windows(tr.duration_s, window_s):
+        name = key(ws, we)
+        raw = cache[name] if name in cache else ask(ws, we)
+        if not (isinstance(raw, dict) and raw.get(LOST)):  # a window that was lost is asked again next time
+            cache[name] = raw
+        for d in extract_items(raw):
             c = to_cand(d, tr.duration_s)
             if c is not None:
                 out.append(c)
@@ -226,7 +237,6 @@ def _merge_pair(a: Cand, b: Cand, max_s: float) -> Cand:
         layout_reason=best.layout_reason or other.layout_reason,
         caption_style=best.caption_style or other.caption_style,
         emphasis=best.emphasis or other.emphasis,
-        caption_text=best.caption_text or other.caption_text,
     )
 
 
@@ -299,6 +309,7 @@ def snap_to_sentences(
         c,
         start=max(0.0, round(start - pad_a, 3)),
         end=min(duration_s, round(end + pad_b, 3)),
+        snapped=start in starts and end in ends,
     )
 
 
@@ -312,12 +323,19 @@ def words_in(words: list[Word], start: float, end: float) -> list[Word]:
     return [w for w in words if start <= (w.start + w.end) / 2.0 <= end]
 
 
-def passes_filler_filter(c: Cand, words: list[Word]) -> bool:
-    """False when the span is sparse (< 2.2 words/s) or more than 40 % of its tokens are filler."""
+def pace_floor(words: list[Word]) -> float:
+    """The fewest words a second a moment of this video may have: `MIN_WORDS_PER_S`, or `OWN_PACE_SHARE` of
+    the speaker's own pace (pauses inside sentences included, the silences between them not)."""
+    spoken = sum(end - start for start, end in sentence_spans(words))
+    return min(MIN_WORDS_PER_S, OWN_PACE_SHARE * len(words) / spoken) if spoken > 0 else MIN_WORDS_PER_S
+
+
+def passes_filler_filter(c: Cand, words: list[Word], min_words_per_s: float = MIN_WORDS_PER_S) -> bool:
+    """False when the span is sparse (fewer words a second) or more than 40 % of its tokens are filler."""
     inside = words_in(words, c.start, c.end)
     if not inside or c.duration <= 0:
         return False
-    if len(inside) / c.duration < MIN_WORDS_PER_S:
+    if len(inside) / c.duration < min_words_per_s:
         return False
     fillers = sum(1 for w in inside if _norm(w.w) in FILLER_TOKENS)
     return fillers / len(inside) <= MAX_FILLER_RATIO
@@ -354,7 +372,13 @@ class Dropped:
     reasons: list[str]
 
 
-Judge = Callable[[Cand], tuple[bool, list[str]]]
+Judge = Callable[[Cand], tuple[bool, list[str]] | tuple[bool, list[str], float | None]]
+
+
+def spares_for(target: int) -> int:
+    """How many more moments than `target` are judged, so that a clip that fails later can be replaced
+    without loading the story model again."""
+    return max(2, math.ceil(target / 3))
 
 
 def prepare_candidates(
@@ -362,10 +386,17 @@ def prepare_candidates(
     params: ClipParams,
     ask: Callable[[float, float], Any],
     cache: dict[str, Any] | None = None,
+    *,
+    key: Callable[[float, float], str] | None = None,
+    window_s: float = WINDOW_S,
 ) -> tuple[list[Cand], list[Dropped]]:
     """Ask per window, merge, snap and filter. Returns survivors in score order plus the filtered-out ones."""
-    tag = f"{params.min_s:g}-{params.max_s:g}"
-    raw = collect_candidates(tr, ask, cache, cache_tag=tag)
+
+    def plain(ws: float, we: float) -> str:
+        return f"{ws:.1f}-{we:.1f}-{params.min_s:g}-{params.max_s:g}"
+
+    raw = collect_candidates(tr, ask, cache, key=key or plain, window_s=window_s)
+    floor = pace_floor(tr.words)
     merged = merge_overlaps(raw, params.max_s)
     ranked: list[Cand] = []
     dropped: list[Dropped] = []
@@ -373,8 +404,10 @@ def prepare_candidates(
         s = snap_to_sentences(c, tr.words, min_s=params.min_s, max_s=params.max_s, duration_s=tr.duration_s)
         if s is None:
             dropped.append(Dropped(c, ["no sentence boundary fits the length range"]))
-        elif not passes_filler_filter(s, tr.words):
-            dropped.append(Dropped(s, ["mostly filler or fewer than 2.2 words per second"]))
+        elif not passes_filler_filter(s, tr.words, floor):
+            dropped.append(Dropped(s, [f"mostly filler or fewer than {floor:.1f} words per second"]))
+        elif s.score < MIN_SCORE:
+            dropped.append(Dropped(s, [f"the model's own score for it is low ({s.score:.1f} of 1)"]))
         else:
             ranked.append(s)
     ranked.sort(key=lambda x: (-x.score, x.start))
@@ -382,13 +415,15 @@ def prepare_candidates(
 
 
 def judge_loop(
-    ranked: list[Cand], params: ClipParams, judge: Judge | None = None
+    ranked: list[Cand], params: ClipParams, judge: Judge | None = None, *, limit: int
 ) -> tuple[list[Cand], list[Dropped]]:
-    """Walk candidates in score order; skip clashes, ask `judge` (ok, reasons) and stop at `max_clips`."""
+    """Walk candidates in score order, skip clashes, ask `judge` (ok, reasons, its score of 0 to 10) and
+    stop at `limit` kept. A judge's score decides the order of the kept ones: it read the whole clip, and
+    every clip on the same scale, which the windows' own scores are not."""
     kept: list[Cand] = []
     dropped: list[Dropped] = []
     for c in ranked:
-        if len(kept) >= params.max_clips:
+        if len(kept) >= limit:
             break
         clash = any(
             abs(c.start - k.start) < params.spacing_s or (c.start < k.end and k.start < c.end) for k in kept
@@ -397,12 +432,17 @@ def judge_loop(
             dropped.append(Dropped(c, [f"overlaps or starts within {params.spacing_s:g} s of a better clip"]))
             continue
         if judge is not None:
-            ok, reasons = judge(c)
+            ok, reasons, *given = judge(c)
+            score = given[0] if given else None
+            if ok and score is not None and score < MIN_JUDGE_SCORE:
+                ok, reasons = False, [f"the judge gave it {score:g} of 10", *reasons]
             if not ok:
                 dropped.append(Dropped(c, reasons or ["rejected by the judge"]))
                 continue
+            if score is not None:
+                c = replace(c, score=round(min(10.0, score) / 10, 3))
         kept.append(c)
-    return kept, dropped
+    return sorted(kept, key=lambda c: (-c.score, c.start)), dropped
 
 
 def sentence_indices(words: list[Word]) -> list[int]:
@@ -529,7 +569,9 @@ def align_caption_text(words: list[Word], text: str | None) -> list[str] | None:
     return out if out != [w.w for w in words] else None
 
 
-def _item(tr: Transcript, c: Cand, k: int, status: str, reasons: list[str]) -> ClipPlanItem:
+def _item(
+    tr: Transcript, c: Cand, k: int, status: Literal["kept", "spare", "dropped"], reasons: list[str]
+) -> ClipPlanItem:
     start, end = round(c.start, 3), round(c.end, 3)
     return ClipPlanItem(
         k=k,
@@ -545,35 +587,9 @@ def _item(tr: Transcript, c: Cand, k: int, status: str, reasons: list[str]) -> C
         layout_reason=c.layout_reason,
         caption_style=c.caption_style,
         emphasis=sentence_emphasis(words_in(tr.words, start, end), c.emphasis),
-        status="kept" if status == "kept" else "dropped",
+        status=status,
         reasons=reasons,
     )
-
-
-def select_plan_and_captions(
-    tr: Transcript,
-    params: ClipParams,
-    ask: Callable[[float, float], Any],
-    cache: dict[str, Any] | None = None,
-    judge: Judge | None = None,
-) -> tuple[list[ClipPlanItem], dict[str, list[str]]]:
-    """`select_plan` plus the cleaned caption words of the kept clips.
-
-    The second value maps `str(k)` to one display string per ASR word of the clip (the words
-    `words_in(tr.words, start_s, end_s)` gives), only for clips whose model text changed something. The plan
-    schema has no field for it (it belongs to `ns_common`), so the stage writes it beside the plan.
-    """
-    ranked, filtered = prepare_candidates(tr, params, ask, cache)
-    kept, judged = judge_loop(ranked, params, judge)
-    items = [_item(tr, c, i, "kept", []) for i, c in enumerate(kept, start=1)]
-    extra = [*judged, *filtered]
-    items += [_item(tr, d.cand, len(kept) + j, "dropped", d.reasons) for j, d in enumerate(extra, start=1)]
-    captions: dict[str, list[str]] = {}
-    for item, c in zip(items, kept, strict=False):
-        cleaned = align_caption_text(words_in(tr.words, item.start_s, item.end_s), c.caption_text)
-        if cleaned is not None:
-            captions[str(item.k)] = cleaned
-    return items, captions
 
 
 def select_plan(
@@ -582,9 +598,20 @@ def select_plan(
     ask: Callable[[float, float], Any],
     cache: dict[str, Any] | None = None,
     judge: Judge | None = None,
+    *,
+    spares: int = 0,
+    key: Callable[[float, float], str] | None = None,
+    window_s: float = WINDOW_S,
 ) -> list[ClipPlanItem]:
-    """Full `clip_plan.json` content: kept clips (k from 1, score order), then dropped ones with reasons."""
-    return select_plan_and_captions(tr, params, ask, cache, judge)[0]
+    """Full `clip_plan.json` content: the best `params.target` moments are kept (k from 1, score order), up to
+    `spares` more are status "spare", then the dropped ones with reasons."""
+    ranked, filtered = prepare_candidates(tr, params, ask, cache, key=key, window_s=window_s)
+    target = params.target(tr.duration_s)
+    kept, judged = judge_loop(ranked, params, judge, limit=target + spares)
+    items = [_item(tr, c, i, "kept" if i <= target else "spare", []) for i, c in enumerate(kept, start=1)]
+    extra = [*judged, *filtered]
+    items += [_item(tr, d.cand, len(kept) + j, "dropped", d.reasons) for j, d in enumerate(extra, start=1)]
+    return items
 
 
 def ensure_some_kept(items: list[ClipPlanItem]) -> list[ClipPlanItem]:

@@ -126,7 +126,8 @@ def with_llm(ctx: Any, tmp_path: Path, answers: list[dict[str, Any]]) -> FakeLlm
 def test_generate_seo_uses_the_llm_once_when_clean(tmp_home: Path, tmp_path: Path) -> None:
     ctx = make_ctx(tmp_home, fmt="clip")
     llm = with_llm(ctx, tmp_path, [GOOD])
-    s, policy = sp.generate_seo(ctx, CLIP, excerpt="text", source_title="vod")
+    sheet = sp.generate_seo(ctx, CLIP, excerpt="text", source_title="vod")
+    s, policy = sheet.seo, sheet.policy
     assert policy.passed and s.hashtags[0] == "#Shorts"
     assert [c["prompt_name"] for c in llm.calls] == ["clip_seo"]
 
@@ -134,7 +135,8 @@ def test_generate_seo_uses_the_llm_once_when_clean(tmp_home: Path, tmp_path: Pat
 def test_generate_seo_retries_once_then_passes(tmp_home: Path, tmp_path: Path) -> None:
     ctx = make_ctx(tmp_home, fmt="clip")
     llm = with_llm(ctx, tmp_path, [dict(GOOD, title="Leaked footage from the mountain"), GOOD])
-    s, policy = sp.generate_seo(ctx, CLIP, excerpt="text", source_title="vod")
+    sheet = sp.generate_seo(ctx, CLIP, excerpt="text", source_title="vod")
+    s, policy = sheet.seo, sheet.policy
     assert policy.passed and "leaked" not in s.title.lower() and len(llm.calls) == 2
 
 

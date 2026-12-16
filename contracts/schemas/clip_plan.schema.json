@@ -122,6 +122,7 @@
       "default": "kept",
       "enum": [
         "kept",
+        "spare",
         "dropped"
       ],
       "title": "Status",

@@ -487,7 +487,6 @@ def create_app(
 
     @app.post("/api/jobs/clip")
     async def jobs_clip(request: Request) -> SafeJSONResponse:
-        uploaded = None
         form_types = ("multipart/form-data", "application/x-www-form-urlencoded")
         if request.headers.get("content-type", "").startswith(form_types):
             form = await read_form(request)
@@ -495,12 +494,17 @@ def create_app(
             body["rights_confirmed"] = str(body.get("rights_confirmed", "")).strip().lower() in TRUE_WORDS
             upload = form.get("file")
             if upload is not None and getattr(upload, "filename", None):
-                dash.jobs.require_rights(body)
-                uploaded = await run_in_threadpool(dash.jobs.import_stream, upload.filename, upload.file)
+                try:
+                    job = await run_in_threadpool(
+                        dash.jobs.create_clip_from_stream, body, upload.filename, upload.file
+                    )
+                finally:
+                    await form.close()
+                return ok(job, 201)
             await form.close()
         else:
             body = await body_json(request)
-        return ok(await run_in_threadpool(dash.jobs.create_clip, body, uploaded), 201)
+        return ok(await run_in_threadpool(dash.jobs.create_clip, body), 201)
 
     @app.post("/api/jobs/clip/rerun")
     async def jobs_clip_rerun(request: Request) -> SafeJSONResponse:

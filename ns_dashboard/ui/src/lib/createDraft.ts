@@ -11,7 +11,7 @@ export interface CreateDraft {
   format: "master_first" | "shorts_only";
   /** Story: the owner's own story title and text. */
   title: string; text: string;
-  /** Clips. */
+  /** Clips. maxClips 0 = no limit of the owner's, the length of the video decides. */
   template: string; url: string; maxClips: number; minS: number; maxS: number; caption: string;
   /** The name of the video file that was chosen before the page was left or reloaded; null when none. */
   fileName: string | null;
@@ -20,12 +20,12 @@ export interface CreateDraft {
 }
 export interface DraftStorage { getItem(k: string): string | null; setItem(k: string, v: string): void; removeItem(k: string): void }
 
-/** The limits of the clip options: what POST /jobs/clip accepts (ns_dashboard/svc_jobs.py), so the page never clamps tighter than the server. */
-export const CLIP_LIMITS = { maxClips: [1, 10], minS: [5, 178], maxS: [6, 179] } as const;
+/** The limits of the clip options: what POST /jobs/clip accepts (ns_common/models.py), so the page never clamps tighter than the server. */
+export const CLIP_LIMITS = { maxClips: [1, 40], minS: [5, 178], maxS: [6, 179] } as const;
 const KEY = (k: DraftKind) => `ns-create-draft-${k}`;
 
 export const emptyDraft = (_kind: DraftKind): CreateDraft => ({
-  step: 0, channel: "", format: "master_first", title: "", text: "", template: "auto", url: "", maxClips: 6, minS: 20, maxS: 60, caption: "",
+  step: 0, channel: "", format: "master_first", title: "", text: "", template: "auto", url: "", maxClips: 0, minS: 20, maxS: 60, caption: "",
   fileName: null, whenMode: "now", whenDay: "", whenTime: "",
 });
 
@@ -53,7 +53,7 @@ export function cleanDraft(kind: DraftKind, raw: unknown, now: Date): CreateDraf
   const d: CreateDraft = {
     step: num(r.step, 0, 5, 0), channel: str(r.channel), format: r.format === "shorts_only" ? "shorts_only" : "master_first",
     title: str(r.title), text: str(r.text), template: str(r.template, e.template) || e.template, url: str(r.url),
-    maxClips: num(r.maxClips, ...CLIP_LIMITS.maxClips, e.maxClips), minS: num(r.minS, ...CLIP_LIMITS.minS, e.minS), maxS: num(r.maxS, ...CLIP_LIMITS.maxS, e.maxS),
+    maxClips: num(r.maxClips, 0, CLIP_LIMITS.maxClips[1], e.maxClips), minS: num(r.minS, ...CLIP_LIMITS.minS, e.minS), maxS: num(r.maxS, ...CLIP_LIMITS.maxS, e.maxS),
     caption: str(r.caption), fileName: typeof r.fileName === "string" && r.fileName ? r.fileName : null,
     whenMode: "now", whenDay: "", whenTime: "",
   };

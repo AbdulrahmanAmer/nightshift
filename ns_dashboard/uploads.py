@@ -72,7 +72,14 @@ def find_source(paths: Paths, source_id: str) -> Path | None:
     for f in sorted(d.glob("source.*")):
         if f.suffix != ".part":
             return f
-    return None
+    try:
+        moved = json.loads(read_text_retry(d / META)).get("moved_to")
+    except (OSError, ValueError, AttributeError):
+        return None
+    if not moved:
+        return None
+    there = clipper_dir(paths) / Path(str(moved)).parent.name / Path(str(moved)).name  # never outside it
+    return there if there.is_file() else None
 
 
 class UploadManager:
@@ -91,8 +98,9 @@ class UploadManager:
 
     def _info(self, d: Path, meta: dict[str, Any]) -> UploadInfo:
         part = d / f"source{meta['ext']}.part"
-        final = d / f"source{meta['ext']}"
         complete = meta.get("status") == "complete"
+        moved = find_source(self.paths, meta["source_id"]) if complete else None
+        final = moved or d / f"source{meta['ext']}"
         offset = meta["size"] if complete else (part.stat().st_size if part.exists() else 0)
         return UploadInfo(
             upload_id=meta["source_id"],
@@ -177,13 +185,19 @@ class UploadManager:
             return self._info(d, meta)
 
 
+    def discard(self, upload_id: str) -> None:
+        """Delete an upload that nothing will use: the job it came with was refused."""
+        shutil.rmtree(source_dir(self.paths, upload_id), ignore_errors=True)
+
+
 def adopt_upload(paths: Paths, source_path: Path) -> Path:
-    """Move a finished upload to the place the Clipper import would copy it to, and drop the upload folder.
+    """Move a finished upload to the place the Clipper import would copy it to; its folder keeps a note.
 
     `imports/clipper/src-YYYYMMDD-xxxx/source.mp4` becomes `imports/clipper/src-<sha256[:10]>/source.mp4`, the
     folder `import_source` fills. It finds the file already there and skips its copy, so a 25 GB stream is
-    stored once and written once. Anything that is not an upload of ours (a path on another drive, a
-    download) is returned unchanged.
+    stored once and written once. The note (`moved_to`) keeps the upload's id good: when the clip job fails
+    the owner starts it again without sending the video a second time. Anything that is not an upload of ours
+    (a path on another drive, a download) is returned unchanged.
     """
     folder = source_path.parent
     meta_file = folder / META
@@ -198,6 +212,9 @@ def adopt_upload(paths: Paths, source_path: Path) -> Path:
         return source_path
     target = clipper_dir(paths) / f"src-{digest[:10]}" / source_path.name.lower()
     target.parent.mkdir(parents=True, exist_ok=True)
+    meta["moved_to"] = f"{target.parent.name}/{target.name}"
+    # written before the move: the id stays good if it stops here
+    write_text_atomic(meta_file, json.dumps(meta, indent=2))
     if target.exists():  # the same video was imported before: the copy in the upload folder is the duplicate
         source_path.unlink()
     else:
@@ -207,6 +224,4 @@ def adopt_upload(paths: Paths, source_path: Path) -> Path:
     sidecar = folder / f"{source_path.stem}{SIDECAR_SUFFIX}"
     if sidecar.is_file():
         os.replace(sidecar, target.with_name(f"{target.stem}{SIDECAR_SUFFIX}"))
-
-    shutil.rmtree(folder, ignore_errors=True)
     return target

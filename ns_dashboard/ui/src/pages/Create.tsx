@@ -12,11 +12,12 @@ import { JobError } from "../ui/JobError";
 import { LoadFailure } from "../ui/LoadFailure";
 import { dayInline, doneWords, fmtClock, fmtDur, fmtWhen, POOL_LABELS, stageWords, stoppedAt, stagesOf, store } from "../lib/format";
 import type { ChannelSummary, Idea, Job, Output, Template } from "../lib/types";
+import { CLIP_LIMIT_CHOICES, clipCountWords, clipLimit, clipReportWords, type ClipReport } from "../lib/clipReport";
 import { CLIP_LIMITS, clearDraft, dayOffsetOf, emptyDraft, hasEntries, isoDayOf, loadDraft, saveDraft, type CreateDraft, type DraftStorage } from "../lib/createDraft";
 import { cx } from "../ui/kit";
 import { LayoutDiagram } from "../visuals/charts";
 import {
-  AppGrid, Badge, Button, Card, CardHeader, Checkbox, ChoiceChip, DashGrid, DayChips, DropTile, EmptyState, Field, Icon, Input, IntakeStepper,
+  AppGrid, Badge, Button, Card, CardHeader, Checkbox, ChoiceChip, DashGrid, DropTile, EmptyState, Field, Icon, Input, IntakeStepper,
   LinkButton, MetaItem, NotificationItem, ProgressBar, SegmentedControl, Select, SPAN, StatusDot, StepRail, TextArea, TimeChip, type SegmentOption,
 } from "../components/ref12";
 import { followSwitch, startChannel } from "../lib/channelChoice";
@@ -122,9 +123,9 @@ export default function Create() {
       if (file) {
         // chunked and resumable like the voice samples (8 MB pieces, then one small request): nothing is spooled to the system drive
         setUpload(0); const up = await api.uploadFile(file, setUpload);
-        await api.post("/jobs/clip", { upload_id: up.upload_id, channel: clipChannel, template, max_clips: maxClips, min_s: minS, max_s: maxS, caption_style: caption || null, rights_confirmed: true, schedule_at: scheduleIso }); setFile(null); setLostFile(null);
+        await api.post("/jobs/clip", { upload_id: up.upload_id, channel: clipChannel, template, max_clips: clipLimit(maxClips), min_s: minS, max_s: maxS, caption_style: caption || null, rights_confirmed: true, schedule_at: scheduleIso }); setFile(null); setLostFile(null);
       } else {
-        await api.post("/jobs/clip", { url: url.trim(), channel: clipChannel, template, max_clips: maxClips, min_s: minS, max_s: maxS, caption_style: caption || null, rights_confirmed: true, schedule_at: scheduleIso }); setUrl("");
+        await api.post("/jobs/clip", { url: url.trim(), channel: clipChannel, template, max_clips: clipLimit(maxClips), min_s: minS, max_s: maxS, caption_style: caption || null, rights_confirmed: true, schedule_at: scheduleIso }); setUrl("");
       }
       setRights(false); started();
     } catch (e: any) { toast(e.message, "bad"); }
@@ -178,7 +179,7 @@ export default function Create() {
       );
       if (step === 3) return (
         <div className="flex flex-col gap-6">
-          <Field label="How many clips, at most" hint={`Up to ${CLIP_LIMITS.maxClips[1]} clips from one video`}><DayChips label="How many clips, at most" days={Array.from({ length: CLIP_LIMITS.maxClips[1] }, (_, i) => ({ value: i + 1, label: String(i + 1), ariaLabel: `${i + 1} clips` }))} selected={[maxClips]} onToggle={setMaxClips} /></Field>
+          <Field label="How many clips" hint="Automatic follows the length of the video. Weak moments are left out, so there can be fewer"><div className="flex flex-wrap gap-2">{[...new Set([...CLIP_LIMIT_CHOICES, maxClips])].sort((a, b) => a - b).map((n) => <ChoiceChip key={n} on={maxClips === n} onChange={() => setMaxClips(n)}>{n ? `${n} at most` : "Automatic"}</ChoiceChip>)}</div></Field>
           <div className="flex flex-wrap gap-x-8 gap-y-4">
             <Stepper label="Shortest" value={minS} onChange={(v) => setMinS(Math.min(v, maxS - 5))} min={CLIP_LIMITS.minS[0]} max={CLIP_LIMITS.minS[1]} suffix=" s" />
             <Stepper label="Longest" value={maxS} onChange={(v) => setMaxS(Math.max(v, minS + 5))} min={CLIP_LIMITS.maxS[0]} max={CLIP_LIMITS.maxS[1]} suffix=" s" />
@@ -192,7 +193,7 @@ export default function Create() {
     const ch = channelName(channel);
     const rows: [string, ReactNode][] = kind === "story"
       ? [["Make", format === "master_first" ? "Full video + Shorts" : "One Short"], ["Channel", ch || "None picked"], ["Story", ownWords ? `Your own text, ${ownWords.toLocaleString("en-US")} words${ownTitle.trim() ? `: ${ownTitle.trim()}` : ""}` : "Written by Nightshift"], ["Voice", voiceOf(chans.find((c) => c.slug === storyChannel))], ["Starts", scheduleIso ? fmtWhen(scheduleIso) : "Now, after the model loads"]]
-      : [["Video", file ? file.name : url.trim() || "None yet"], ["Channel", ch || "None picked"], ["Layout", templates.data.find((t) => t.id === template)?.label || template], ["Clips", `Up to ${maxClips}, ${minS} to ${maxS} s`], ["Captions", caption ? POOL_LABELS.caption_styles.opts[caption] || caption : "Automatic"], ["Starts", scheduleIso ? fmtWhen(scheduleIso) : "After the upload"]];
+      : [["Video", file ? file.name : url.trim() || "None yet"], ["Channel", ch || "None picked"], ["Layout", templates.data.find((t) => t.id === template)?.label || template], ["Clips", `${clipCountWords(maxClips)}, ${minS} to ${maxS} s each`], ["Captions", caption ? POOL_LABELS.caption_styles.opts[caption] || caption : "Automatic"], ["Starts", scheduleIso ? fmtWhen(scheduleIso) : "After the upload"]];
     return (
       <div className="flex flex-col gap-5">
         <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-6 gap-y-3 rounded-ds-lg bg-ds-sunken p-4 shadow-ds-inset-sm">
@@ -396,6 +397,18 @@ function JobRow({ j, channelName, onCancel }: { j: Job; channelName: (s?: string
   );
 }
 
+/** What a finished clip job made and what it left out (the job's clip report); nothing for jobs from before there was one. */
+function ClipsMade({ report }: { report?: Partial<ClipReport> | null }) {
+  const w = clipReportWords(report); if (!w) return null;
+  if (!w.left.length) return <p className="mt-1 text-ds-xs text-ds-text-2">{w.made}.</p>;
+  return (
+    <details className="mt-1 text-ds-xs text-ds-text-2">
+      <summary className="ds-focus cursor-pointer rounded-ds-sm">{w.made}. What was left out</summary>
+      <ul className="mt-1 flex list-disc flex-col gap-1 pl-5">{w.left.map((l, i) => <li key={i} className="break-words">{l}</li>)}</ul>
+    </details>
+  );
+}
+
 function EarlierRow({ j, channelName, templates, onChanged }: { j: Job; channelName: (s?: string | null) => string; templates: Template[]; onChanged: () => void }) {
   const { toast } = useApp();
   const [open, setOpen] = useState(false); const [tpl, setTpl] = useState("");
@@ -412,8 +425,9 @@ function EarlierRow({ j, channelName, templates, onChanged }: { j: Job; channelN
       {failed && <JobError j={j} />}
       <div className="mt-1 pl-1"><Button size="sm" variant="ghost" leadingIcon="x" onClick={hide}>Hide</Button></div>
       {j.kind === "clip" && j.status === "done" && j.result?.layout && (
-        <p className="mt-1 text-ds-xs text-ds-text-2">Layout used: <span className="font-semibold">{templates.find((t) => t.id === j.result!.layout!.template)?.label || j.result.layout.template}</span>.{j.result.layout.no_facecam ? " No face cam was found, so the frame was cropped to the middle. Pick another layout below if that is not what you wanted." : ""}</p>
+        <p className="mt-1 text-ds-xs text-ds-text-2">Layout used: <span className="font-semibold">{templates.find((t) => t.id === j.result!.layout!.template)?.label || j.result.layout.template}</span>.{[...new Set(Object.values(j.result.layout.notes || {}))].map((n) => ` ${n}`)}</p>
       )}
+      {j.kind === "clip" && j.status === "done" && <ClipsMade report={j.result?.report} />}
       {canRerun && (open ? (
         <div className="mt-2 flex flex-wrap items-center gap-2 pl-1">
           <Select aria-label="Layout for the new clips" className="!h-9 !w-auto" value={tpl} onChange={(e) => setTpl(e.target.value)}>

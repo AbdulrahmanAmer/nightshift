@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from dataclasses import dataclass
 from typing import Any
 
 from ns_common.errors import NsError
@@ -184,6 +185,16 @@ def finalize_seo(
     )
 
 
+@dataclass(frozen=True)
+class ClipSheet:
+    """What `clip_seo` gives for one clip: the metadata, its check record, and the clip's words as the model
+    spells them (unchecked: `select.align_caption_text` takes from it what was really said)."""
+
+    seo: Seo
+    policy: PolicyResult
+    caption_text: str | None = None
+
+
 def generate_seo(
     ctx: JobContext,
     clip: ClipPlanItem,
@@ -191,8 +202,8 @@ def generate_seo(
     excerpt: str,
     source_title: str,
     creator_note: str = "",
-) -> tuple[Seo, PolicyResult]:
-    """Ask `clip_seo` (retry once when a policy check fails) and return the metadata and its check record."""
+) -> ClipSheet:
+    """Ask `clip_seo` (retry once when a policy check fails)."""
     last: PolicyResult | None = None
     seo: Seo | None = None
     for _ in range(2):
@@ -210,7 +221,8 @@ def generate_seo(
         )
         last = check_metadata(seo)
         if last.passed:
-            return seo, last
+            text = raw.get("caption_text")
+            return ClipSheet(seo, last, text if isinstance(text, str) else None)
         checks = last.model_dump(mode="json")
         ctx.log.warn("clip_seo_policy_retry", job_id=ctx.job_id, k=clip.k, checks=checks)
     assert last is not None and seo is not None
