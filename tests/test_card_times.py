@@ -63,7 +63,8 @@ def test_the_lease_outlives_missed_beats_and_the_numbers_live_in_one_place() -> 
     assert tts_timeout.TTS_TIMEOUT_CAP_S > c.lease_expiry_s
     for name in ("ns_studio/acquirer.py", "ns_dashboard/assistant/llm.py"):
         tree = ast.parse((ROOT / name).read_text(encoding="utf-8"))
-        own = [t.id for n in tree.body if isinstance(n, ast.Assign) for t in n.targets if isinstance(t, ast.Name)]
+        targets = [t for n in tree.body if isinstance(n, ast.Assign) for t in n.targets]
+        own = [t.id for t in targets if isinstance(t, ast.Name)]
         assert not {"BEAT_S", "WAIT_CAP_S"} & set(own), name
 
 
@@ -103,7 +104,7 @@ def test_the_dashboard_names_its_process_at_every_acquire(monkeypatch: pytest.Mo
 
     from ns_dashboard.supervisor_link import make_acquirer
 
-    bodies: list[dict[str, Any]] = []
+    bodies: list[Any] = []
     acq: Any = make_acquirer("http://x")
     monkeypatch.setattr(acq, "_call", lambda *a, body=None, **k: bodies.append(body) or {"endpoint": "e"})
     acq.acquire("tts", "dashboard:preview-1", timeout_s=5)

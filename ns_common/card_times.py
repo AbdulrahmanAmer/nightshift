@@ -2,8 +2,8 @@
 busy card, and the longest a hand-over takes once the wait is over. The engine, the studio and the Dashboard
 read them here; what follows from another limit is calculated from it, so no two can contradict each other.
 
-A voice batch or a chapter may run far longer than `LEASE_S`: the studio and the Assistant beat from a thread of
-their own while the work runs, and only silence ends a lease. Standard library only.
+A voice batch or a chapter may run far longer than `LEASE_S`: the studio and the Assistant beat from a thread
+of their own while the work runs, and only silence ends a lease. Standard library only.
 """
 
 from __future__ import annotations
@@ -26,8 +26,8 @@ SETTLE_S: Final = 10.0
 LOAD_S: Final = 120.0
 #: After a failed start the model files are checked for at most this long (`ns_supervisor.modelcheck`).
 FILE_CHECK_S: Final = 240.0
-#: The longest hand-over: the other tenants stop (two at most), the memory comes back, the model loads; when it
-#: spilled it is stopped and loaded once more; a failed start checks the files. One beat of slack.
+#: The longest hand-over: the other tenants stop (two at most), the memory comes back, the model loads; when
+#: it spilled it is stopped and loaded once more; a failed start checks the files. One beat of slack.
 HANDOVER_S: Final = 2 * STOP_S + 2 * (SETTLE_S + LOAD_S) + 2 * STOP_S + FILE_CHECK_S + BEAT_S
 
 

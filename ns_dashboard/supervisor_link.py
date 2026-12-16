@@ -228,7 +228,8 @@ class HttpAcquirer:
         if vram_wait:
             body["vram_wait"] = True
         try:
-            r = self._client.post(f"{self.base_url}/acquire", json=body, timeout=card_times.answer_s(timeout_s))
+            listen = card_times.answer_s(timeout_s)
+            r = self._client.post(f"{self.base_url}/acquire", json=body, timeout=listen)
             if r.status_code == 409:
                 # the engine's NS-E201 (the graphics card is held by another task) or NS-E208 (other programs
                 # hold its memory): not a crashed service
@@ -254,7 +255,7 @@ class HttpAcquirer:
 
 def make_acquirer(base_url: str) -> Acquirer:
     """`ns_supervisor.client.SupervisorClient` when importable, else `HttpAcquirer`. It names this process at
-    every acquire: what the Dashboard held (a voice sample, a chat turn) is free the moment it is gone (07-12)."""
+    every acquire: what the Dashboard held (a voice sample, a chat turn) is free once it is gone (07-12)."""
     made: Any
     try:
         from ns_supervisor.client import SupervisorClient  # type: ignore[import-not-found]

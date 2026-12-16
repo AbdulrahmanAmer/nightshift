@@ -17,6 +17,8 @@ engine runs and the GPU holder's own process, such as the studio holding whisper
 memory is taken off "used by others" only where the driver gives it. System processes count but are never
 named (closing them is no advice). Programs are named by process name only, never a path or a window title.
 
+What the voice and speech recognition need (`services.WORKERS`) is measured while they work (`Meter`): they
+hold nothing when they are ready. It is kept as `work_mb`, apart from `mb`, the loads.
 What a model needs: the largest of the last `KEEP` measured loads of the same service, variant, model file,
 context and flags (`run/vram-need.json`: total used after `ready` minus total used just before the spawn,
 which works under WDDM too), or the lower bound a failed load left (`min_mb`), else the estimate
@@ -58,7 +60,7 @@ from ns_common.paths import Paths
 from ns_supervisor.fitlog import FitResult
 from ns_supervisor.gpu import SmiSource, labelled, simulated_mark
 from ns_supervisor.ramroom import Room
-from ns_supervisor.services import FIT_TARGET_MB, ServiceDef, fitted, mtp_on
+from ns_supervisor.services import FIT_TARGET_MB, ServiceDef, fitted, mtp_on, worker
 
 #: Memory a load must leave free beyond its need (a window opening, the driver's own growth).
 MARGIN_MB = 512
@@ -107,6 +109,14 @@ SETTLE_STEP_MB, SETTLE_SLACK_MB = 64, 256
 RELEASE_STALE_S = 30.0
 #: Measured loads kept per model (the need is the largest of them).
 KEEP = 3
+#: Measurements kept of a tenant that takes the card only while it works (`Meter`): more than `KEEP`, so a few
+#: short voice samples do not push out what a long batch held.
+WORK_KEEP = 8
+#: Less than this above the start is not work (a CUDA context, the desktop): never a measured need.
+WORK_FLOOR_MB = 256
+#: How often the card is read while such a tenant holds it, and how many readings must show its work.
+WORK_POLL_S = 1.0
+WORK_READS = 3
 READ_TIMEOUT_S = 5.0
 NEED_FILE = "vram-need.json"
 MEMORY_ARGS = ("--query-gpu=memory.used,memory.total", "--format=csv,noheader,nounits")
@@ -262,6 +272,7 @@ def estimate_mb(d: ServiceDef, model_dir: str | None = None) -> int:
 class Need:
     mb: int
     measured: bool  # a measured load (or a failed load's lower bound); False: the estimate (never refuses)
+    work: bool = False  # measured while it worked (`Meter`), not at a load
     lower: bool = False  # "more than `mb`": the model did not start with `mb` + margin free
     # a fitted load (llama.cpp's fit): `mb` is the WHOLE model on the card; these come from its fit lines
     floor_mb: int | None = None  # the card memory with every expert in RAM (rule 3's floor)
@@ -307,14 +318,17 @@ def need(paths: Paths, d: ServiceDef, model_dir: str | None = None, mark: str | 
     key = need_key(d)
     for e in _entries(_load(paths)):
         if _same(e, key, mark):
-            mbs = [int(m) for m in e.get("mb") or [] if isinstance(m, int) and m > 0][-KEEP:]
+            at_work = worker(d)  # (`mb` of such a tenant, from before T10, is its idle process: 1 to 9 MiB)
+            kept = e.get("work_mb" if at_work else "mb") or []
+            mbs = [int(m) for m in kept if isinstance(m, int) and m > 0][-(WORK_KEEP if at_work else KEEP):]
             low = e.get("min_mb") if isinstance(e.get("min_mb"), int) and e["min_mb"] > 0 else None
             extra: dict[str, Any] = {k: _whole(e.get(k)) for k in ("floor_mb", "commit_mb", "offset_mb")}
             speed = e.get("tok_s")
             extra["tok_s"] = float(speed) if isinstance(speed, int | float) and speed > 0 else None
             if mbs or low:
                 top = max([*mbs, low or 0])
-                return Need(top, True, lower=low is not None and low >= max(mbs, default=0), **extra)
+                return Need(top, True, work=at_work, lower=low is not None and low >= max(mbs, default=0),
+                            **extra)  # fmt: skip
             return Need(estimate_mb(d, model_dir), False, **extra)
     return Need(estimate_mb(d, model_dir), False)
 
@@ -353,6 +367,46 @@ def record(paths: Paths, d: ServiceDef, mb: int, mark: str | None, now: datetime
     mine.pop("min_mb", None)
     _stamp(mine, mark, now)
     _save(paths, data)
+
+
+def record_work(paths: Paths, d: ServiceDef, mb: int, mark: str | None, now: datetime) -> None:
+    """Keep what a tenant of `services.WORKERS` held while it worked (`Meter.need`). Raises OSError."""
+    data = _load(paths)
+    mine = _mine(data, d, mark)
+    mine["work_mb"] = [*[m for m in mine.get("work_mb") or [] if isinstance(m, int)], int(mb)][-WORK_KEEP:]
+    mine.pop("mb", None)
+    mine.pop("min_mb", None)
+    _stamp(mine, mark, now)
+    _save(paths, data)
+
+
+@dataclass
+class Meter:
+    """What a tenant that takes the card only while it works holds then, from readings of the whole card (a
+    WDDM driver gives no number per process). `before`: the reading as the card was given to it, with nothing
+    of its work loaded. The need is the peak above what was there without it: `before`, or the smallest
+    reading after the peak when that is more (a program that opened meanwhile is not its need)."""
+
+    before: int
+    context_mb: int = 0  # what stays loaded after the work and is its own (the studio's CUDA context)
+    peak: int = 0
+    after: int | None = None
+    at_work: int = 0  # readings that showed work
+
+    def read(self, used: int) -> None:
+        if used >= self.before + WORK_FLOOR_MB:
+            self.at_work += 1
+        if used > self.peak:
+            self.peak, self.after = used, None
+        elif self.after is None or used < self.after:
+            self.after = used
+
+    def need(self) -> int | None:
+        """MiB, or None when the readings show no work, too little of it, or not its end."""
+        if self.at_work < WORK_READS or self.after is None:
+            return None
+        mb = self.peak - max(self.before, self.after - self.context_mb)
+        return mb if mb >= WORK_FLOOR_MB else None
 
 
 def fit_need(
@@ -485,6 +539,8 @@ def model_words(d: ServiceDef) -> str:
         return "the voice model"
     if d.name == "llama":
         return {"story": "the story model", "code": "the code model"}.get(d.variant, "the language model")
+    if d.name == "whisper":
+        return "speech recognition"
     return f"the {d.name} model"
 
 
@@ -546,7 +602,8 @@ class Verdict:
             return f"{self.what} needs about {gb(self.need.mb)} (not measured yet)"
         if self.need.lower:
             return f"{self.what} needs more than {gb(self.need.mb)} (it did not start with that much free)"
-        return f"{self.what} needs {gb(self.need.mb)} (measured on its last load)"
+        when = "while it worked" if self.need.work else "on its last load"
+        return f"{self.what} needs {gb(self.need.mb)} (measured {when})"
 
     def pc_words(self) -> str:
         """The PC's side of a fitted load that was refused for it (rule 3), "" otherwise."""
