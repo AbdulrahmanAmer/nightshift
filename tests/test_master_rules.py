@@ -124,15 +124,17 @@ def test_a_story_below_the_floor_is_expanded_by_the_continuity_stage(
     assert row["word_count"] == sum(c.word_count for c in story.chapters)
 
 
-def test_a_story_that_stays_below_the_floor_after_three_expansions_is_ns_e303(
+def test_a_story_that_stays_below_the_floor_as_expansions_add_nothing_is_ns_e303(
     tmp_home: Path, monkeypatch: pytest.MonkeyPatch
 ):
     ctx = _upto_critic(monkeypatch, tmp_home)
     _set_floor(ctx, 100_000)
+    asked: list[int] = []
+    monkeypatch.setattr(M, "expand_chapter", lambda _ctx, n, add: asked.append(add))  # adds not one word
     with pytest.raises(NsError) as ei:
         REGISTRY["continuity"].run(ctx)
     assert ei.value.code == "NS-E303" and "floor" in ei.value.detail
-    assert len(_calls(ctx, "scene_edit")) >= M.FLOOR_MAX_EXPANSIONS
+    assert asked == [200]  # one try: an expansion that adds next to nothing ends the story at once
 
 
 def test_a_story_at_the_floor_is_left_alone(tmp_home: Path, monkeypatch: pytest.MonkeyPatch):

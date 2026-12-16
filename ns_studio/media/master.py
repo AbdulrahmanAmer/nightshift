@@ -39,12 +39,12 @@ from ns_studio.media.fake_voice import e403_detail
 from ns_studio.media.transcribe import Word
 from ns_studio.media.voice import job_speed, job_voice, synthesize
 from ns_studio.stages import Tenant
+from ns_studio.text.budget import MIN_EXPANSION_GAIN_WORDS, expansion_limit, expansions_said
 from ns_studio.text.story_profile import HasRuntime, duration_profile
 from ns_studio.voice_wpm import job_wpm
 
 CARD_S = 1.2
 FLOOR_S = 540.0  # planning floor 9:00 (spec §7.0)
-MAX_EXPANSIONS = 2
 CLEAN_STYLES = ("clean_white", "minimal_lower")
 
 
@@ -231,7 +231,9 @@ class DurationCheckStage:
     """Stage `duration_check` (tenant tts): the master must reach 9:00 of audio (cards included).
 
     Below the floor the shortest chapter is expanded with C5's `expand_chapter` (+120 to 200 words, the llama
-    tenant is borrowed for it) and only that chapter is re-voiced; after 2 expansions NS-E305 is raised.
+    tenant is borrowed for it) and only that chapter is re-voiced, as often as the missing words call for
+    (`expansion_limit`: the floor is reachable whatever the length of the model's chapters). NS-E305 is raised
+    when an expansion adds next to nothing, or when the limit is spent.
     """
 
     name: str = "duration_check"
@@ -242,10 +244,14 @@ class DurationCheckStage:
     rewrites: tuple[str, ...] = ("story.json", "shorts_plan.json", "visual_plan.json")
 
     def run(self, ctx: JobContext) -> None:
-        """Measure, expand and re-voice until the floor is met or the budget of expansions is spent."""
+        """Measure, expand and re-voice until the floor is met or the expansions stop helping."""
         wpm = float(job_wpm(ctx))
         floor = floor_s(ctx)
         expansions: list[dict[str, Any]] = []
+        limit: int | None = None  # set from the words missing at the first look
+        words_per_s = wpm / 60.0
+        gain_s = MIN_EXPANSION_GAIN_WORDS / words_per_s  # the least an expansion may add, in seconds
+        last_total = 0.0
         while True:
             timeline = timeline_from_manifest(ctx)
             total = timeline[-1].end if timeline else 0.0
@@ -256,11 +262,16 @@ class DurationCheckStage:
                 raise NsError(
                     "NS-E305", f"{total:.0f} s of narration, the floor is {floor:.0f} s: script too short"
                 )
-            if len(expansions) >= MAX_EXPANSIONS:
+            if limit is None:
+                limit = expansion_limit(math.ceil((floor - total) * words_per_s))
+            if len(expansions) >= limit or (expansions and total - last_total < gain_s):
                 self._write(ctx, total, expansions, floor)
                 # A normal install says what it always said; a profile with its own floor adds the m:ss.
                 shown = f"{floor:.0f} s" if floor == FLOOR_S else f"{floor:.0f} s, {clock(floor)}"
-                raise NsError("NS-E305", f"{total:.0f} s after {len(expansions)} expansions (floor {shown})")
+                raise NsError(
+                    "NS-E305", f"{total:.0f} s after {expansions_said(len(expansions))} (floor {shown})"
+                )
+            last_total = total
             lengths = {t.n: t.end - t.audio_start for t in timeline}
             shortest = min(lengths, key=lambda n: lengths[n])
             deficit_words = math.ceil((floor - total) / 60.0 * wpm)
