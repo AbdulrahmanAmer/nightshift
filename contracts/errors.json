@@ -74,7 +74,7 @@
   "NS-E402": {"message": "No usable stock clip found for a beat.", "hint": "The keywords were too narrow or the clip pool is exhausted. The beat falls back to a mood-only search; if that fails, widen seed_keywords."},
   "NS-E403": {"message": "Captions drift too far from the audio.", "hint": "The transcription did not match the script. Check the voice's speed setting."},
   "NS-E404": {"message": "QC check failed.", "hint": "See qc\\*.json in the job folder for the failing check and value."},
-  "NS-E405": {"message": "This video cannot be used for clips (too long, no audio, or unreadable).", "hint": "Use an MP4/MKV/MOV under 4 hours with an audio track."},
+  "NS-E405": {"message": "This video cannot be used for clips (too long, no audio, unreadable, or in a language the speech model does not know).", "hint": "Use an MP4/MKV/MOV under 4 hours with an audio track, in a language the installed speech model knows."},
   "NS-E406": {"message": "The video has too little speech to clip (under 30 words transcribed).", "hint": "Clips need spoken content. Music-only or silent videos are not supported."},
   "NS-E407": {"message": "No moments passed the clip filters.", "hint": "Try a longer length range, more clips, or a different channel niche; the transcript is kept so re-running is fast."},
   "NS-W402": {"message": "The requested clip layout did not apply (for example no facecam found); another one was used.", "hint": "Pick a different layout in Create → Clips, or leave it on Auto."},

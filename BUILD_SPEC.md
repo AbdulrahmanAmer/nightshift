@@ -918,9 +918,9 @@ Takes one long video the owner has rights to (stream VOD, podcast episode, lectu
 ### 19.2 Pipeline (per source video)
 | # | Stage | Tenant | Output |
 |---|---|---|---|
-| C1 | Import: link the file into `imports\clipper\<source_id>\source.<ext>` (copied when it is on another drive; that copy is deleted 7 days after the last job that made clips from it), ffprobe (duration, fps, size, audio streams), sha256; reject > 4 h or no audio (`NS-E405`) | none | `source.json` |
+| C1 | Import: link the file into `imports\clipper\<source_id>\source.<ext>` (copied when it is on another drive; that copy is deleted 7 days after the last job that made clips from it), ffprobe (duration, fps, size, audio streams), sha256; reject > 4 h, no audio, or a language the speech model does not know (the channel's, then the one the file or the site names; said before the video is copied or downloaded where it can be) (`NS-E405`) | none | `source.json` |
 | C2 | Audio extract to 16 kHz mono WAV (deleted once the clips are in the Outbox) | none | `audio.wav` |
-| C3 | Transcribe with faster-whisper (`distil-large-v3`, VAD filter on, word timestamps) → `transcript.json`; speaker-change heuristic: a new segment after ≥ 1.2 s pause or a question/answer boundary starts a new `speaker` index (visual refinement in C5) | `whisper` | `transcript.json` |
+| C3 | Transcribe with faster-whisper (`distil-large-v3`, VAD filter on, word timestamps) → `transcript.json`; `speaker` only when the transcript names one (the model does not tell voices apart), else captions keep one colour | `whisper` | `transcript.json` |
 | C4 | **Select**: `clip_select.md` (thinking on) over the transcript in windows of ≤ 12 min with 2 min overlap (shorter when the story model's context is small); returns candidate moments 20–60 s (configurable) with title, why, score, or none; merge overlaps, snap edges to sentence boundaries from `words`, drop candidates whose text is mostly filler (< 1.6 words/s, less for a speaker whose own pace is slow, or > 40 % filler tokens: `um`, `uh`, `uhm`, `umm`, `er`, `erm`, `like`, D40), drop weak ones (window score < 0.4, judge score < 5 of 10), rank by the judge's score and keep one clip per 4 minutes of video (6 to 40), or the owner's `max_clips`, with ≥ 60 s spacing between clip starts; a few spares replace a clip that fails later | `llama` | `clip_plan.json` |
 | C5 | **Detect**: sample frames at 1 fps inside the chosen ranges (plus 10 frames spread over the whole video for the facecam scan). YuNet face boxes per frame; **facecam scan**: find a stable rectangular region (consistent edges across sampled frames, aspect 4:3–16:9 with a ±0.06 tolerance on the width/height ratio, 5–30 % of frame area, centre in a corner, §19.4, D39) → `facecam`. Template `auto` decides: facecam with a face in it → `gaming_facecam`; else per shot of the clip (split at the scene cuts): 2 people → `podcast_stacked`; 1 → `talking_head`; nobody → `whole_frame` | none (CPU) | `clip_layout.json` |
 | C6 | **Captions**: words from the transcript in the clip range → ASS with the channel's caption style (same builder as §7.6 step 4), 2–4 words on screen, active-word highlight | none | `captions\c<k>.ass` |
@@ -956,7 +956,7 @@ Given transcript segments with timestamps, the kind of video (detected or chosen
 - Clips from one source are spaced ≥ 60 s apart and never overlap.
 
 ### 19.7 Errors
-`NS-E405` unsupported source (too long, no audio, unreadable) · `NS-E406` transcription produced < 30 words (silence/music) · `NS-E407` no clip candidates passed the filters · `NS-W402` requested template not applicable (facecam not found), another layout was used (`whole_frame` when nobody is seen).
+`NS-E405` unsupported source (too long, no audio, unreadable, or a language the speech model does not know) · `NS-E406` transcription produced < 30 words (silence/music) · `NS-E407` no clip candidates passed the filters · `NS-W402` requested template not applicable (facecam not found), another layout was used (`whole_frame` when nobody is seen).
 
 ---
 

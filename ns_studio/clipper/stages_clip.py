@@ -216,6 +216,8 @@ class ImportStage:
                 if Path(prev["path"]).exists():
                     source.mark_used(ctx.paths, prev["source_id"])
                     return
+        ears = ctx.runtime.whisper.model if getattr(ctx.services.transcriber, "name", "") == "whisper" else ""
+        source.require_heard(ears, ctx.channel.language, "this channel is set to")
         title: str | None = None
         dl_dir: Path | None = None
         if source.is_url(p.source):
@@ -230,9 +232,15 @@ class ImportStage:
 
             video = source.import_url(p.source, dl_dir, progress)
             title = source.read_download_title(dl_dir)
-            self._room_for(ctx, p, video, dl_dir)
+            try:
+                self._heard(ears, video, source.read_download_language(dl_dir))
+                self._room_for(ctx, p, video)
+            except NsError:  # the download is given back
+                shutil.rmtree(dl_dir, ignore_errors=True)
+                raise
         else:
             video = Path(p.source)
+            self._heard(ears, video, None)
         info = source.import_source(
             ctx.paths,
             ctx.db,
@@ -249,16 +257,17 @@ class ImportStage:
         ctx.write_json("source.json", asdict(info))
 
     @staticmethod
-    def _room_for(ctx: JobContext, p: ClipParams, video: Path, download: Path) -> None:
+    def _heard(ears: str, video: Path, said: str | None) -> None:
+        """NS-E405 when the site, or the mark on the video's sound, names a language `ears` does not know."""
+        source.require_heard(ears, said or source.probe_source(video)["language"], "the video is marked as")
+
+    @staticmethod
+    def _room_for(ctx: JobContext, p: ClipParams, video: Path) -> None:
         """A link was accepted on a guess of its length: now that the video is here, ask again whether the
-        clips fit, before an hour of work ends on a full drive. If not, its download is given back."""
+        clips fit, before an hour of work ends on a full drive."""
         seconds = float(source.probe_source(video)["duration_s"])
         need = diskneed.clip_need(p.target(seconds), video_s=seconds)
-        try:
-            diskneed.require_room(need, ctx.paths.home, log=ctx.log)
-        except NsError:
-            shutil.rmtree(download, ignore_errors=True)
-            raise
+        diskneed.require_room(need, ctx.paths.home, log=ctx.log)
 
 
 def _short_hash(text: str) -> str:
@@ -293,7 +302,7 @@ class TranscribeStage:
     outputs: tuple[str, ...] = ("transcript.json",)
 
     def run(self, ctx: JobContext) -> None:
-        """Write the transcript with speaker indexes; NS-E406 when it has fewer than 30 words."""
+        """Write the transcript; NS-E406 when it has fewer than 30 words."""
         info = _source(ctx)
         sidecar = sidecar_for(info)
         tr = transcribe_stage.run_transcription(

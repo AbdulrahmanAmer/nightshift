@@ -14,13 +14,13 @@ from typing import Annotated
 
 import typer
 
-from ns_common.config import load_channel
+from ns_common.config import load_channel, load_runtime
 from ns_common.errors import NsError
 from ns_common.logging import NsLogger
 from ns_common.paths import Paths
 from ns_studio.clipper.models import TEMPLATE_NAMES, ClipParams
 from ns_studio.clipper.report import REPORT_TEXT
-from ns_studio.clipper.source import is_url
+from ns_studio.clipper.source import is_url, require_heard
 from ns_studio.clipper.stages_clip import create_clip_job, resume_clip_job
 from ns_studio.context import FAKEABLE
 from ns_studio.diskroom import require_clip_room
@@ -119,6 +119,8 @@ def clip(
             params.validate()
         except ValueError as e:
             raise typer.BadParameter(str(e)) from e
+        if "whisper" not in fake:
+            require_heard(load_runtime(paths).whisper.model, ch.language, "this channel is set to")
         # NS-E104 before the job folder is made when the drive has less room than this job writes (D-33)
         require_clip_room(
             paths, NsLogger("studio", paths.logs), max_clips=params.max_clips, url_source=is_url(video),

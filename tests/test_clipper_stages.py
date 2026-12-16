@@ -138,7 +138,7 @@ def test_import_to_layout(tmp_home: Path, tmp_path: Path) -> None:
     assert abs(an.facecam.x - truth["x"]) <= 0.05 * 1280 and abs(an.facecam.y - truth["y"]) <= 0.05 * 720
     assert an.loudness.integrated_lufs is not None
     tr = Transcript.model_validate(ctx.read_json("transcript.json"))
-    assert len(tr.segments) == 6 and tr.segments[1].speaker == 1
+    assert len(tr.segments) == 6 and {s.speaker for s in tr.segments} == {None}
     plan = ctx.read_json("clip_plan.json")
     kept = [c for c in plan if c["status"] == "kept"]
     assert [c["k"] for c in kept] == [1, 2] and kept[1]["layout"] == "clip_podcast_stacked"

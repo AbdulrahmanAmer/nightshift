@@ -13,6 +13,7 @@ from typing import Any, BinaryIO
 from pydantic import ValidationError
 
 from ns_common import diskneed
+from ns_common.config import load_runtime
 from ns_common.db import claim_dir, claim_job_id, new_job_id
 from ns_common.devmode import fake_footage
 from ns_common.errors import NsError
@@ -29,6 +30,7 @@ from ns_dashboard.svc_channels import ChannelsService
 from ns_dashboard.templates import clipper_can_run, load_templates
 from ns_dashboard.uploads import ALLOWED_EXT, CHUNK, UploadInfo, UploadManager, find_source
 from ns_studio import diskroom
+from ns_studio.clipper.source import require_heard
 from ns_studio.footage_keys import NO_FOOTAGE_KEY, refused_sentence
 from ns_studio.series.plain import script_problem
 
@@ -668,13 +670,26 @@ class JobsService:
         """Refuse `create_clip` for what is wrong with it, queuing nothing (the Assistant's card gate)."""
         self._clip_params(body, None)
 
+    def _require_heard(self, language: str) -> None:
+        """Refuse clips for a channel whose language the installed speech model does not know (NS-E405)."""
+        if self.s.fake_services:
+            return
+        try:
+            model = load_runtime(self.s.paths).whisper.model
+        except (NsError, ValueError, OSError):
+            return  # a missing or damaged runtime.json is the job's own error, with its own words
+        try:
+            require_heard(model, language, "this channel is set to")
+        except NsError as e:
+            raise ApiError(422, e.code, f"{e.definition.message} {e.detail}", hint=e.definition.hint) from e
+
     def _clip_options(self, body: dict[str, Any]) -> tuple[str, dict[str, Any], datetime | None]:
         """Channel, options and start time of a clip request, before its video is looked at; ApiError if one
         of them is wrong."""
         self.require_rights(body)
         schedule_at = self._schedule(body)
         slug = str(body.get("channel") or "")
-        self.channels.load(slug)
+        self._require_heard(self.channels.load(slug).language)
         template = self._clip_layout(str(body.get("template") or "auto"))
         min_s = _int(body, "min_s", 20, CLIP_MIN_S, CLIP_MAX_S - 1)
         max_s = _int(body, "max_s", 60, CLIP_MIN_S + 1, CLIP_MAX_S)

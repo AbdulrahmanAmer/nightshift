@@ -1,4 +1,4 @@
-"""C8 Clipper: transcription stage logic (sidecar mode, speaker heuristic, NS-E406)."""
+"""C8 Clipper: transcription stage logic (sidecar mode, NS-E406)."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -10,7 +10,7 @@ import pytest
 from ns_common.errors import NsError
 from ns_common.models import Segment, Transcript, Word
 from ns_studio.clipper import transcribe_stage as ts
-from tests.fixtures.clipper.make_sample import build_transcript, make_sample
+from tests.fixtures.clipper.make_sample import make_sample
 
 
 def seg(i: int, start: float, end: float, text: str, speaker: int | None = None) -> Segment:
@@ -55,36 +55,11 @@ def test_sidecar_loads_and_validates(tmp_path: Path) -> None:
     assert ei.value.code == "NS-E406"
 
 
-def test_speaker_changes_on_pause_for_the_fixture() -> None:
-    out = ts.assign_speakers(Transcript.model_validate(build_transcript()))
-    assert [s.speaker for s in out.segments] == [0, 1, 0, 1, 0, 1]
-
-
-def test_no_change_on_short_pause() -> None:
-    out = ts.assign_speakers(tr_of([seg(0, 0, 5, "One."), seg(1, 5.5, 9, "Two.")]))
-    assert [s.speaker for s in out.segments] == [0, 0]
-
-
-def test_question_then_answer_switches_speaker() -> None:
-    out = ts.assign_speakers(tr_of([seg(0, 0, 5, "Is it ready?"), seg(1, 5.5, 9, "Yes it is.")]))
-    assert [s.speaker for s in out.segments] == [0, 1]
-
-
-def test_question_without_pause_does_not_switch() -> None:
-    out = ts.assign_speakers(tr_of([seg(0, 0, 5, "Is it ready?"), seg(1, 5.1, 9, "Yes it is.")]))
-    assert [s.speaker for s in out.segments] == [0, 0]
-
-
-def test_existing_speakers_are_kept() -> None:
-    out = ts.assign_speakers(tr_of([seg(0, 0, 5, "A.", 1), seg(1, 20, 25, "B.", 1)]))
-    assert [s.speaker for s in out.segments] == [1, 1]
-
-
 def test_finalize_requires_thirty_words() -> None:
     with pytest.raises(NsError) as ei:
         ts.finalize(tr_of([seg(0, 0, 5, "A.")], n_words=29))
     assert ei.value.code == "NS-E406"
-    assert ts.finalize(tr_of([seg(0, 0, 5, "A.")], n_words=30)).segments[0].speaker == 0
+    assert ts.finalize(tr_of([seg(0, 0, 5, "A.")], n_words=30)).segments[0].speaker is None
 
 
 def test_fake_mode_reads_sidecar(tmp_path: Path) -> None:
@@ -93,7 +68,7 @@ def test_fake_mode_reads_sidecar(tmp_path: Path) -> None:
         FakeT(), tmp_path / "audio.wav", sidecar=sample.transcript, source_name="source.mp4", duration_s=90.2
     )
     assert out.source == "source.mp4" and out.duration_s == 90.2
-    assert out.segments[1].speaker == 1 and len(out.words) > 200
+    assert out.segments[1].speaker is None and len(out.words) > 200
 
 
 def test_fake_mode_without_sidecar_is_e406(tmp_path: Path) -> None:
@@ -109,7 +84,7 @@ def test_real_mode_assembles_transcript_from_a_transcriber(tmp_path: Path) -> No
     assert [s.text for s in out.segments] == ["Hello there.", "General Kenobi."]
     assert out.words[0].w == "w0" and out.words[0].seg == 0
     assert out.words[-1].seg == 1  # t = 13.65 s lies in the second segment
-    assert [s.speaker for s in out.segments] == [0, 1]  # 2 s pause
+    assert [s.speaker for s in out.segments] == [None, None]  # the model does not say who speaks
 
 
 class OnePassT:

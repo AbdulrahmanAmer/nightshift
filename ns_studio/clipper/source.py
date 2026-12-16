@@ -22,6 +22,7 @@ from ns_common import ffmpeg
 from ns_common.atomic import copy_atomic, write_text_atomic
 from ns_common.db import Db
 from ns_common.errors import NsError
+from ns_common.languages import speech_model_hears
 from ns_common.logging import NsLogger
 from ns_common.paths import Paths
 from ns_studio.clipper import download_cleanup
@@ -111,7 +112,16 @@ def probe_source(video: Path) -> dict[str, Any]:
         "height": height,
         "rotation": rotation,
         "audio_streams": len(auds),
+        "language": str((auds[0].get("tags") or {}).get("language") or ""),  # of `extract_audio`'s stream
     }
+
+
+def require_heard(model: str, language: str | None, whose: str) -> None:
+    """NS-E405 when speech model `model` cannot transcribe `language`: its transcript would be nonsense, found
+    out an hour later. `whose` says where the language comes from ("this channel is set to")."""
+    if not speech_model_hears(model, language):
+        raise NsError("NS-E405", f"{whose} '{language}', and the installed speech model ({model}) only "
+                                 "understands English")
 
 
 def stream_rotation(stream: dict[str, Any]) -> int:
@@ -331,14 +341,24 @@ def find_download(dest_dir: Path) -> Path | None:
     return max(files, key=lambda p: p.stat().st_size, default=None)
 
 
-def read_download_title(dest_dir: Path) -> str | None:
-    """The video title from `source.info.json` (written by `--write-info-json`)."""
+def _download_fact(dest_dir: Path, key: str) -> str | None:
+    """One text of `source.info.json` (written by `--write-info-json`), or None."""
     try:
         data = json.loads((dest_dir / "source.info.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    title = data.get("title") if isinstance(data, dict) else None
-    return title.strip() or None if isinstance(title, str) else None
+    value = data.get(key) if isinstance(data, dict) else None
+    return value.strip() or None if isinstance(value, str) else None
+
+
+def read_download_title(dest_dir: Path) -> str | None:
+    """The title of a downloaded video."""
+    return _download_fact(dest_dir, "title")
+
+
+def read_download_language(dest_dir: Path) -> str | None:
+    """The language the site says a downloaded video is spoken in."""
+    return _download_fact(dest_dir, "language")
 
 
 class CancelToken:
