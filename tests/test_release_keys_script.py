@@ -33,10 +33,15 @@ SECRET_CALL = ["secret", "set", "NS_RELEASE_SIGNING_KEY", "--repo", GH_REPO]
 GH = """import json, os, sys
 argv = sys.argv[1:]
 given = sys.stdin.read() if argv[:2] == ["secret", "set"] else ""
+probe = os.environ.get("GH_PROBE", "")
+seen = ""
+if argv[:2] == ["secret", "set"] and probe and os.path.isfile(probe):
+    with open(probe, encoding="ascii") as fh:
+        seen = fh.read()
 if argv[:2] == ["repo", "view"] and os.environ.get("GH_FAIL") != "repo":
     print("test-owner/nightshift-fork")
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "gh-calls.jsonl"), "a", encoding="utf-8") as fh:
-    fh.write(json.dumps({"argv": argv, "stdin": given}) + "\\n")
+    fh.write(json.dumps({"argv": argv, "stdin": given, "backup_seen": seen}) + "\\n")
 sys.exit(1 if os.environ.get("GH_FAIL") == argv[0] else 0)
 """
 
@@ -46,7 +51,8 @@ class Rig:
 
     def __init__(self, folder: Path) -> None:
         self.tools, self.backup, self.keys = folder / "tools", folder / "usb", folder / "checkout" / "release_keys.py"
-        for made in (self.tools, self.backup, self.keys.parent):
+        self.appdata = folder / "appdata"
+        for made in (self.tools, self.backup, self.keys.parent, self.appdata):
             made.mkdir(parents=True)
         (self.tools / "gh.py").write_text(GH, encoding="utf-8")
         self.gh, self.py = self.tools / "gh.cmd", self.tools / "py.cmd"
@@ -58,9 +64,18 @@ class Rig:
         self.keys.write_text(empty, encoding="utf-8", newline="\n")
         self.backup_file = self.backup / BACKUP_NAME
 
-    def run(self, *, dry: bool = True, backup: Path | None = None, **env: str) -> subprocess.CompletedProcess[str]:
+    @property
+    def default_folder(self) -> Path:
+        """Where the script saves the backup when no folder is named: under the LOCALAPPDATA this run is given."""
+        return self.appdata / "Nightshift release key"  # not under `Nightshift`: an uninstall clears that
+
+    def run(self, *, dry: bool = True, backup: Path | None = None, default: bool = False, extra: tuple[str, ...] = (),
+            **env: str) -> subprocess.CompletedProcess[str]:
         argv = [str(pwsh.find_powershell()), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
-                str(SCRIPT), "-Create", "-BackupFolder", str(backup or self.backup)]  # fmt: skip
+                str(SCRIPT), "-Create", *extra]  # fmt: skip
+        if not default:
+            argv += ["-BackupFolder", str(backup or self.backup)]
+        env = {"LOCALAPPDATA": str(self.appdata), **env}
         if dry:
             argv += ["-DryRun", "-GhExe", str(self.gh), "-KeysFile", str(self.keys), "-Python", str(self.py)]
         return subprocess.run(argv, capture_output=True, text=True, timeout=180, env={**os.environ, **env}, check=False)
@@ -99,7 +114,7 @@ def test_create_hands_the_seed_to_gh_on_stdin_only(tmp_path: Path) -> None:
     elsewhere += rig.keys.read_text(encoding="utf-8") + json.dumps([c["argv"] for c in rig.calls()])
     assert not [s for s in secret if s in elsewhere]
     assert key_of(primary)[0] in said and key_of(backup)[0] in said
-    assert "Keep the backup file safe and off this PC; it is the only way to sign a release if the GitHub secret is lost." in said
+    assert "it is the only way to sign a release if the GitHub secret is lost" in said and str(rig.backup_file) in said
 
 
 @needs_powershell
@@ -114,9 +129,10 @@ def test_create_refuses_a_second_run_a_kept_backup_file_and_a_real_run_under_a_t
     assert again.returncode == 1 and "already exist" in again.stdout and '"Lost key"' in again.stdout
     assert (rig.keys.read_bytes(), rig.backup_file.read_bytes(), len(rig.calls())) == state
     kept = Rig(tmp_path / "b")
-    kept.backup_file.write_text("mine\n", encoding="ascii")  # a file of that name is never overwritten or deleted
+    kept.backup_file.write_text("mine\n", encoding="ascii")  # a file of that name that is no key of ours: never touched
     done = kept.run()
     assert done.returncode == 1 and str(kept.backup_file) in done.stdout and "Nothing was changed" in done.stdout
+    assert "never overwrites" in done.stdout
     assert kept.backup_file.read_text(encoding="ascii") == "mine\n" and kept.trusted() == {} and not kept.calls("secret")
     for n, bad in enumerate((tmp_path / "not there", ROOT / "dev")):  # no such folder; one inside the checkout
         try:
@@ -127,16 +143,77 @@ def test_create_refuses_a_second_run_a_kept_backup_file_and_a_real_run_under_a_t
 
 
 @needs_powershell
-def test_a_failed_secret_step_leaves_no_key_behind(tmp_path: Path) -> None:
+def test_a_failed_secret_step_keeps_the_backup_pins_nothing_and_the_next_run_goes_on_from_it(tmp_path: Path) -> None:
     assert SCRIPT.is_file(), "dev/release_keys.ps1 is missing"
     rig = Rig(tmp_path / "a")
     failed = rig.run(GH_FAIL="secret")  # gh cannot set the secret (no rights, no network)
-    assert failed.returncode == 1 and "Nothing was changed" in failed.stdout and len(rig.calls("secret")) == 1
-    assert not rig.backup_file.exists() and rig.trusted() == {}
-    signed_out = rig.run(GH_FAIL="auth")  # gh is not signed in: stopped before a key is made
-    assert signed_out.returncode == 1 and "gh auth login" in signed_out.stdout and len(rig.calls("secret")) == 1
-    assert not rig.backup_file.exists() and rig.trusted() == {}
-    assert rig.run().returncode == 0 and len(rig.trusted()) == 2  # failed, then retried: the keys are made
+    said = failed.stdout
+    assert failed.returncode == 1 and len(rig.calls("secret")) == 1
+    # the refusal says it plainly: the backup is kept, nothing is pinned, and what this GitHub account must have
+    assert str(rig.backup_file) in said and "kept" in said and "nothing is pinned" in said
+    assert "write access" in said and "repo scope" in said and "gh auth refresh" in said, said
+    assert rig.trusted() == {}
+    saved = rig.backup_file.read_bytes()
+    saved_key = key_in(rig.backup_file)
+    again = rig.run()  # a second run goes on from the saved backup: it makes no other backup key
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert rig.backup_file.read_bytes() == saved and len(rig.calls("secret")) == 2
+    primary = base64.b64decode(rig.calls("secret")[1]["stdin"].strip(), validate=True)
+    assert list(rig.trusted().items()) == [key_of(primary), key_of(saved_key)] and primary != saved_key
+    signed_out = Rig(tmp_path / "b").run(GH_FAIL="auth")  # gh is not signed in: stopped before a key is made
+    assert signed_out.returncode == 1 and "gh auth login" in signed_out.stdout and "Nothing was changed" in signed_out.stdout
+
+
+@needs_powershell
+def test_with_no_backup_folder_the_backup_is_saved_by_itself_and_read_back_before_the_secret(tmp_path: Path) -> None:
+    """11-12: no step of the owner. The default folder is outside the repository, only this Windows account can
+    read it, and the backup is on disk (and read back) before gh is asked to set the secret."""
+    assert SCRIPT.is_file(), "dev/release_keys.ps1 is missing"
+    rig = Rig(tmp_path)
+    probe = rig.default_folder / BACKUP_NAME
+    done = rig.run(default=True, GH_PROBE=str(probe))
+    said = done.stdout + done.stderr
+    assert done.returncode == 0, said
+    assert [p.name for p in rig.default_folder.iterdir()] == [BACKUP_NAME] and not list(rig.backup.iterdir())
+    assert not str(rig.default_folder).lower().startswith(str(ROOT).lower())  # outside the repository
+    call = rig.calls("secret")[0]
+    assert call["argv"] == SECRET_CALL and call["backup_seen"] == probe.read_text(encoding="ascii")  # there before gh
+    primary = base64.b64decode(call["stdin"].strip(), validate=True)
+    backup = key_in(probe)
+    assert list(rig.trusted().items()) == [key_of(primary), key_of(backup)]
+    secret = [base64.b64encode(k).decode("ascii") for k in (primary, backup)] + [primary.hex(), backup.hex()]
+    elsewhere = said + (rig.tools / "py-args.txt").read_text(encoding="ascii", errors="replace") + rig.keys.read_text(encoding="utf-8")
+    elsewhere += json.dumps([c["argv"] for c in rig.calls()])
+    assert not [s for s in secret if s in elsewhere]
+    leftovers = [p for p in (tmp_path).rglob("*") if p.is_file() and p.suffix in (".tmp", ".new")]
+    assert leftovers == []  # no temporary file with a key (or anything)
+    assert str(probe) in said and "Nothing for you to do" in said
+    # only this Windows account can read the folder: its access list is its own (not inherited), one rule, this user
+    listed = subprocess.run([str(pwsh.find_powershell()), "-NoProfile", "-NonInteractive", "-Command",
+                             "$a = Get-Acl -LiteralPath $env:ACL_OF; $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; "
+                             "$r = @($a.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])); "
+                             "Write-Output ($a.AreAccessRulesProtected.ToString() + ' ' + $r.Count + ' ' + ($r[0].IdentityReference.Value -eq $me) + ' ' + $r[0].AccessControlType)",
+                            ], capture_output=True, text=True, timeout=120, check=False, env={**os.environ, "ACL_OF": str(rig.default_folder)})  # fmt: skip
+    assert listed.stdout.split() == ["True", "1", "True", "Allow"], listed.stdout + listed.stderr
+
+
+@needs_powershell
+def test_an_existing_key_or_backup_is_never_overwritten_and_if_missing_only_says_so(tmp_path: Path) -> None:
+    assert SCRIPT.is_file(), "dev/release_keys.ps1 is missing"
+    rig = Rig(tmp_path / "a")
+    assert rig.run(default=True).returncode == 0
+    state = (rig.keys.read_bytes(), (rig.default_folder / BACKUP_NAME).read_bytes(), len(rig.calls()))
+    noop = rig.run(default=True, extra=("-IfMissing",))  # the release preparation asks again: nothing to do
+    assert noop.returncode == 0 and "already exist" in noop.stdout and "Nothing to do" in noop.stdout, noop.stdout
+    refused = rig.run(default=True)  # a plain second run still refuses
+    assert refused.returncode == 1 and "already exist" in refused.stdout
+    assert (rig.keys.read_bytes(), (rig.default_folder / BACKUP_NAME).read_bytes(), len(rig.calls())) == state
+    other = Rig(tmp_path / "b")  # a file that is not a key of ours sits in the default folder: kept as it is
+    other.default_folder.mkdir(parents=True)
+    (other.default_folder / BACKUP_NAME).write_text("# not ours\nmine\n", encoding="ascii")
+    done = other.run(default=True)
+    assert done.returncode == 1 and "never overwrites" in done.stdout and other.calls("secret") == []
+    assert (other.default_folder / BACKUP_NAME).read_text(encoding="ascii") == "# not ours\nmine\n" and other.trusted() == {}
 
 
 @needs_powershell
