@@ -151,6 +151,12 @@ CARD_BUSY_CODE = "NS-E201"
 #: The `owner` and `reason` of a record the nightly closed itself because its stage stopped as the PC woke
 #: from a sleep (card night-fits-b, 4b.4): continued by the next nightly run like a job left for time.
 SLEPT_OWNER = "the PC went to sleep"
+#: `owner` of a job whose stage stopped on a cause that passes by itself (the network, an engine restarting:
+#: `retry.passes`) after its tries: the next nightly run continues it (T04). On so many nights at most, then
+#: it waits for Retry: one job cannot take the first hours of every night.
+PASSING_OWNER = "a problem that passes by itself"
+PASSING_STOPS_MAX = 3
+PASSING_SPENT = f"problems of this kind stopped it on {PASSING_STOPS_MAX} nights"
 SLEPT_REASON = "slept"
 #: What the run does and does not hold off (`ns_common.keepawake`: ES_SYSTEM_REQUIRED stops idle sleep only).
 SLEEP_WAYS = (
@@ -708,6 +714,8 @@ def hold(paths: Paths, kind: str, owner_id: str, **fields: Any) -> Iterator[None
         # this run is interrupted too, the job is an interrupted job like any other and the nightly decides
         # about it again by the same decision (card night-fits: a healed stage is then continued).
         extra.update(cannot_fit=None, resume_problem=None, misses=0, first_next=False)
+    if kind == "job" and int(known.get("passing_stops") or 0) >= PASSING_STOPS_MAX:
+        extra.update(passing_stops=0, resume_problem=None)  # run by hand after it was given up: the same
     origin = known.get("origin") or extra.get("origin") or "manual"
     extra.pop("origin", None)
     write_record(
@@ -924,6 +932,12 @@ def _our_row(rows: Sequence[Any]) -> Any | None:
         if isinstance(params, dict) and params.get("source") == OFFER_SOURCE:
             return r
     return None
+
+
+def offered_card(db: SqlDb, job_id: str) -> str | None:
+    """The id of the Retry card `offer_job` made for the job (the dashboard's own cards are not ours)."""
+    mine = _our_row(_rows_for(db, job_id))
+    return None if mine is None else str(mine["job_id"])
 
 
 def _card_text(
@@ -1216,6 +1230,13 @@ def settle_slept(db: SqlDb, job_id: str, stage: str | None) -> None:
     _settle(db, job_id, "failed", "pending", stopped=stopped)
 
 
+def settle_passing(db: SqlDb, job_id: str, stage: str | None, said: str, reason: str | None) -> None:
+    """The nightly continued the job and a cause that passes by itself stopped it again (T04): its card says
+    which, and that the next nightly run continues it, or why it now waits for Retry (`reason`)."""
+    stopped = {"owner": PASSING_OWNER, "stage": stage, "cause": "passing", "cause_said": said}
+    _settle(db, job_id, "failed", "needs_retry" if reason else "pending", reason=reason, stopped=stopped)
+
+
 def settle_needs_retry(db: SqlDb, job_id: str, reason: str) -> None:
     """The nightly cannot continue the job (its channel was paused, it is too old): the card says Retry."""
     _settle(db, job_id, "failed", "needs_retry", reason=reason)
@@ -1279,6 +1300,8 @@ def resume_problem(paths: Paths, rec: Mapping[str, Any], now: datetime | None = 
         return "its channel now makes another type of video"
     if rec.get("cannot_fit"):  # the night's time decision gave it up (card night-fits): its own sentence
         return str(rec["cannot_fit"])
+    if int(rec.get("passing_stops") or 0) >= PASSING_STOPS_MAX:
+        return PASSING_SPENT
     from ns_studio import nightfit
 
     anchor = age_anchor(paths, rec, info)
@@ -1677,7 +1700,8 @@ def recovery_message(
     `("failed", <code>)`, `("waiting", None)` (the GPU was busy), `("paused", None)` (its channel was paused
     during the night), `("busy", None)` (a Retry from the Queue was already running it), or the night's time
     decision with its one sentence: `("out_of_time", <sentence>)`, `("gave_up", <sentence>)`, or
-    `("slept", <sentence>)` (its stage stopped as the PC woke from a sleep). Without an outcome the note never
+    `("slept", <sentence>)` (its stage stopped as the PC woke from a sleep) or `("passing", <sentence>)` (a
+    cause that passes by itself stopped it again). Without an outcome the note never
     claims the job is being continued: it says when it will be, and how to continue it by hand.
 
     A night's job (or run) whose stop `nightcause` explained starts with that sentence ("Windows restarted
@@ -1710,7 +1734,7 @@ def recovery_message(
             )
         elif what == "busy":
             tail = "It is being continued right now from the Queue."
-        elif what in ("out_of_time", "gave_up", "slept") and code:  # the night's decision, its one sentence
+        elif what in ("out_of_time", "gave_up", "slept", "passing") and code:  # one sentence
             tail = f"{code[:1].upper()}{code[1:]}."
         elif what == "out_of_time":
             tail = (

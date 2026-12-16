@@ -113,6 +113,16 @@ def pool_warnings(pools: Pools) -> list[str]:
     return out
 
 
+def format_problem(fmt: str, before: str | None = None) -> str | None:
+    """Why a channel cannot take the video type `fmt`: no video of it can be made yet, so every night would
+    begin a job that fails. A profile that has it already (`before`, written by hand) can still be edited."""
+    from ns_studio.orchestrator import without_stages  # it imports the stages: only where a profile changes
+
+    if fmt == before or not without_stages(fmt):
+        return None
+    return f"no video of the type {fmt!r} can be made yet: use master_first or shorts_only"
+
+
 def _norm(text: str) -> str:
     return " ".join(text.lower().split())
 
@@ -215,7 +225,7 @@ def add_channel(paths: Paths, db: Db, ch: Channel, *, now: datetime | None = Non
     if len(others) >= MAX_CHANNELS:
         raise StudioError("NS-E320", f"at most {MAX_CHANNELS} channels per install")
     problems = pool_problems(ch.pools)
-    problems += [p for p in [voice_name_problem(ch.voice)] if p]
+    problems += [p for p in [voice_name_problem(ch.voice), format_problem(ch.format)] if p]
     if problems:
         raise StudioError("NS-E320", "; ".join(problems))
     clash = distinct_problems(ch, others)
@@ -256,7 +266,8 @@ def edit_channel(paths: Paths, db: Db, slug: str, updates: dict[str, Any]) -> Ch
         edited, [c for c in all_channels(paths) if c.slug != slug]
     )
     # only a name this edit typed, or one a voice that was a preset now starts to use
-    problems += [p for p in [voice_name_problem(edited.voice, current.voice)] if p]
+    problems += [p for p in [voice_name_problem(edited.voice, current.voice),
+                             format_problem(edited.format, current.format)] if p]
     if problems:
         raise StudioError("NS-E320", "; ".join(problems))
     save_channel(paths, edited)

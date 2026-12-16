@@ -26,6 +26,12 @@ All notable changes to Nightshift are recorded here. The format follows
   no USB stick and no step of the owner. The backup is saved first, in a folder only that Windows account can read.
 
 ### Fixed
+- A short network or engine outage no longer ends a video: the step is tried again and goes on from what it saved.
+  Finished footage, chapters and Shorts are kept.
+- A job such an outage did stop is continued by the next night, on at most three nights, then it waits for Retry.
+- One Short that cannot be made or fails a check is left out; the full video and the other Shorts are kept.
+- `studio run` goes on with the other jobs after one fails, and still ends with an error.
+- A channel can no longer take the series compilation, which cannot be made yet and failed every night.
 - A story that is too long or too short is fixed one scene at a time in a saved working file, instead of being typed
   again as a whole; a short chapter gains an event, not filler.
 - A finished Short is kept when its length misses the one planned but is still sensible (half to twice of it).
