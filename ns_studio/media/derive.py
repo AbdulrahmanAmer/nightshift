@@ -6,6 +6,7 @@ treatment when the plan carries them, a freshly voiced hook and a closing line t
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -30,10 +31,12 @@ from ns_studio.media.clips import (
     record_footage_cost,
     treatment_probe,
 )
+from ns_studio.media.dropped import RENDER_DROPPED, say_dropped, write_dropped
 from ns_studio.media.formats import footage_orientation, shot_range, style_for_format
 from ns_studio.media.job_formats import job_format, job_format_entry
 from ns_studio.media.master import ShortSpec, load_shorts, load_words
 from ns_studio.media.presets import FONTS_DIR, visual_treatment
+from ns_studio.media.progress import ItemProgress, key_of
 from ns_studio.media.render import (
     FINAL_LUFS,
     FINAL_TP,
@@ -49,6 +52,9 @@ from ns_studio.text.story_profile import with_mark
 HOOK_GAP_S = 0.15
 CLOSE_GAP_S = 0.35
 SHORT_MAX_S = 179.0
+#: What can be wrong with one Short alone: it is left out, the master and the other Shorts are kept (T04).
+#: Anything else (the network, a full disk) is about the PC and stops the stage.
+SHORT_FAULTS = frozenset({"NS-E303", "NS-E401", "NS-E402", "NS-E403", "NS-E404"})
 
 
 def short_beats(
@@ -174,11 +180,24 @@ def derive_short(
     return report, {"total_s": total, "treatment": treatment.name, "shots": [s.to_json() for s in shots]}
 
 
+def short_key(ctx: JobContext, spec: ShortSpec, timing: dict[str, Any], plan: list[dict[str, Any]],
+              manifest: dict[str, Any]) -> str:
+    """Everything a derived Short is made from: a finished one is kept while this does not change."""
+    ids = [i for i in (f"c{spec.chapter}", f"h{spec.k}", f"x{spec.k}") if i in manifest]
+    sources = [p for i in ids for p in (Path(manifest[i]["path"]), ctx.file(f"words/{i}.json"))]
+    beats = [b for b in plan if b.get("chapter") == spec.chapter]
+    fmt = job_format(ctx, "short")
+    look = [ctx.combo.caption_style, ctx.combo.visual_treatment, mask_profanity_setting(ctx.channel)]
+    return key_of(asdict(spec), timing, beats, look, fmt.model_dump(mode="json"),
+                  ctx.runtime.video.model_dump(mode="json"), *sources)
+
+
 class ShortsDeriveStage:
     """Stage `shorts_derive` (S1 + S2): one fresh vertical Short per selected moment.
 
     Writes `shorts/s<k>/{audio.wav,short.mp4}`, `captions/s<k>.{ass,json}`, `clips/shorts_shots.json` and
-    `render/report.json` (per Short, with the caption drift QC reads).
+    `render/report.json` (per Short, with the caption drift QC reads). A finished Short is kept when the
+    stage stops after it (`shorts/progress.json`); one that cannot be made is dropped (`render/dropped.json`).
     """
 
     name: str = "shorts_derive"
@@ -186,6 +205,7 @@ class ShortsDeriveStage:
     inputs: tuple[str, ...] = (
         "shorts_timing.json", "visual_plan.json", "captions/report.json", "short_combos.json",
     )
+    optional_inputs: tuple[str, ...] = ("audio/manifest.json", "shorts_plan.json")
     outputs: tuple[str, ...] = ("render/report.json",)
 
     def run(self, ctx: JobContext) -> None:
@@ -200,16 +220,40 @@ class ShortsDeriveStage:
         used: set[tuple[str, str]] = set()  # one set for all Shorts: siblings never share a clip (NS-E611)
         report: dict[str, Any] = {}
         shots_out: dict[str, Any] = {}
+        dropped: dict[str, str] = {}
+        failed: list[NsError] = []
+        progress = ItemProgress(ctx, "shorts/progress.json")
         try:
             for spec in load_shorts(ctx):
                 item = f"s{spec.k}"
-                report[item], shots_out[item] = derive_short(
-                    ctx, spec, timings[spec.k], plan, manifest, captions_report, searcher, cache, blocked,
-                    used,
-                )
+                key = short_key(ctx, spec, timings[spec.k], plan, manifest)
+                done = progress.get(item, key)
+                if done is not None:
+                    mine = {(str(s["source"]), str(s["clip_id"])) for s in done["shots"]["shots"]}
+                    if not mine & blocked:  # no other video has used its footage since
+                        report[item], shots_out[item] = done["report"], done["shots"]
+                        used |= mine
+                        continue
+                try:
+                    report[item], shots_out[item] = derive_short(
+                        ctx, spec, timings[spec.k], plan, manifest, captions_report, searcher, cache, blocked,
+                        used,
+                    )
+                except NsError as e:
+                    if e.code not in SHORT_FAULTS:
+                        raise
+                    failed.append(e)
+                    dropped[item] = str(e)
+                    say_dropped(ctx, item, str(e), "could not be made")
+                    continue
+                progress.put(item, key, [Path(report[item]["path"])], report=report[item],
+                             shots=shots_out[item])
                 ctx.log.info("render_done", job_id=ctx.job_id, item=item,
                              duration_s=report[item]["duration_s"], shots=report[item]["shots"])
         finally:  # what the Shorts' footage cost, also when the stage failed half way (F5)
             record_footage_cost(ctx, cache)
+        if failed and not report and all(e.code == "NS-E401" for e in failed):
+            raise failed[0]  # FFmpeg refuses every one of them: not the fault of a Short
+        write_dropped(ctx, RENDER_DROPPED, dropped)
         ctx.write_json("clips/shorts_shots.json", shots_out)
         ctx.write_json("render/report.json", with_mark(ctx, report))
