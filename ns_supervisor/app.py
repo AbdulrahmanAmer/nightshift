@@ -23,7 +23,7 @@ from fastapi.responses import JSONResponse, StreamingResponse  # pyright: ignore
 from pydantic import BaseModel, Field, StrictBool, StrictInt
 
 from installer.stage2.web import venvrepair
-from ns_common import first_start, homeguard
+from ns_common import card_times, first_start, homeguard
 from ns_common.atomic import sweep_stale_tmp
 from ns_common.config import load_install_state, load_runtime
 from ns_common.errors import NsError, describe
@@ -33,7 +33,7 @@ from ns_common.models import Runtime
 from ns_common.paths import Paths, repo_root
 from ns_common.secret_file import relock_existing
 from ns_common.singleton import AlreadyRunning, FileLock
-from ns_supervisor import fitmigrate, launch_reach, notify, tmpsweep, update_check
+from ns_supervisor import fitmigrate, launch_reach, notify, start_timing, tmpsweep, update_check, updater_copy
 from ns_supervisor.core import Supervisor, SupervisorConfig
 from ns_supervisor.health_cfg import read_health_timeout
 from ns_supervisor.scheduled import overdue_scheduled_jobs
@@ -49,7 +49,7 @@ class AcquireBody(BaseModel):
     owner: str
     model_alias: str | None = None
     wait: bool = True
-    timeout_s: float = 7200
+    timeout_s: float = card_times.WAIT_CAP_S
     # The caller's own process (F-H47): the GPU is freed once it is gone. A pid that is not a positive whole
     # number (a string, 0, -5, 1.5, true) is refused with 422; missing means no check.
     pid: Annotated[StrictInt, Field(gt=0, le=0xFFFFFFFF)] | None = None
@@ -339,18 +339,22 @@ def _note_once(paths: Paths, log: Any, message: str, code: str, about: str) -> N
 def _serve(args: argparse.Namespace, paths: Paths) -> int:
     import uvicorn  # pyright: ignore[reportMissingImports]
 
+    clock = start_timing.StartClock()      # 08a-09: how long this process had run before it began to serve
     # F-10c: before the engine reads a settings file, an interrupted rollback is finished or undone and the
     # first start after an older updater takes the settings copy (both never raise)
     first_start.ensure(paths.config)
     # card launcher-reach: an install an older updater brought here gets the launch script, shortcuts and a
     # task action that go through it (a thread: it never delays or stops the engine)
     launch_reach.start(paths, first_start.program_dir())
+    # 08a-04: the copies of the update worker's venv that no update uses (a thread, never delays the engine)
+    updater_copy.start_sweep(paths)
     try:
         runtime = load_runtime(paths)
     except NsError:
         runtime = Runtime.default("gpu")  # no runtime.json yet: the engine still comes up
     else:
         runtime = fitmigrate.migrate(paths, runtime)  # once: llama.cpp's fit places the model (never raises)
+    clock.mark("setup")
     port = args.port or runtime.supervisor_port
     if not args.headless and sys.platform == "win32":
         import ctypes
@@ -359,6 +363,8 @@ def _serve(args: argparse.Namespace, paths: Paths) -> int:
 
     cfg = SupervisorConfig(health_timeout_s=read_health_timeout(paths))
     sup = Supervisor(paths, runtime, config=cfg, update_check=update_check.make_job(paths))
+    clock.mark("supervisor")
+    start_timing.report(sup.log, clock)
     relock_secret_files(paths, sup.log)
     app = create_app(sup, start_dashboard=not args.headless)
     server = uvicorn.Server(uvicorn.Config(

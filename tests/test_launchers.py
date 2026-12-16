@@ -163,7 +163,7 @@ def test_code_launcher_acquires_as_opencode_and_releases_in_finally() -> None:
     # the baseURL is refreshed from runtime.json after the model is up and before OpenCode starts
     assert text.index("/acquire") < text.index("Sync-NsOpenCodePort") < text.index("OPENCODE_CONFIG")
     # the acquire result (the running llama-server's address) is kept and handed over, not thrown away
-    assert "$ep = Invoke-NsPost -Path '/acquire'" in text
+    assert "$ep = Invoke-NsPostWaiting -Path '/acquire'" in text
     assert "Sync-NsOpenCodePort -BaseUrl" in text and "'/v1'" in text
 
 
@@ -631,7 +631,7 @@ def test_code_launcher_sends_its_own_pid_in_the_acquire_body() -> None:
     text = read("nightshift-code.ps1")
     body = next(ln for ln in text.splitlines() if ln.strip().startswith("$body = @{"))
     assert "owner = $owner" in body and "pid = $PID" in body, body
-    assert text.index("$body = @{") < text.index("$ep = Invoke-NsPost -Path '/acquire' -Body $body")
+    assert text.index("$body = @{") < text.index("Invoke-NsPostWaiting -Path '/acquire' -Body $body")
     assert "finally" in text[text.index("OPENCODE_CONFIG") :]
     assert text.rindex("finally") < text.rindex("Invoke-NsCodeRelease 'OpenCode ended'")
 
@@ -926,6 +926,7 @@ def test_wait_for_the_host_returns_its_exit_code_or_ready(tmp_path: Path) -> Non
 BS = chr(92)
 
 ROLE_PROBE = """
+. (Join-Path (Split-Path -Parent $env:NS_PS1) '_common.ps1')       # Get-HostHome is Get-NsHome (10b-12)
 $errs = $null; $tokens = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($env:NS_PS1, [ref]$tokens, [ref]$errs)
 $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and

@@ -11,6 +11,7 @@ import type { Footage, Format, Idea, Job, PendingVoice, SeriesStory, Story, Voic
 import { fetchLabel, footageRequest, FOOTAGE_MAX, type Orientation } from "../lib/footage";
 import { countWords, SERVER_CAPS } from "../lib/limits";
 import { libraryHash, tabFromQuery } from "../lib/route";
+import { filterByChannel, withChannel } from "../lib/channelChoice";
 import { cx } from "../ui/kit";
 import { LoadFailure } from "../ui/LoadFailure";
 import { Scene } from "../visuals/Scene";
@@ -66,9 +67,12 @@ const IDEA_LABEL: Record<string, string> = { new: "New", approved: "Approved for
 const IDEA_TONE: Record<string, Tone> = { new: "neutral", approved: "accent", used: "success", rejected: "danger", dropped: "danger" };
 
 function Ideas() {
-  const { status, toast, ask, channelName, confirm } = useApp(); const chans = status?.channels || [];
-  const ideas = useLoad<Idea[]>(() => api.get("/library/ideas"), [], []);
-  const [title, setTitle] = useState(""); const [premise, setPremise] = useState(""); const [chan, setChan] = useState(chans[0]?.slug || "");
+  const { status, toast, ask, channelName, confirm, channel, setChannel } = useApp(); const chans = status?.channels || [];
+  // The chosen channel's ideas only (the server filters); the counts beside the filter are counted from this list, so they agree with it.
+  const ideas = useLoad<Idea[]>(() => api.get(withChannel("/library/ideas", channel)), [channel], [], channel);
+  const [title, setTitle] = useState(""); const [premise, setPremise] = useState(""); const [picked, setChan] = useState("");
+  // A new idea goes to the chosen channel unless the owner picks another in the box; with All channels, the first one (as before).
+  const chan = picked || channel || chans[0]?.slug || "";
   const [filter, setFilter] = useState<string>("all");
   const norm = (s: string) => (s === "dropped" ? "rejected" : s);
   const shown = ideas.data.filter((i) => filter === "all" || norm(i.status) === filter);
@@ -113,7 +117,7 @@ function Ideas() {
             </div>
           </Card>
         );
-      }) : ideas.error ? null : <EmptyState icon="lightbulb" className={SPAN["6/4"]} title="No ideas here">Add one above, or ask the Assistant for concepts</EmptyState>}
+      }) : ideas.error ? null : <EmptyState icon="lightbulb" className={SPAN["6/4"]} title={channel ? `No ideas for ${channelName(channel)}` : "No ideas here"} action={channel ? <Button variant="soft" onClick={() => setChannel("")}>Show all channels</Button> : undefined}>{channel ? "Other channels may have some. " : ""}Add one above, or ask the Assistant for concepts</EmptyState>}
     </DashGrid>
   );
 }
@@ -126,8 +130,8 @@ function Search({ value, onChange, placeholder }: { value: string; onChange: (s:
 }
 
 function Stories() {
-  const { channelName, ask, confirm, toast } = useApp(); const [q, setQ] = useState("");
-  const stories = useLoad<Story[]>(() => api.get(`/library/stories?q=${encodeURIComponent(q)}`), [q], [], q);
+  const { channelName, ask, confirm, toast, channel, setChannel } = useApp(); const [q, setQ] = useState("");
+  const stories = useLoad<Story[]>(() => api.get(withChannel(`/library/stories?q=${encodeURIComponent(q)}`, channel)), [q, channel], [], `${q}|${channel}`);
   const st: Record<string, [string, Tone]> = { none: ["No video yet", "neutral"], pending: ["Waiting for review", "accent"], posted: ["Posted", "success"], approved: ["Approved", "success"], rejected: ["Rejected", "danger"] };
   const remove = async (s: Story) => {
     if (!(await confirm({ title: "Remove this story?", body: `${s.title}. Its videos and files go with it. ${MOVED}`, ok: "Remove", danger: true }))) return;
@@ -157,7 +161,7 @@ function Stories() {
             </div>
           </Card>
         );
-      }) : stories.error ? null : <EmptyState icon="book" className={SPAN["6/4"]} title="No stories match" />}
+      }) : stories.error ? null : <EmptyState icon="book" className={SPAN["6/4"]} title={channel ? `No stories for ${channelName(channel)}${q ? " match" : ""}` : "No stories match"} action={channel ? <Button variant="soft" onClick={() => setChannel("")}>Show all channels</Button> : undefined}>{channel ? "Other channels may have some" : undefined}</EmptyState>}
     </DashGrid>
   );
 }
@@ -536,8 +540,10 @@ const NEXT_STEP: Record<string, string> = {
 const nextWords = (s: string) => NEXT_STEP[s] ?? (s.startsWith("write part") ? `Write ${s.slice(6)}` : s.startsWith("approve part") ? `Read and approve ${s.slice(8)}` : s);
 
 function Series() {
-  const { ask, go, toast, channelName } = useApp();
-  const list = useLoad<SeriesStory[]>(() => api.get("/library/series"), [], []);
+  const { ask, go, toast, channelName, channel, setChannel } = useApp();
+  const loaded = useLoad<SeriesStory[]>(() => api.get("/library/series"), [], []);
+  // Every series carries its channel: the chosen channel's only (the list is whole on the server).
+  const list = { ...loaded, data: filterByChannel(loaded.data, channel) };
   const [busy, setBusy] = useState<string | null>(null);
   const start = () => { ask({ page: "library", tab: "series" }, "Draft 3 story concepts for a series", false); go("#/assistant"); };
   const about = (s: SeriesStory) => { ask({ page: "library", tab: "series", story_slug: s.slug }, `What is the next step for the series ${s.title}?`, false); go("#/assistant"); };
@@ -554,6 +560,7 @@ function Series() {
   return (
     <DashGrid label="Series">
       {list.error && <LoadFailure what="the series" load={list} kept={list.data.length > 0} className={SPAN["4/4"]} />}
+      {channel && loaded.data.length > 0 && !list.data.length && <p className={cx("text-ds-sm text-ds-text-2", SPAN["4/4"])}>No series for {channelName(channel)}. Other channels have some. <Button size="sm" variant="soft" onClick={() => setChannel("")}>Show all channels</Button></p>}
       {list.data.map((s) => {
         const ready = s.parts.some((p) => p.status === "approved") && s.has_design;
         return (
@@ -592,7 +599,7 @@ function Series() {
             </li>
           ))}
         </ol>
-        {!list.data.length && !list.loading && !list.error && <EmptyState icon="integrations" className="mt-5" title="No series yet" action={<Button leadingIcon="chat" onClick={start}>Draft a series with the Assistant</Button>}>Series you develop with the Assistant show up here with each part's status</EmptyState>}
+        {!loaded.data.length && !list.loading && !list.error && <EmptyState icon="integrations" className="mt-5" title="No series yet" action={<Button leadingIcon="chat" onClick={start}>Draft a series with the Assistant</Button>}>Series you develop with the Assistant show up here with each part's status</EmptyState>}
       </Card>
       <PromoCard className={cx("self-stretch", SPAN["2/4"])} illustration={<SeriesIllustration />} title="Start a series" description="Tell the Assistant the premise. It drafts three concepts you can keep or redo" ctaLabel="Open the Assistant" onCta={start} />
     </DashGrid>

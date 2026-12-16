@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+from ns_common.card_times import WAIT_CAP_S
 from ns_common.commandline import render
 from ns_common.db import new_job_id
 from ns_common.errors import NsError
@@ -681,21 +682,24 @@ def make_gpu_gate(
     *,
     sleeper: Callable[[float], None] = time.sleep,
     poll_s: float = 2.0,
-    max_wait_s: float = 7200.0,
+    max_wait_s: float = WAIT_CAP_S,
 ) -> GpuGate:
     """Gate that waits while the supervisor reports a GPU owner (nightly run, Nightshift Code).
 
-    A missing supervisor does not block (the adapter then fails with its own message). Gives up
-    after `max_wait_s` with NS-E201.
+    A missing supervisor does not block (the adapter then fails with its own message). A lease the same
+    studio job left behind does not either: the engine hands it on to that job at once (07-12). Gives up after
+    `max_wait_s` with NS-E201.
     """
 
     def gate(ctl: JobControl) -> None:
         waited = 0.0
+        params = ctl.params
+        own = {f"studio:{params[k]}" for k in ("resume_job_id", "studio_job_id", "job_id") if params.get(k)}
         while True:
             ctl.check_cancel()
             status = status_fn()
             owner = (status or {}).get("gpu_owner")
-            if not owner:
+            if not owner or owner in own:
                 return
             if waited >= max_wait_s:
                 raise NsError("NS-E201", f"GPU still held by {owner} after {int(waited)} s")

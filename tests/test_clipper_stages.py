@@ -22,7 +22,7 @@ from tests.helpers import make_channel, make_ctx
 
 needs_ffmpeg = pytest.mark.skipif(not ffmpeg.available(), reason="ffmpeg not available")
 LLM_FIXTURES = Path(__file__).parent / "fixtures" / "clipper" / "llm"
-UP_TO_LAYOUT = 6  # import, audio, analyze, transcribe, select, layout
+UP_TO_LAYOUT = [s.name for s in sc.CLIP_STAGES].index("clip_layout") + 1
 
 
 def make_job(tmp_path: Path, **param_kw: object) -> JobContext:
@@ -47,12 +47,12 @@ def run_through(ctx: JobContext, last: str) -> None:
 # ---------- registry and pure helpers ----------
 def test_clip_format_is_registered_in_the_revised_order() -> None:
     assert orchestrator.FORMAT_STAGES["clip"] == [
-        "clip_import", "clip_audio", "clip_analyze", "clip_transcribe", "clip_select", "clip_layout",
-        "clip_captions", "clip_render", "clip_seo", "clip_qc", "clip_outbox",
+        "clip_import", "clip_audio", "clip_analyze", "clip_transcribe", "clip_select", "clip_seo",
+        "clip_layout", "clip_captions", "clip_render", "clip_qc", "clip_outbox",
     ]
     stages = orchestrator.plan_job("clip")
     tenants = [s.tenant for s in stages]
-    assert tenants == [None, None, None, "whisper", "llama", None, None, None, "llama", None, None]
+    assert tenants == [None, None, None, "whisper", "llama", "llama", None, None, None, None, None]
     assert all(s.name in REGISTRY for s in stages)
 
 

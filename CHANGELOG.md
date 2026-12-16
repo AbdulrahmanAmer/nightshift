@@ -8,6 +8,10 @@ All notable changes to Nightshift are recorded here. The format follows
 ## [Unreleased]
 
 ### Added
+- `ns doctor` says what would stop a scheduled night on this PC (waking, missed start, battery, sign-in), and the logs
+  say how long each step of a start took.
+- The top bar has a channel switch: all channels, one of them, or a new one. Queue, Library, Create, Results, Channels
+  and the Assistant follow it, and the choice is kept.
 - `dev/bench.py`: a real GPU bench. It runs a checkout on an install's real models and card, on a data folder and
   ports of its own, and `prove` says whether every engine took its turn (docs/DEV_MODE.md).
 - The dashboard's header names what is not real: fake engines, a fake voice, placeholder footage or a test copy.
@@ -18,6 +22,11 @@ All notable changes to Nightshift are recorded here. The format follows
   solved in one more planning.
 - The critic decides on the whole story: one weak middle chapter no longer ends the job.
 - The story model is told what a channel's labels mean ("slow burn", "reverse reveal").
+- The card's needs are measured while an engine works, and two models stay on the card together only when their
+  measured needs fit; an estimate never counts.
+- A clip job writes its titles beside the selection, so the story model is loaded once.
+- The chat answers during a job: with the job's own model while it is loaded, else it says who has the card and how
+  long that usually takes.
 - The story model is one entry of `manifest.json`: an update or setup moves an install to the new model, keeps the
   former file, and can go back. Without internet or room the former model stays in use.
 - `ns models get language` fetches this version's story model for an install that stayed on the former one.
@@ -31,6 +40,13 @@ All notable changes to Nightshift are recorded here. The format follows
   no USB stick and no step of the owner. The backup is saved first, in a folder only that Windows account can read.
 
 ### Fixed
+- An update does not start under a running night or job: it names the work and changes nothing.
+- `ns stop` and Stop All say what they stop and that the work is kept, and show a failure instead of closing.
+- Nightshift Code says who has the graphics card, and gives it back when OpenCode or its model ends.
+- Old copies left by updates are removed, and two updates can no longer get in each other's way.
+- The window no longer closes itself on a busy dashboard, and the Studio shortcut keeps spaces inside quotes.
+- A hand-over of the card that fails leaves no lease and no half-started engine, and its time limits come from one place.
+- The final wording is checked before it is voiced, while the story model is still loaded.
 - Setup marks a step done only when it was checked: a warning keeps the step open, any failing check stops the smoke
   test, the nightly task is "unchecked" when Windows gave no answer, and the last page lists only files that arrived.
 - Stopping setup, or a time limit, ends `ns tune` and `ns verify` with everything they started.

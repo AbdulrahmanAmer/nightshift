@@ -15,6 +15,7 @@ from ns_common.paths import Paths
 from ns_common.textstats import split_sentences
 from ns_studio.context import JobContext
 from ns_studio.policy.base import Check, fail, ok
+from ns_studio.policy.final_wording import ask_early, flagged
 from ns_studio.policy.judge import JudgeFn, default_judge, record_notes, verdict_failed
 from ns_studio.policy.meta import (
     collect_items,
@@ -131,6 +132,9 @@ class UnsafeTopics(Check):
         if verdict_failed(answer):
             cats = ", ".join(str(f.get("category", "?")) for f in answer.get("flags", [])) or "unspecified"
             return fail(f"flagged: {cats}; {answer.get('reason', '')}".strip())
+        early = ask_early(ctx, self.judge)  # the final gate's question, while the story model is here (05-16)
+        if early is not None and verdict_failed(early):
+            return fail(flagged(early))
         return ok(f"intensity={notes['intensity']}")
 
 

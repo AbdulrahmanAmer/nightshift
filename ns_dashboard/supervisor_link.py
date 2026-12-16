@@ -13,6 +13,7 @@ from typing import Any
 
 import httpx
 
+from ns_common import card_times
 from ns_common.acquire import Acquirer, Endpoint, Service
 from ns_common.config import load_runtime
 from ns_common.errors import NsError
@@ -205,6 +206,7 @@ class HttpAcquirer:
     def __init__(self, base_url: str, *, client: httpx.Client | None = None) -> None:
         self.base_url = base_url.rstrip("/")
         self._client = client or httpx.Client()
+        self.pid: int | None = None  # as `SupervisorClient.pid`
 
     def acquire(
         self,
@@ -220,12 +222,14 @@ class HttpAcquirer:
         body: dict[str, Any] = {"service": service, "owner": owner, "wait": True, "timeout_s": timeout_s}
         if model_alias:
             body["model_alias"] = model_alias
+        pid = self.pid if pid is None else pid
         if pid is not None:
             body["pid"] = pid
         if vram_wait:
             body["vram_wait"] = True
         try:
-            r = self._client.post(f"{self.base_url}/acquire", json=body, timeout=timeout_s + 30)
+            listen = card_times.answer_s(timeout_s)
+            r = self._client.post(f"{self.base_url}/acquire", json=body, timeout=listen)
             if r.status_code == 409:
                 # the engine's NS-E201 (the graphics card is held by another task) or NS-E208 (other programs
                 # hold its memory): not a crashed service
@@ -250,10 +254,14 @@ class HttpAcquirer:
 
 
 def make_acquirer(base_url: str) -> Acquirer:
-    """`ns_supervisor.client.SupervisorClient` when importable, else `HttpAcquirer`."""
+    """`ns_supervisor.client.SupervisorClient` when importable, else `HttpAcquirer`. It names this process at
+    every acquire: what the Dashboard held (a voice sample, a chat turn) is free once it is gone (07-12)."""
+    made: Any
     try:
         from ns_supervisor.client import SupervisorClient  # type: ignore[import-not-found]
 
-        return SupervisorClient(base_url)
+        made = SupervisorClient(base_url)
     except (ImportError, TypeError):
-        return HttpAcquirer(base_url)
+        made = HttpAcquirer(base_url)
+    made.pid = os.getpid()
+    return made

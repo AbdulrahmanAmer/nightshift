@@ -1,7 +1,7 @@
 """C8 Clipper: the clip job stages, registered as `FORMAT_STAGES["clip"]` (spec 19.2).
 
-import -> audio -> analyze -> transcribe (whisper) -> select + judge (llama) -> layout -> captions -> render
--> seo (llama) -> qc -> outbox. Job parameters live in `<job_dir>/clip_params.json` (`ClipParams`).
+import -> audio -> analyze -> transcribe (whisper) -> select + judge (llama) -> seo (llama) -> layout ->
+captions -> render -> qc -> outbox. Job parameters live in `<job_dir>/clip_params.json` (`ClipParams`).
 Every stage is idempotent through the C7 stage runner (inputs hash + outputs exist).
 """
 from __future__ import annotations
@@ -1033,10 +1033,10 @@ CLIP_STAGES: list[Stage] = [
     AnalyzeStage(),
     TranscribeStage(),
     SelectStage(),
+    SeoStage(),  # beside the selection: the story model is loaded once, and it needs no rendered clip (02-08)
     LayoutStage(),
     CaptionsStage(),
     RenderStage(),
-    SeoStage(),
     QcStage(),
     OutboxStage(),
 ]
