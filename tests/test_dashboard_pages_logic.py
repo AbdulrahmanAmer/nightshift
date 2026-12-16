@@ -16,6 +16,7 @@ import json
 import shutil
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -29,8 +30,9 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def run_ts(tmp_path: Path, body: str) -> object:
+def run_ts(tmp_path: Path, body: str) -> Any:
     """Bundle `body` (TypeScript that imports from `@/` = ui/src and ends with `console.log(JSON.stringify(...))`) and run it."""
+    assert NODE is not None  # the module-level skip covers a missing node
     entry = tmp_path / "entry.ts"
     entry.write_text(body.replace('"@/', f'"{SRC.as_posix()}/'), encoding="utf-8")
     out = tmp_path / "entry.mjs"
