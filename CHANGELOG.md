@@ -58,6 +58,8 @@ All notable changes to Nightshift are recorded here. The format follows
   no USB stick and no step of the owner. The backup is saved first, in a folder only that Windows account can read.
 
 ### Fixed
+- An idea's premise no longer holds the twist, setting and keywords too, which gave the story away to its writer and was
+  copied into later ideas.
 - The idea bank keeps an idea's setting, protagonist, keywords and chapter plan, so a saved idea is written as it was
   planned.
 - Calibration no longer takes ideas from the owner's bank, scores the revised text, keeps the weak stories as examples

@@ -96,6 +96,20 @@ def ideas_budget(ctx: JobContext) -> Budget:
     )
 
 
+# Where the rest of the form starts when the model wrote all of it into the premise: a sentence that begins
+# "The twist is", or the name of another field with a colon.
+_FORM = re.compile(
+    r"(?<=[.!?])\s+The twist is\b|\s(?:Twist|Setting|Protagonist|Why chapters|Keywords)\s*:", re.IGNORECASE
+)
+
+
+def premise_only(text: str) -> str:
+    """The premise without the other fields of the form. They have places of their own in the idea; left in,
+    the writer gives the twist away, and the next draw copies the form from the list of earlier premises."""
+    at = _FORM.search(text)
+    return (text[: at.start()].strip() or text) if at else text
+
+
 def has_chapter_potential(idea: dict[str, Any]) -> bool:
     """True when the idea says how it stretches to chapters (its `why_chapters` is not empty or "n/a")."""
     return str(idea.get("why_chapters") or "").strip().lower().rstrip(".") not in NO_CHAPTER_POTENTIAL
@@ -486,10 +500,11 @@ class IdeasStage:
             "select premise from ideas where channel=? order by idea_id desc limit 50",
             (ctx.channel.slug,),
         )
-        out = call_json(
-            ctx, "ideas", n=8, budget=ideas_budget(ctx), avoid_premises=[r["premise"] for r in rows]
-        )
+        told = [premise_only(r["premise"]) for r in rows]
+        out = call_json(ctx, "ideas", n=8, budget=ideas_budget(ctx), avoid_premises=told)
         ideas = [parse_model(Idea, i, "idea").model_dump() for i in out["ideas"]]
+        for i in ideas:
+            i["premise"] = premise_only(i["premise"])
         ctx.write_json("ideas_all.json", ideas)
         vecs = ctx.services.embed.embed([i["premise"] for i in ideas])
         past = told_ideas(ctx)
