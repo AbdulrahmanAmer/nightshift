@@ -15,7 +15,7 @@ EXAMPLE = json.loads((ROOT / "installer" / "answers.example.json").read_text(enc
 
 def good_draft(**over) -> dict:
     draft = {
-        "ownerName": "Abdo",
+        "ownerName": "Sam",
         "channel": {"displayName": "After Dark Tales", "niche": "horror fiction", "language": "en"},
         "homePath": "D:\\Nightshift", "llmTier": "small", "voice": {"speaker": "Ryan"},
         "modelsSource": {"kind": "internet", "path": None}, "runTime": "03:00", "mastersPerWeek": 1,
@@ -115,7 +115,7 @@ def test_draft_to_answers_is_snake_case_and_never_holds_a_key():
     assert raw["nightly"] is None and raw["nightly_seen"] is None    # a draft without the switch asks nothing
     assert raw["models_source_kind"] == "drive_zip" and raw["models_source"] == "E:\\zips"
     assert raw["pexels_api_key"] == "" and raw["pixabay_api_key"] == ""
-    assert raw["owner_name"] == "Abdo" and raw["ui_theme"] == "dark" and raw["llm_tier"] == "small"
+    assert raw["owner_name"] == "Sam" and raw["ui_theme"] == "dark" and raw["llm_tier"] == "small"
     assert raw["channel"]["display_name"] == "After Dark Tales" and raw["voice"]["speaker"] == "Ryan"
     assert "pk-test" not in json.dumps(raw) and "xk-test" not in json.dumps(raw)
     internet = answers_view.draft_to_answers(good_draft(modelsSource={"kind": "internet", "path": "E:\\x"}))

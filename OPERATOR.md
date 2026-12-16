@@ -963,6 +963,9 @@ access rule of its own: it gets the folder's. Name a folder ON the drive (`E:\ni
 (`E:\`): the root is unproven (the script was read, never run on one). The folder must exist, must not be inside
 the repository, and must hold no backup file yet (the script never overwrites one).
 
+The repository is the one `gh repo view` names for the folder you run it in (its GitHub remote); if gh cannot say, the script stops before it
+makes anything.
+
 It makes two key pairs. The **primary** private key goes straight into the repository's GitHub secret
 `NS_RELEASE_SIGNING_KEY` (it is never written to this PC and never shown); the release run signs with it. The
 **backup** private key is written to `<BackupFolder>\nightshift-release-backup-key.txt` and nowhere else. The two

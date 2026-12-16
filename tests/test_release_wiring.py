@@ -216,6 +216,24 @@ def test_release_body_template_has_the_download_table_and_changelog_pointer():
     assert "dev/release_notes.md" in wf and ".Replace('<ver>', $version)" in wf
 
 
+def test_the_release_body_names_the_repository_the_run_is_in_and_the_template_names_none(tmp_path: Path):
+    """11-15: the CHANGELOG link in the release body is built from the repository the release run is in, so
+    the template holds no account name and a fork or a moved repository links to itself."""
+    assert "github.com/<repo>/blob/main/CHANGELOG.md" in read("dev/release_notes.md")
+    (tmp_path / "dev").mkdir(exist_ok=True)
+    (tmp_path / "release-notes.md").unlink(missing_ok=True)
+    (tmp_path / "VERSION").write_text("0.1.15\n", encoding="utf-8")
+    (tmp_path / "CHANGELOG.md").write_text(CHANGELOG_SAMPLE, encoding="utf-8")
+    (tmp_path / "dev" / "release_notes.md").write_text(
+        "Download <ver>: https://github.com/<repo>/blob/main/CHANGELOG.md\n", encoding="utf-8")
+    proc = _run_pwsh(
+        _release_step("Tag, VERSION and CHANGELOG agree"), tmp_path,
+        {"TAG": "v0.1.15", "GITHUB_REPOSITORY": "some-owner/some-repo"})
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    notes = (tmp_path / "release-notes.md").read_text(encoding="utf-8")
+    assert "Download 0.1.15: https://github.com/some-owner/some-repo/blob/main/CHANGELOG.md" in notes, notes
+
+
 def test_the_manifest_pins_the_v0_1_4_voice_engine_asset_under_its_new_name():
     pin = json.loads(read("manifest.json"))["bins"]["qwentts"]
     assert pin["url"].endswith("/download/v0.1.4/Nightshift-VoiceEngine-win-cuda-x64.zip")
@@ -501,7 +519,7 @@ def test_a_prerelease_is_not_offered_as_the_update(tmp_home: Path):  # the check
     assert res["update_available"] is False and res["latest"] == "0.1.14"
     # the updater reads only GitHub's "latest release" endpoint, which skips prereleases and drafts; it never
     # reads the list of releases, where the candidate would be the newest entry
-    assert requests == ["/repos/AbdulrahmanAmer/nightshift/releases/latest"]
+    assert requests == [f"/repos/{releases.REPO}/releases/latest"]
 
 
 def test_a_prerelease_or_draft_answered_as_the_latest_release_is_refused(tmp_home: Path):

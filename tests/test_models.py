@@ -52,7 +52,8 @@ def test_every_schema_file_matches_models():
     for name, model in m.SCHEMA_MODELS.items():
         f = out / f"{name}.schema.json"
         assert f.exists(), f"missing {f}; run python -m ns_common.models"
-        assert json.loads(f.read_text(encoding="utf-8")) == model.model_json_schema(), name
+        want = m.schema_model(name, model).model_json_schema()
+        assert json.loads(f.read_text(encoding="utf-8")) == want, name
 
 
 def test_export_writes_all(tmp_path: Path):
@@ -190,3 +191,22 @@ def test_new_schema_names_are_registered():
         "clip_layout", "clip_template", "format",
     ):
         assert name in m.SCHEMA_MODELS
+
+
+def test_the_answers_schema_describes_the_file_setup_reads() -> None:
+    """08b-10: `answers.schema.json` came from `Answers`, which forbids the installer's keys, so the schema
+    rejected the real answers.json (include_voicedesign, fake_voice, ...). It is exported from
+    `InstallerAnswers`, the class that reads the file."""
+    import jsonschema
+
+    from installer.stage2.answers import InstallerAnswers
+    from ns_common.paths import contracts_dir
+
+    schema = json.loads((contracts_dir() / "schemas" / "answers.schema.json").read_text(encoding="utf-8"))
+    assert schema["title"] == "InstallerAnswers"
+    assert set(InstallerAnswers.model_fields) <= set(schema["properties"])
+    example = contracts_dir().parent / "installer" / "answers.example.json"
+    real = json.loads(example.read_text(encoding="utf-8"))
+    real.update({"include_voicedesign": True, "fake_voice": True, "fake_footage": False})
+    jsonschema.validate(real, schema)
+    InstallerAnswers.model_validate(real)

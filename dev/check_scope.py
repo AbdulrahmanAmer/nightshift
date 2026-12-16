@@ -1,5 +1,9 @@
 """C10: pull-request scope guard.
 
+Today's branches are ``orchestrator/<topic>``: they may change everything, so the check refuses nothing for
+them and instead lists the shared files (``PROTECTED``) the pull request changes, on the log and in the run
+summary. The rest describes the component scheme of the first build, which still decides ``feat/c<K>-*``.
+
 A branch named ``feat/c<K>-<slug>`` may change only the paths owned by component C<K>
 (``docs/ENGINEERING.md`` section 2.1), plus a few shared places every builder may touch
 (``tests/`` except ``tests/conftest.py``, ``contracts/CHANGE_REQUESTS.md``, its own plan file).
@@ -149,6 +153,11 @@ def check(branch: str, files: list[str]) -> list[Violation]:
     return out
 
 
+def shared_changes(files: list[str]) -> list[str]:
+    """The changed files among the protected paths (shared code), in the order given."""
+    return [p for p in files if _is_protected(p, None)]
+
+
 def changed_files(base: str) -> list[str]:
     """Files changed between the merge base of ``base`` and HEAD (renames reported as delete + add)."""
     proc = subprocess.run(
@@ -192,6 +201,15 @@ def main(argv: list[str] | None = None) -> int:
     print(f"scope-check: branch={branch} ({label}) files={len(files)} violations={len(violations)}")
     for v in violations:
         print(f"  VIOLATION {v}")
+    shared = shared_changes(files) if is_orchestrator(branch) else []
+    if shared:
+        # an orchestrator branch may change everything: nothing is refused, the pull request's reader is told
+        said = f"shared code changed: {', '.join(shared)}"
+        print(f"  {said} (allowed here; the item's card must say it is shared)")
+        summary = os.environ.get("GITHUB_STEP_SUMMARY")
+        if summary:
+            with open(summary, "a", encoding="utf-8") as fh:
+                fh.write(f"scope-check: {said}\n")
     if violations:
         print("Move the change to the owning component, or file a request in contracts/CHANGE_REQUESTS.md.")
         return 1
