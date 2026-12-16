@@ -31,6 +31,13 @@ All notable changes to Nightshift are recorded here. The format follows
   no USB stick and no step of the owner. The backup is saved first, in a folder only that Windows account can read.
 
 ### Fixed
+- The idea bank keeps an idea's setting, protagonist, keywords and chapter plan, so a saved idea is written as it was
+  planned.
+- Calibration no longer takes ideas from the owner's bank, scores the revised text, keeps the weak stories as examples
+  and cleans up after itself.
+- A script the owner wrote gets no invented twist, setting or "Part N".
+- A long video reaches its shortest allowed length whatever the length of its chapters.
+- The GPU kit's story step checks the story itself.
 - A story that is too long or too short is fixed one scene at a time in a saved working file, instead of being typed
   again as a whole; a short chapter gains an event, not filler.
 - A finished Short is kept when its length misses the one planned but is still sensible (half to twice of it).
