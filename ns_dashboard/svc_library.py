@@ -273,16 +273,7 @@ class LibraryService:
     # --- stories ---
     def stories(self, q: str | None = None, channel: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
         """Written stories with their outputs and where they were posted."""
-        where, args = [], []
-        if q:
-            where.append(
-                "(working_title LIKE ? ESCAPE '\\' OR opening_line LIKE ? ESCAPE '\\' OR text LIKE ? ESCAPE '\\')"
-            )
-            args += [like(q)] * 3
-        if channel:
-            where.append("channel = ?")
-            args.append(channel)
-        clause = (" WHERE " + " AND ".join(where)) if where else ""
+        clause, args = self._stories_filter(q, channel)
         rows = self.s.db.query(
             "SELECT job_id, channel, format, working_title, opening_line, word_count, critic_avg, revisions,"
             f" created_at FROM stories{clause} ORDER BY created_at DESC LIMIT ?",
@@ -308,16 +299,30 @@ class LibraryService:
             s["status"] = story_status([o["status"] for o in s["outputs"]])
         return out
 
+    def count_stories(self, q: str | None = None, channel: str | None = None) -> int:
+        """How many stories `stories` finds without its limit (the answer's `X-Total-Count`)."""
+        clause, args = self._stories_filter(q, channel)
+        row = self.s.db.one(f"SELECT COUNT(*) AS n FROM stories{clause}", args)
+        return int(row["n"]) if row else 0
+
+    @staticmethod
+    def _stories_filter(q: str | None, channel: str | None) -> tuple[str, list[Any]]:
+        where: list[str] = []
+        args: list[Any] = []
+        if q:
+            where.append(
+                "(working_title LIKE ? ESCAPE '\\' OR opening_line LIKE ? ESCAPE '\\' OR text LIKE ? ESCAPE '\\')"
+            )
+            args += [like(q)] * 3
+        if channel:
+            where.append("channel = ?")
+            args.append(channel)
+        return (" WHERE " + " AND ".join(where)) if where else "", args
+
     # --- footage ---
     def footage(self, q: str | None = None, limit: int = 60) -> list[dict[str, Any]]:
         """Cached stock clips by keyword, licence and last use."""
-        where, args = [], []
-        if q:
-            where.append(
-                "(c.keywords LIKE ? ESCAPE '\\' OR c.clip_id LIKE ? ESCAPE '\\' OR c.source LIKE ? ESCAPE '\\')"
-            )
-            args += [like(q)] * 3
-        clause = (" WHERE " + " AND ".join(where)) if where else ""
+        clause, args = self._footage_filter(q)
         rows = self.s.db.query(
             "SELECT c.*, (SELECT MAX(used_at) FROM clip_usage u WHERE u.source = c.source"
             " AND u.clip_id = c.clip_id) AS last_used,"
@@ -340,6 +345,23 @@ class LibraryService:
                 }
             )
         return out
+
+    def count_footage(self, q: str | None = None) -> int:
+        """How many clips `footage` finds without its limit (the answer's `X-Total-Count`)."""
+        clause, args = self._footage_filter(q)
+        row = self.s.db.one(f"SELECT COUNT(*) AS n FROM clips c{clause}", args)
+        return int(row["n"]) if row else 0
+
+    @staticmethod
+    def _footage_filter(q: str | None) -> tuple[str, list[Any]]:
+        where: list[str] = []
+        args: list[Any] = []
+        if q:
+            where.append(
+                "(c.keywords LIKE ? ESCAPE '\\' OR c.clip_id LIKE ? ESCAPE '\\' OR c.source LIKE ? ESCAPE '\\')"
+            )
+            args += [like(q)] * 3
+        return (" WHERE " + " AND ".join(where)) if where else "", args
 
     def check_footage(self, q: str | None, orientation: str | None, count: Any, source: str | None) -> None:
         """Refuse `fetch_footage` for what is wrong with it (words, shape, source, missing key) before any download."""

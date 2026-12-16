@@ -60,6 +60,13 @@ def maker_of(state: Any) -> FakeVoiceMaker:
     return state.adapters.voice_maker
 
 
+def finished(client: Any, state: Any, answer: Any) -> dict[str, Any]:
+    """The job a voice request was answered with, after the worker ran it."""
+    assert answer.status_code in (200, 202) and set(answer.json()) == {"job_id"}, answer.text
+    assert state.worker.run_next() is True
+    return client.get(f"/api/jobs/{answer.json()['job_id']}").json()
+
+
 # ------------------------------------------------------------------ sample checks (ns_tts.sample)
 
 
@@ -111,8 +118,10 @@ def test_prepare_sample_cuts_long_recordings_and_rejects_non_audio(tmp_path: Pat
 def test_design_route_creates_a_voice_with_a_preview(tmp_home: Path):
     client, state = make_env(tmp_home)
     r = client.post("/api/voices/design", json=BODY_DESIGN)
-    assert r.status_code == 200
-    body = r.json()
+    assert r.status_code == 200 and not (state.paths.models_tts_voices / "Narrator1").exists()  # a job makes it
+    job = finished(client, state, r)
+    assert job["status"] == "done" and job["params"]["title"] == "Making the voice Narrator1"
+    body = job["result"]
     assert set(body) == {"voice_id", "preview_wav_path"} and VoiceMakeResponse.model_validate(body)
     folder = state.paths.models_tts_voices / "Narrator1"
     assert body["voice_id"] == "Narrator1" and Path(body["preview_wav_path"]) == folder / "preview.wav"
@@ -144,8 +153,8 @@ def test_design_validation(tmp_home: Path, patch: dict[str, Any], status: int, c
 
 
 def test_design_twice_with_one_name_is_a_conflict(tmp_home: Path):
-    client, _ = make_env(tmp_home)
-    assert client.post("/api/voices/design", json=BODY_DESIGN).status_code == 200
+    client, state = make_env(tmp_home)
+    finished(client, state, client.post("/api/voices/design", json=BODY_DESIGN))
     r = client.post("/api/voices/design", json=BODY_DESIGN)
     assert r.status_code == 409 and r.json()["error"]["code"] == "voice_exists"
 
@@ -153,8 +162,7 @@ def test_design_twice_with_one_name_is_a_conflict(tmp_home: Path):
 def test_clone_route_creates_a_voice(tmp_home: Path):
     client, state = make_env(tmp_home)
     r = client.post("/api/voices/clone", json=body_clone(good_sample(tmp_home)))
-    assert r.status_code == 200
-    body = r.json()
+    body = finished(client, state, r)["result"]
     assert VoiceMakeResponse.model_validate(body).voice_id == "Mine"
     folder = state.paths.models_tts_voices / "Mine"
     assert json.loads((folder / "voice.json").read_text(encoding="utf-8"))["mode"] == "clone"
@@ -207,11 +215,11 @@ def test_new_routes_refuse_while_shutting_down(tmp_home: Path):
     assert client.post("/api/voices/design", json=BODY_DESIGN).status_code == 503
 
 
-def test_ns_e312_from_the_engine_is_reported_as_422(tmp_home: Path):
+def test_ns_e312_from_the_engine_ends_the_job_with_its_code(tmp_home: Path):
     client, state = make_env(tmp_home)
     maker_of(state).fail_with = NsError("NS-E312", "no speech could be found")
-    r = client.post("/api/voices/clone", json=body_clone(good_sample(tmp_home)))
-    assert r.status_code == 422 and r.json()["error"]["code"] == "NS-E312"
+    job = finished(client, state, client.post("/api/voices/clone", json=body_clone(good_sample(tmp_home))))
+    assert job["status"] == "failed" and job["result"]["error"]["code"] == "NS-E312"
 
 
 # ------------------------------------------------------------------ the real adapter against a mocked TTS service
@@ -333,7 +341,8 @@ def test_assistant_designs_a_voice_only_after_the_owner_confirms(tmp_home: Path)
     assert "Narrator1" in card["text"] and "warm, slow baritone" in card["text"]
     assert not (state.paths.models_tts_voices / "Narrator1").exists()
     out = dash.assistant.confirm(card["action_id"])
-    assert out["status"] == "done" and out["result"]["voice_id"] == "Narrator1"
+    assert out["status"] == "done" and out["result"]["job_id"]  # the Assistant's model has the card: a job
+    assert state.worker.run_next() is True
     assert (state.paths.models_tts_voices / "Narrator1" / "preview.wav").is_file()
 
 
@@ -348,4 +357,5 @@ def test_assistant_clone_card_states_the_rights_and_passes_consent(tmp_home: Pat
     assert "right to clone" in card["text"] and str(src) in card["text"]
     assert maker_of(state).calls == []
     assert dash.assistant.confirm(card["action_id"])["status"] == "done"
+    assert state.worker.run_next() is True
     assert maker_of(state).calls[0][:2] == ("clone", "Mine")

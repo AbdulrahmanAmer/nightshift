@@ -318,8 +318,8 @@ def _studio_app() -> Any:
 
 class LocalProduct:
     """The install's routes, in this process: the REAL dashboard over loopback, the real `ns` and `studio`
-    CLIs; every call recorded. `prove` (its summary line) and `ns verify --downloads` (its exit code) are the
-    only stand-ins."""
+    CLIs; every call recorded. `prove` (its summary line), `ns verify --downloads` (its exit code) and
+    `studio voice heard` (no speech model in a test home: `World.heard`) are the only stand-ins."""
 
     def __init__(self, world: World) -> None:
         self.world = world
@@ -350,6 +350,9 @@ class LocalProduct:
             self.world.traps.hit("settings applied")
         if method == "POST" and path == "/api/jobs/clip" and out[0] == 201:
             self.world.finish_clip(out[1]["job_id"])
+        if method == "POST" and path in ("/api/voices/design", "/api/voices/clone") and out[0] == 200:
+            if self.world.voice_jobs_run:  # the Dashboard's own worker runs it (the fake voice engine)
+                self.world.dash_state.worker.run_next()
         self.world.traps.hit(f"after api {method} {path}")
         return out
 
@@ -373,6 +376,12 @@ class LocalProduct:
             )
             verify.write_report(self.world.paths, report)
             return 0, "\n".join(verify.format_lines(report))
+        if program == "studio" and args[:2] == ["voice", "heard"]:
+            from ns_common.spoken import share_said, was_said
+
+            text = args[args.index("--text") + 1]
+            heard = text if self.world.heard is None else self.world.heard
+            return (0 if was_said(text, heard) else 1), f"{share_said(text, heard):.0%} heard: {heard}"
         if program == "ns" and args[:2] == ["doctor", "--bundle"]:  # the product's zip writer, this home only
             from ns_supervisor import doctor
 
@@ -686,6 +695,8 @@ class World:
         self.code: CodeProc | None = None
         self.frees_card = True
         self.clip_status = self.volume_status = "done"
+        self.voice_jobs_run = True  # False: the Dashboard's worker never gets to them (the kit's bound)
+        self.heard: str | None = None  # what speech recognition hears; None: the sentence itself
         self.volume_kept, self.volume_why = 3, "the moment has no ending"
         self.dashboard_down = real_engine
         self.refuse_cancel = False
@@ -2449,6 +2460,25 @@ def test_a_clip_that_came_for_the_same_words_later_is_not_the_kits_to_remove(wor
     status, rows = world.product.http.api("GET", "/api/library/footage?limit=200")
     assert status == 200 and [r["clip_id"] for r in rows] == ["702"]  # the owner's clip is in the cache still
     assert world.state()["changes"]["stock_clip_pixabay"]["removed_after_kill"] == ["701"]
+
+
+def test_a_test_voice_that_is_loud_but_says_something_else_fails(world: World) -> None:
+    """11-06: KV only measured the loudness, so a babbling voice passed."""
+    world.heard = "la la la the the the"
+    world.run()
+    step = world.state()["steps"]["KV"]
+    assert step["result"] == "FAIL" and "did not say the sentence" in step["line"]
+    assert "la la la" in step["line"]
+    assert not list(world.paths.models_tts_voices.glob("gpukit-*"))
+
+
+def test_a_voice_job_that_never_ends_is_cancelled_at_the_kits_bound(world: World) -> None:
+    world.voice_jobs_run = False
+    world.run()
+    step = world.state()["steps"]["KV"]
+    assert step["result"] == "FAIL" and "ended queued after" in step["line"]
+    jobs = world.dash_state.store.list_jobs(None, "voice", 10)
+    assert [j.status for j in jobs] == ["cancelled", "cancelled"]  # none makes its voice later
 
 
 def test_a_test_voice_a_channel_was_given_is_left(world: World) -> None:

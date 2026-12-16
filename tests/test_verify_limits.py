@@ -598,10 +598,11 @@ def test_t7_quick_mode_keeps_its_rows_kinds_and_exit_code(sup: Any) -> None:
 
 # --------------------------------------------------------------------------------------------------------- T8
 @pytest.mark.parametrize("quick", [False, True])
-def test_t8_save_rtf_gets_the_single_calls_whole_ratio(
+def test_t8_save_rtf_gets_the_speaking_rate_and_never_a_cold_start(
     sup: Any, monkeypatch: pytest.MonkeyPatch, quick: bool
 ) -> None:
     saved: list[tuple[float, bool]] = []
     monkeypatch.setattr(verify, "save_rtf", lambda paths, rtf, *, quick: saved.append((rtf, quick)))
     verify_with(sup, monkeypatch, quick=quick, stamps=stamps_at(0.17))
-    assert saved == [(pytest.approx(12.0 / SINGLE_AUDIO_S), quick)], saved  # 2.18, never the batch's 0.17
+    # 06-06: never a single call's 12 s start over its few seconds of sound (2.18)
+    assert saved == ([] if quick else [(pytest.approx(0.17), False)]), saved

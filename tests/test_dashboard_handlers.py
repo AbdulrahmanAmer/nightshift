@@ -698,14 +698,17 @@ def test_templates_voices_and_preview_cache(tmp_home: Path):
     assert isinstance(tpl, list) and tpl[0]["id"] == "auto" and {"id", "label", "description"} <= set(tpl[0])
     voices = dash.settings.voices()
     assert isinstance(voices, list) and {"name": "Ryan", "mode": "preset", "source": "builtin"} in voices
-    wav = dash.settings.voice_preview({"voice": "Ryan"})
-    assert wav[:4] == b"RIFF"
-    assert dash.settings.voice_preview({"voice": "Ryan"}) == wav
+    asked = dash.voices.preview({"voice": "Ryan"})
+    assert dash.voices.preview({"voice": "Ryan"}) == asked  # two presses are one job
+    assert state.worker.run_next() and not state.worker.run_next()
+    wav = dash.voices.preview({"voice": "Ryan"})
+    assert isinstance(wav, bytes) and wav[:4] == b"RIFF"
     assert len(state.adapters.tts.previews) == 1  # type: ignore[attr-defined]
-    dash.settings.voice_preview({"voice": "Ryan", "text": "Different words", "speed": 1.2})
+    dash.voices.preview({"voice": "Ryan", "text": "Different words", "speed": 1.2})
+    assert state.worker.run_next()
     assert len(state.adapters.tts.previews) == 2  # type: ignore[attr-defined]
-    assert code_of(dash.settings.voice_preview, {}) == "no_voice"
-    assert code_of(dash.settings.voice_preview, {"voice": "Ryan", "speed": 5}) == "invalid_options"
+    assert code_of(dash.voices.preview, {}) == "no_voice"
+    assert code_of(dash.voices.preview, {"voice": "Ryan", "speed": 5}) == "invalid_options"
 
 
 def test_logs_tail_is_a_bare_list(tmp_home: Path):

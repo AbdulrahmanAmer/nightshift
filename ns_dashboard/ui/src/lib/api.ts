@@ -1,6 +1,7 @@
 /* API client. Talks to the FastAPI app under /api. When the very first /api/status call does not answer, it switches
    to the demo layer for the rest of the session so the UI is viewable without a backend. */
-import type { ChatEvent, VoiceMade } from "./types";
+import type { ChatEvent, VoiceJob } from "./types";
+import { withTotal, type Listed } from "./limits";
 import { demoChat, demoHandle } from "./demo";
 import { ApiError } from "./errors";
 export { ApiError };
@@ -36,6 +37,13 @@ export const api = {
     return (res.headers.get("content-type") || "").includes("json") ? res.json() : (res.text() as any);
   },
   get<T = any>(p: string) { return this.request<T>("GET", p); },
+  /** A list the server may have cut (GET /jobs, /outputs, /library/stories, /library/footage): the items, and in `.total` how many there are in all (the X-Total-Count header; null when the server does not send it). */
+  async list<T = any>(path: string): Promise<Listed<T>> {
+    if (this.demo) return withTotal<T>(await demoHandle("GET", path), null);
+    const res = await fetch(BASE + path);
+    if (!res.ok) throw await apiError(res);
+    return withTotal<T>(await res.json(), res.headers.get("X-Total-Count"));
+  },
   post<T = any>(p: string, b?: unknown) { return this.request<T>("POST", p, b ?? {}); },
   put<T = any>(p: string, b: unknown) { return this.request<T>("PUT", p, b); },
   del<T = any>(p: string) { return this.request<T>("DELETE", p); },
@@ -62,21 +70,23 @@ export const api = {
     }
   },
 
-  async voicePreview(voice: string, text: string) {
+  /** The sample as an object URL when the engine has kept it, else the job that speaks it now (lib/voiceJob.ts `hear` follows it and asks again). */
+  async voicePreview(voice: string, text: string, speed = 1): Promise<string | VoiceJob> {
     if (this.demo) throw new Error("Voice samples need the engine running");
-    const res = await fetch(BASE + "/voices/preview", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ voice, text }) });
+    const res = await fetch(BASE + "/voices/preview", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ voice, text, speed }) });
     if (!res.ok) throw new Error(await errMessage(res));
+    if (res.status === 202) return res.json();
     return URL.createObjectURL(await res.blob());
   },
 
-  /** POST /api/voices/design (CR-C3-UI-7): a voice from a description, previewed with `testLine`. Synchronous, can take about a
-   *  minute the first time (the design model loads). The voice is stored under its name; `voice_id` is that name. */
-  voiceDesign(name: string, description: string, testLine: string): Promise<VoiceMade> {
+  /** POST /api/voices/design (CR-C3-UI-7): a voice from a description, previewed with `testLine`. Answers the job that makes it;
+   *  its result is a VoiceMade once the voice is stored under its name. */
+  voiceDesign(name: string, description: string, testLine: string): Promise<VoiceJob> {
     return this.post("/voices/design", { name, description, test_line: testLine });
   },
   /** Uploads the recording (chunked, existing /api/uploads), then POST /api/voices/clone with the stored path. `consent` is always
    *  true here: the page does not call this until the owner has ticked the rights box, and the server refuses anything else. */
-  async voiceClone(sample: File, name: string, testLine: string, onProgress: (pct: number) => void = () => {}): Promise<VoiceMade> {
+  async voiceClone(sample: File, name: string, testLine: string, onProgress: (pct: number) => void = () => {}): Promise<VoiceJob> {
     const up = await this.uploadFile(sample, onProgress);
     return this.post("/voices/clone", { name, sample_path: up.path, consent: true, test_line: testLine });
   },

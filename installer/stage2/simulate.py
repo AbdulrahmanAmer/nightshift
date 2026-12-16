@@ -181,6 +181,15 @@ class FakeRunner:
                 logs.mkdir(parents=True, exist_ok=True)
                 (logs / "verify-report.json").write_text(json.dumps(report), encoding="utf-8")
             return RunResult(0, json.dumps(report))
+        if tag == "ns verify --voices":
+            checks = [{"name": f"{names.VOICES_PREFIX}{m}", "passed": True, "value": None, "limit": None,
+                       "log": "simulated"} for m in ("preset", "design", "clone")]  # fmt: skip
+            home = call.env.get("NIGHTSHIFT_HOME")
+            if home:
+                logs = Path(home) / "logs"
+                logs.mkdir(parents=True, exist_ok=True)
+                (logs / "verify-voices.json").write_text(json.dumps({"checks": checks}), encoding="utf-8")
+            return RunResult(0)
         if tag.startswith("ns schedule install") and "--setup" in call.argv:
             return self._schedule_setup(call)
         # "ps:task-read" (setup's own look at the task) gets the empty default below: no answer, so a

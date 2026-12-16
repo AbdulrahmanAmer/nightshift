@@ -1037,6 +1037,21 @@ def test_launch_captured_gives_up_waiting_but_not_on_the_launcher():
     assert code is None
 
 
+def test_a_repair_through_the_window_writes_the_own_voice_back(tmp_path, monkeypatch):
+    """10a-12: the window shows Ryan for a designed voice; pressing on wrote Ryan into the answers."""
+    voice = {"mode": "design", "speaker": None, "description": "deep", "name": "Hollow", "speed": 1.0}
+    answers = tmp_path / "answers.json"
+    s = Setup(tmp_path, monkeypatch)
+    answers_view.write_answers(answers, {**answers_view.draft_to_answers(draft(s.home)), "voice": voice})
+    s.cfg.answers = answers
+    s.ctl = SetupController(s.cfg, s.fx)
+    shown = s.snap()["answers"]["voice"]["speaker"]
+    assert s.ctl.submit_answers({**draft(s.home), "voice": {"speaker": shown}})["ok"] is True
+    s.ctl._write_answers()
+    written = json.loads((s.home / "config" / "answers.json").read_text(encoding="utf-8"))
+    assert written["voice"] == voice
+
+
 # ---- 10a-16: "the dashboard answers" is the dashboard, not any program on its port
 def _serve(handler_body):
     import http.server

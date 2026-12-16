@@ -35,7 +35,7 @@ from ns_studio.media.captions import (
 )
 from ns_studio.media.fake_voice import e403_detail
 from ns_studio.media.transcribe import Word
-from ns_studio.media.voice import job_speed, job_voice, synthesize
+from ns_studio.media.voice import job_speed, job_voice_name, synthesize
 from ns_studio.stages import Tenant
 from ns_studio.text.budget import MIN_EXPANSION_GAIN_WORDS, expansion_limit, expansions_said
 from ns_studio.text.story_profile import HasRuntime, duration_profile
@@ -161,8 +161,7 @@ def timeline_from_manifest(ctx: JobContext) -> list[ChapterTiming]:
 
 def voice_items(ctx: JobContext) -> list[TtsItem]:
     """TTS items: `c<n>` chapters, `h<k>` hooks and `x<k>` closing lines of the selected Shorts."""
-    voice = job_voice(ctx)
-    name = voice.name or voice.speaker or "Ryan"
+    name = job_voice_name(ctx)
     speed = job_speed(ctx)
     lang = ctx.channel.language
     items = [TtsItem(f"c{c.n}", c.text, name, speed, c.cliff_lines, lang) for c in load_chapters(ctx)]

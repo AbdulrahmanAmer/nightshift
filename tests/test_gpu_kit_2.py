@@ -15,6 +15,8 @@ from tests.gpukit_cases import (
     test_a_night_that_makes_nothing_for_the_kit_is_a_fail_with_its_reason,
     test_a_recording_is_cut_at_volume_and_its_numbers_are_the_products_own,
     test_a_refused_key_says_why_and_the_video_does_not_start,
+    test_a_test_voice_that_is_loud_but_says_something_else_fails,
+    test_a_voice_job_that_never_ends_is_cancelled_at_the_kits_bound,
     test_a_volume_job_the_kit_posted_is_followed_and_never_posted_twice,
     test_each_stored_stock_key_is_tried_through_the_products_route_before_the_video,
     test_one_clip_or_a_drop_without_a_reason_is_no_proof_of_volume,

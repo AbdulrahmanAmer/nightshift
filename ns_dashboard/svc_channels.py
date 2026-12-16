@@ -9,6 +9,7 @@ from pydantic import ValidationError
 
 from ns_common.config import list_channels, load_channel, save_channel
 from ns_common.models import Channel, Voice
+from ns_common.voice_files import narrator
 from ns_dashboard.channel_stats import channel_stats
 from ns_dashboard.channels import validate_profile
 from ns_dashboard.common import now_iso, require_slug
@@ -62,7 +63,7 @@ class ChannelsService:
             "niche": ch.niche,
             "language": ch.language,
             "format": ch.format,
-            "voice": ch.voice.name or ch.voice.speaker or ch.voice.mode,
+            "voice": narrator(ch.voice) or ch.voice.mode,
             "pending": counts.get((ch.slug, "pending"), 0),
             "approved": counts.get((ch.slug, "approved"), 0),
             "last_output_at": last.get(ch.slug),

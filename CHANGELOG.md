@@ -8,6 +8,8 @@ All notable changes to Nightshift are recorded here. The format follows
 ## [Unreleased]
 
 ### Added
+- `ns verify --voices` makes, hears and removes one voice of each kind; setup and the full `ns verify` do it too.
+- A failed clip job can be tried again from the same video or link.
 - The number of clips follows the length of the video (up to 40) unless a limit is set, and a finished clip job says how
   many it made and why the other moments were left out.
 - A clip layout that shows the whole picture at full width, for screens and slides.
@@ -26,6 +28,13 @@ All notable changes to Nightshift are recorded here. The format follows
   solved in one more planning.
 - The critic decides on the whole story: one weak middle chapter no longer ends the job.
 - The story model is told what a channel's labels mean ("slow burn", "reverse reveal").
+- A designed or cloned voice narrates the whole job, or the job says why before it writes the story.
+- Hearing, designing and cloning a voice show progress, what they wait for, and Cancel. "Hear a sample" plays the chosen
+  narrator, and a voice made again no longer plays its old sample.
+- A Repair keeps a designed or cloned voice. Slow thumbnails no longer hold up the Dashboard.
+- After Cancel a job keeps showing its stage, and a job waiting for the graphics card says what holds it and for how long.
+- An unexpected failure reads as a sentence with a code and a hint; the raw text is under Details.
+- Lists show their true totals, and the calendar uses each video's own publish time.
 - One bad moment, answer or render costs only that clip, not the clip job. Edited videos are framed shot by shot.
 - Clips' captions keep one colour unless the speakers are known.
 - A clip job asks for the room its video's length needs. A refused job stores nothing and a failed one keeps the upload.

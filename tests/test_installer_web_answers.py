@@ -179,3 +179,22 @@ def test_include_voicedesign_checkbox_reaches_answers_json_and_back():
 def test_the_committed_installer_build_has_the_voicedesign_checkbox():
     built = (ROOT / "installer" / "ui" / "static" / "app.js").read_text(encoding="utf-8")
     assert "includeVoicedesign" in built and "voice design model" in built
+
+
+# ------------------------------------------------------------------------------------ an own voice (10a-12)
+DESIGNED = {"mode": "design", "speaker": None, "description": "deep and slow", "name": "Hollow", "speed": 0.9}
+CLONED = {"mode": "clone", "speaker": "Aiden", "description": None, "name": "Mine", "speed": 1.0}
+
+
+@pytest.mark.parametrize("voice", [DESIGNED, CLONED], ids=["design", "clone"])
+def test_a_repair_keeps_the_own_voice_the_window_cannot_show(voice):
+    old = {**answers_view.draft_to_answers(good_draft()), "voice": voice,
+           "voice_ref_audio_path": "E:\\me.wav", "voice_ref_text": "Hello.", "voice_rights_confirmed": True}
+    shown = answers_view.answers_to_view(old)["voice"]["speaker"]
+    again = answers_view.draft_to_answers(good_draft(voice={"speaker": shown}), earlier=old)
+    for key in ("voice", "voice_ref_audio_path", "voice_ref_text", "voice_rights_confirmed"):
+        assert again[key] == old[key], key
+    other = next(v for v in answers_view.PRESET_VOICES if v != shown)  # picking one is a choice
+    picked = answers_view.draft_to_answers(good_draft(voice={"speaker": other}), earlier=old)
+    assert picked["voice"]["mode"] == "preset" and picked["voice"]["speaker"] == other
+    assert picked["voice_ref_audio_path"] is None and picked["voice_rights_confirmed"] is False

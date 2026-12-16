@@ -3,16 +3,19 @@
 import dataclasses
 import json
 import os
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any
 
 import typer
 
 from ns_common import __version__
+from ns_common.atomic import write_text_atomic
 from ns_common.commandline import render
 from ns_common.devmode import is_bench
 from ns_common.errors import NsError
 from ns_common.logging import NsLogger
+from ns_common.models import GateReport
 from ns_common.paths import Paths, home_env
 from ns_supervisor import (
     backup,
@@ -22,6 +25,7 @@ from ns_supervisor import (
     models_get,
     modelswap,
     notify,
+    ownvoices,
     relaunch,
     releases,
     running_work,
@@ -172,6 +176,10 @@ def cmd_verify(
             help="Only re-hash the downloaded models and programs against manifest.json (no engine).",
         ),
     ] = False,
+    voices: Annotated[
+        bool,
+        typer.Option("--voices", help="Only make, hear and remove one voice of each kind (a few minutes)."),
+    ] = False,
 ) -> None:
     """Check every service and benchmark them; writes logs\\verify-report.json."""
     paths = Paths.from_env()
@@ -200,10 +208,24 @@ def cmd_verify(
     except NsError as e:
         echo(f"Could not start the engine: {e}", err=True)
     try:
-        report = verify.run_verify(paths, rt, client, quick=quick, progress=echo)
+        if voices:
+            report = GateReport(
+                slice="verify-voices", date=datetime.now().isoformat(timespec="seconds"), machine={},
+                checks=ownvoices.check(paths, rt, client, echo, measure=True), dev_mode=rt.dev_mode,
+            )
+        else:
+            report = verify.run_verify(paths, rt, client, quick=quick, progress=echo)
     finally:
         if started_here:
             _stop_started_engine(client)
+    if voices:
+        f = write_text_atomic(
+            ownvoices.report_path(paths), json.dumps(report.model_dump(mode="json"), indent=2) + "\n"
+        )
+        for line in verify.format_lines(report):
+            echo(line)
+        echo(f"Report: {f}")
+        raise typer.Exit(0 if report.passed else 1)
     f = verify.write_report(paths, report)
     for line in verify.format_lines(report):
         echo(line)

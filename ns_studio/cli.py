@@ -20,6 +20,7 @@ from ns_common.errors import NsError
 from ns_common.keepawake import keep_awake
 from ns_common.models import Channel, JobRunRequest, Voice
 from ns_common.paths import Paths
+from ns_common.spoken import share_said, was_said
 from ns_studio import dashboard_cmd, jobs, notifications, ownership, removal, review, voice_setup
 from ns_studio.calibrate import run as calibration
 from ns_studio.channels import cadence, crud
@@ -32,6 +33,7 @@ from ns_studio.errors import PAUSED, UNEXPECTED, StudioError, describe_unexpecte
 from ns_studio.footage_keys import precheck
 from ns_studio.gate import job_gate
 from ns_studio.learn import importer, reweight, status
+from ns_studio.media.transcribe import FakeTranscriber
 from ns_studio.orchestrator import OWNER_SCRIPT_FORMATS, plan_job, run_job
 from ns_studio.policy.regen import run_job_guarded
 from ns_studio.series import cli as series_cli
@@ -625,6 +627,38 @@ def voice_preview(
         finally:
             env.services.acquirer.release("tts", owner)
         echo(f"{target} ({seconds:.1f} s)")
+
+
+@voice_app.command("heard")
+def voice_heard(
+    wavs: Annotated[list[Path], typer.Argument(help="Recordings to listen to.")],
+    text: Annotated[str, typer.Option("--text", help="What they should say; none: print the words.")] = "",
+    fake_services: FakeOpt = None,
+) -> None:
+    """Write down what recordings say (speech recognition); with --text, fail when they do not say it."""
+    with guarded():
+        job_gate()
+        env = jobs.open_env(fake_set(fake_services))
+        if isinstance(env.services.transcriber, FakeTranscriber):
+            if not text:
+                raise NsError("NS-E411", "this install has only a fake speech recognition")
+            echo("not checked: this install has only a fake speech recognition")
+            return
+        owner = "studio:voice-heard"
+        env.services.acquirer.acquire("whisper", owner, timeout_s=600)
+        try:
+            heard = [" ".join(s.text for s in env.services.transcriber.segments(w, "en")) for w in wavs]
+        finally:
+            env.services.transcriber.unload()
+            env.services.acquirer.release("whisper", owner)
+        if not text:
+            echo(json.dumps(heard))
+            return
+        got = " ".join(heard)
+        said = was_said(text, got)
+        echo(f"{'said' if said else 'NOT said'}: {share_said(text, got):.0%} of the words were heard: {got}")
+        if not said:
+            raise typer.Exit(1)
 
 
 @voice_app.command("design")

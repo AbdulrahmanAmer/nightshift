@@ -24,11 +24,11 @@ from ns_common.textstats import word_count
 from ns_dashboard.errors import AdapterUnavailable
 from ns_dashboard.events import EventHub
 from ns_dashboard.state import LockedDb
-from ns_studio.errors import hint_of
+from ns_studio.errors import describe_unexpected, hint_of
 
-KINDS = ("run", "clip", "learn", "verify", "series_part", "apply_voice")
+KINDS = ("run", "clip", "learn", "verify", "series_part", "apply_voice", "voice")
 STATUSES = ("queued", "running", "done", "failed", "cancelled")
-GPU_KINDS = frozenset({"run", "clip", "verify", "series_part", "apply_voice"})
+GPU_KINDS = frozenset({"run", "clip", "verify", "series_part", "apply_voice", "voice"})
 JOB_OWNER = "dashboard:job"  # the owner id of the worker's heartbeat to the engine (never holds the GPU)
 PULSE_S = 60.0  # how often a running job tells the engine it is alive
 PAUSED_CODE = "NS-E330"  # the studio stopped a job because its channel was paused (contracts/errors.json)
@@ -141,6 +141,13 @@ class JobRecord:
     result: dict[str, Any] | None = None
     cancel_requested: bool = False
     dismissed_at: str | None = None
+    #: The last progress message before Cancel replaced it (`JobStore.mark_cancelling`): the stage the job
+    #: stops after.
+    last_stage_message: str | None = None
+    #: What holds a running job that waits for the graphics card (the owner `make_gpu_gate` names) and since
+    #: when (ISO 8601); None when it does not wait. Kept in memory with the wait (`JobStore.set_waiting`).
+    waiting_for: str | None = None
+    waiting_since: str | None = None
 
     @property
     def schedule_at(self) -> str | None:
@@ -164,18 +171,27 @@ class JobRecord:
         stage = err.get("stage") if isinstance(err, dict) else None
         return stage if isinstance(stage, str) and stage else None
 
+    def stage_message(self) -> str:
+        """The message the stage, step and steps are read from: the message itself, except after Cancel, whose
+        text names no stage; then the last message that did (the row keeps saying which stage it stops
+        after)."""
+        if self.cancel_requested and not _stage_of(self.message) and self.last_stage_message:
+            return self.last_stage_message
+        return self.message
+
     def to_dict(self) -> dict[str, Any]:
         """API shape: `progress` is a percentage (0-100), `stage` the current stage name."""
+        said = self.stage_message()
         return {
             "job_id": self.job_id,
             "kind": self.kind,
             "channel": self.channel,
             "status": self.status,
             "progress": round(self.progress * 100, 1),
-            "stage": _stage_of(self.message) or self.failed_stage(),
-            "step": _steps_of(self.message)[0],
-            "steps": _steps_of(self.message)[1],
-            "detail": _detail_of(self.message),  # the stage's own progress (footage: clips and MB)
+            "stage": _stage_of(said) or self.failed_stage(),
+            "step": _steps_of(said)[0],
+            "steps": _steps_of(said)[1],
+            "detail": _detail_of(said),  # the stage's own progress (footage: clips and MB)
             "message": render(self.message),     # stored raw; shown as this owner types its commands (FN-3)
             "created_at": self.created_at,
             "started_at": self.started_at,
@@ -183,6 +199,8 @@ class JobRecord:
             "params": public_params(self.params),
             "result": shown_result(self.result),
             "cancel_requested": self.cancel_requested,
+            "waiting_for": self.waiting_for,
+            "waiting_since": self.waiting_since,
             "schedule_at": self.schedule_at,
             "dismissed_at": self.dismissed_at,
         }
@@ -278,12 +296,16 @@ class JobStore:
         self.db = db
         self.clock = clock
         self._cancel: set[str] = set()
+        self._cancel_from: dict[str, str] = {}  # job id -> its last stage message when Cancel was pressed
+        self._waiting: dict[str, tuple[str, str]] = {}  # job id -> (what holds it, since when)
         self._lock = threading.Lock()
 
     def _record(self, row: sqlite3.Row) -> JobRecord:
         params, result = _unpack(row["params_json"])
         with self._lock:
             requested = row["job_id"] in self._cancel
+            last = self._cancel_from.get(row["job_id"])
+            wait = self._waiting.get(row["job_id"]) if row["status"] == "running" else None
         return JobRecord(
             job_id=row["job_id"],
             kind=row["kind"],
@@ -298,6 +320,9 @@ class JobStore:
             result=result,
             dismissed_at=_dismissed_at(row["params_json"]),
             cancel_requested=requested and row["status"] == "running",
+            last_stage_message=last,
+            waiting_for=wait[0] if wait else None,
+            waiting_since=wait[1] if wait else None,
         )
 
     def create(self, kind: str, channel: str | None, params: dict[str, Any]) -> JobRecord:
@@ -329,6 +354,18 @@ class JobStore:
         self, status: str | None = None, kind: str | None = None, limit: int = 50
     ) -> list[JobRecord]:
         """Newest first, optionally filtered."""
+        clause, args = self._filter(status, kind)
+        sql = f"SELECT * FROM dashboard_jobs{clause} ORDER BY rowid DESC LIMIT ?"
+        return [self._record(r) for r in self.db.query(sql, [*args, max(1, min(limit, 500))])]
+
+    def count_jobs(self, status: str | None = None, kind: str | None = None) -> int:
+        """How many jobs `list_jobs` would find without its limit."""
+        clause, args = self._filter(status, kind)
+        row = self.db.one(f"SELECT COUNT(*) AS n FROM dashboard_jobs{clause}", args)
+        return int(row["n"]) if row else 0
+
+    @staticmethod
+    def _filter(status: str | None, kind: str | None) -> tuple[str, list[Any]]:
         where, args = [], []
         if status:
             where.append("status = ?")
@@ -336,12 +373,7 @@ class JobStore:
         if kind:
             where.append("kind = ?")
             args.append(kind)
-        sql = "SELECT * FROM dashboard_jobs"
-        if where:
-            sql += " WHERE " + " AND ".join(where)
-        sql += " ORDER BY rowid DESC LIMIT ?"
-        args.append(max(1, min(limit, 500)))
-        return [self._record(r) for r in self.db.query(sql, args)]
+        return (" WHERE " + " AND ".join(where)) if where else "", args
 
     def _queued(self, exclude: Iterable[str] = ()) -> Iterator[JobRecord]:
         skip = tuple(exclude)
@@ -360,9 +392,11 @@ class JobStore:
         """Oldest queued job that is due (FIFO by insertion order), skipping kinds in `exclude`.
 
         A job with a future `schedule_at` stays queued and is passed over until its time has come. With
-        `hold`, a job it gives a reason for (its channel is paused) is passed over too.
+        `hold`, a job it gives a reason for (its channel is paused) is passed over too. A `voice` job (a
+        sample, a new voice: short, with somebody waiting for the sound) goes before videos that wait; it
+        never interrupts the one that runs.
         """
-        for r in self._queued(exclude):
+        for r in sorted(self._queued(exclude), key=lambda r: r.kind != "voice"):
             if hold is not None and hold(r) is not None:
                 continue
             if self.is_due(r):
@@ -547,12 +581,20 @@ class JobStore:
 
     def mark_cancelling(self, job_id: str) -> bool:
         """Say on a RUNNING job that it stops after its stage; False (nothing written) when it is not running
-        any more, so the text never lands on a job that was put back in line meanwhile."""
+        any more, so the text never lands on a job that was put back in line meanwhile. The message it
+        replaces is remembered while it names a stage, so the row still says which stage the job stops
+        after."""
+        before = self.db.one(
+            "SELECT message FROM dashboard_jobs WHERE job_id = ? AND status = 'running'", (job_id,)
+        )
         n = self.db.execute(
             "UPDATE dashboard_jobs SET message = 'Cancelling after the current stage...'"
             " WHERE job_id = ? AND status = 'running'",
             (job_id,),
         )
+        if n == 1 and before is not None and _stage_of(before["message"] or ""):
+            with self._lock:
+                self._cancel_from[job_id] = before["message"]
         return n == 1
 
     def request_cancel(self, job_id: str) -> None:
@@ -569,6 +611,19 @@ class JobStore:
         """Forget the flag once the job ended."""
         with self._lock:
             self._cancel.discard(job_id)
+            self._cancel_from.pop(job_id, None)
+
+    def set_waiting(self, job_id: str, what: str) -> None:
+        """Say that the running job waits for `what` (the owner of the graphics card). The time it began to
+        wait is kept while it keeps waiting for the same thing."""
+        with self._lock:
+            old = self._waiting.get(job_id)
+            self._waiting[job_id] = (what, old[1] if old and old[0] == what else _now())
+
+    def clear_waiting(self, job_id: str) -> None:
+        """The job goes on, ended or was cancelled: it waits for nothing."""
+        with self._lock:
+            self._waiting.pop(job_id, None)
 
     def note_result(self, job_id: str, fields: dict[str, Any]) -> None:
         """Merge `fields` into the job's result while it runs (the studio job ids as they are announced).
@@ -650,8 +705,11 @@ class JobControl:
         self.check_cancel()
         self.progress(pct / 100, f"Downloading {pct}%")
 
-    def waiting(self, message: str) -> None:
-        """Show a waiting message without changing the progress value."""
+    def waiting(self, message: str, held_by: str | None = None) -> None:
+        """Show a waiting message without changing the progress value. `held_by` names what the job waits for
+        (the card's owner): the row then carries `waiting_for` and `waiting_since` until the job goes on."""
+        if held_by:
+            self._store.set_waiting(self.job_id, held_by)
         self.progress(self._progress, message)
 
     def cancelled(self) -> bool:
@@ -703,7 +761,7 @@ def make_gpu_gate(
                 return
             if waited >= max_wait_s:
                 raise NsError("NS-E201", f"GPU still held by {owner} after {int(waited)} s")
-            ctl.waiting(f"Waiting for GPU (held by {owner})")
+            ctl.waiting(f"Waiting for GPU (held by {owner})", held_by=str(owner))
             sleeper(poll_s)
             waited += poll_s
 
@@ -1066,7 +1124,10 @@ class JobWorker:
             if handler is None:
                 raise RuntimeError(f"no handler for job kind {rec.kind!r}")
             if self.gpu_gate is not None and rec.kind in GPU_KINDS:
-                self.gpu_gate(ctl)
+                try:
+                    self.gpu_gate(ctl)
+                finally:
+                    self.store.clear_waiting(rec.job_id)  # it goes on, or ends here: it waits for nothing
             if self._requeue_if_held(rec, ctl):  # paused while it waited: no video, no hooks, back in line
                 return
             result = handler(ctl) or {}
@@ -1095,13 +1156,17 @@ class JobWorker:
             self.log.error("job_failed", str(e), job_id=rec.job_id, code=e.code)
             self._end_hook(rec)
         except Exception as e:  # the worker thread must survive any handler failure
-            msg = f"{type(e).__name__}: {e}"
-            failure = self._whole(rec, self._failure(ctl, "job_failed", None))
-            self.store.finish(rec.job_id, "failed", msg, failure)
-            self.log.error("job_failed", msg, job_id=rec.job_id)
+            # A person reads the code's own sentence and hint (NS-E327); the exception's type and text stay in
+            # the log (with where it was raised) and in the job's `result.error.detail`.
+            raw = f"{type(e).__name__}: {e}"
+            unexpected = NsError("NS-E327", raw)
+            failure = self._whole(rec, self._failure(ctl, unexpected.code, hint_of(unexpected), detail=raw))
+            self.store.finish(rec.job_id, "failed", unexpected.definition.message, failure)
+            self.log.error("job_failed", describe_unexpected(e), job_id=rec.job_id, code=unexpected.code)
             self._end_hook(rec)
         finally:
             self.store.clear_cancel(rec.job_id)
+            self.store.clear_waiting(rec.job_id)
             if track:
                 self._running_ctl = None
                 self._running_id = None
@@ -1147,12 +1212,18 @@ class JobWorker:
         except Exception as e:
             self.log.warn("end_hook_failed", str(e), job_id=rec.job_id, kind=rec.kind)
 
-    def _failure(self, ctl: JobControl, code: str, hint: str | None) -> dict[str, Any]:
-        """Result of a failed job: the error with the stage it stopped at, plus what the handler had noted
-        (the studio job ids, so the logs of the failed run can be found)."""
+    def _failure(
+        self, ctl: JobControl, code: str, hint: str | None, detail: str | None = None
+    ) -> dict[str, Any]:
+        """Result of a failed job: the error with the stage it stopped at (also after Cancel), plus what the
+        handler had noted (the studio job ids, so the logs of the failed run can be found). `detail` is the
+        raw text of an exception nobody expected."""
         rec = self.store.get(ctl.job_id)
-        stage = _stage_of(rec.message) if rec is not None else None
-        return {**ctl.extras, "error": {"code": code, "hint": hint, "stage": stage}}
+        stage = _stage_of(rec.stage_message()) if rec is not None else None
+        error: dict[str, Any] = {"code": code, "hint": hint, "stage": stage}
+        if detail:
+            error["detail"] = detail
+        return {**ctl.extras, "error": error}
 
     def _idle(self) -> None:
         if self.on_idle is None:

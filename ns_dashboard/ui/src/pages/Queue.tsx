@@ -13,7 +13,7 @@ import type { ChannelSummary, InterruptedJob, Job, LeftForTime, MorningNote, Out
 import { cx } from "../ui/kit";
 import { jobNow, jobTitle, ownerWords, visibleEvents } from "../lib/jobWords";
 import { placement } from "../lib/calendar";
-import { capList, moreWords } from "../lib/limits";
+import { capList, cutNote, emptyList, type Listed, moreWords, SERVER_CAPS } from "../lib/limits";
 import { queueHash, tabFromQuery } from "../lib/route";
 import { filterJobs, pickCounts, withChannel } from "../lib/channelChoice";
 import { JobError } from "../ui/JobError";
@@ -58,13 +58,13 @@ export default function Queue() {
   // under a "Ready 2" tab because the list was loaded once and only the counts kept polling
   const ob = status?.outbox;
   // The chosen channel's videos only (the server filters); a switch drops the old list, so a failed load never shows another channel's videos.
-  const list = useLoad<Output[]>(() => api.get(withChannel(`/outputs?status=${STATUS[tab]}`, channel)), [tab, channel, ob?.pending, ob?.approved, ob?.rejected, ob?.uploaded], [], `${tab}|${channel}`);
+  const list = useLoad<Listed<Output>>(() => api.list<Output>(withChannel(`/outputs?status=${STATUS[tab]}`, channel)), [tab, channel, ob?.pending, ob?.approved, ob?.rejected, ob?.uploaded], emptyList<Output>(), `${tab}|${channel}`);
   // The numbers beside the tabs are the list's: for one channel they are its own counts (the status counts every channel).
   const mine = useLoad<NonNullable<typeof ob> | null>(() => (channel ? api.get(withChannel("/outputs/counts", channel)) : Promise.resolve(null)), [channel, ob?.pending, ob?.approved, ob?.rejected, ob?.uploaded], null, channel);
   // Job history for the events and render cards: loaded again whenever the engine changes state or the running job moves on
   // (its progress or stage), so the bars follow the job instead of freezing at the value read when it started.
   const jobs = useLoad<Job[]>(() => api.get("/jobs"), [status?.engine?.state, status?.job?.job_id, status?.job?.progress, status?.job?.message, status?.queue?.queued], []);
-  // The publish time of the videos opened here (GET /outputs/{id}): the list does not carry it yet, so the calendar knows it only for these.
+  // The publish time of the videos opened here (GET /outputs/{id}): only for a server whose list does not carry `publish_after` (an older engine); the list's own value wins.
   const [publishAt, setPublishAt] = useState<Record<string, string | null>>({});
   const shownJobs = filterJobs(jobs.data, channel);
   const items = tab === "ready" ? list.data.filter(needsOwner) : list.data;
@@ -111,7 +111,7 @@ export default function Queue() {
             {list.error && !items.length ? <LoadFailure what="the videos" load={list} />
               : list.loading && !items.length ? <div aria-busy="true" className="h-[320px] rounded-ds-lg bg-ds-sunken" />
               : tab === "ready" ? <EmptyState icon="film" title={channel ? `Nothing to review for ${channelLabel}` : "Nothing to review"} action={<><LinkButton href="#/create" variant="primary">Make something now</LinkButton>{backToAll}</>}>{channel ? `${channelLabel} has no video waiting. Other channels may have some. ` : "Everything made so far is posted or rejected. "}New videos appear here {nightComes(status) ? "after tonight's run" : "when you make them"}</EmptyState>
-              : <ListView items={items} tab={tab} onResume={(id) => show("ready", id)} channelName={channelName} channel={channel} backToAll={backToAll} />}
+              : <ListView items={items} cut={cutNote(list.data, SERVER_CAPS.outputs, "videos")} tab={tab} onResume={(id) => show("ready", id)} channelName={channelName} channel={channel} backToAll={backToAll} />}
           </Card>
         )}
 
@@ -132,7 +132,7 @@ function QueueTabs({ tab, onTab, counts: c }: { tab: Tab; onTab: (t: Tab) => voi
   return <SegmentedControl label="Queue" size="sm" value={tab} onChange={onTab} options={[{ value: "ready", label: `Ready${n(c?.pending)}` }, { value: "posted", label: `Approved and posted${n(c?.approved)}` }, { value: "rejected", label: `Rejected${n(c?.rejected)}` }]} />;
 }
 
-function ListView({ items, tab, onResume, channelName, channel, backToAll }: { items: Output[]; tab: Tab; onResume: (id: string) => void; channelName: (s?: string | null) => string; channel: string; backToAll?: ReactNode }) {
+function ListView({ items, cut, tab, onResume, channelName, channel, backToAll }: { items: Output[]; /** "Only the newest 100 of 140 videos are listed", or "" */ cut: string; tab: Tab; onResume: (id: string) => void; channelName: (s?: string | null) => string; channel: string; backToAll?: ReactNode }) {
   if (!items.length) return <EmptyState icon="film" title={channel ? `Nothing here for ${channelName(channel)}` : "Nothing here yet"} action={backToAll}>{channel ? "Other channels may have some. " : ""}{tab === "posted" ? "Approved videos show up here until you paste their YouTube link" : "Rejected videos and your reasons show up here"}</EmptyState>;
   return (
     <div className="@container">
@@ -154,6 +154,7 @@ function ListView({ items, tab, onResume, channelName, channel, backToAll }: { i
           </li>
         ))}
       </ul>
+      {cut && <p className="mt-3 text-ds-2xs text-ds-muted">{cut}</p>}
     </div>
   );
 }
