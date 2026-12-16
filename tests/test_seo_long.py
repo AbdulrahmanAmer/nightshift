@@ -26,12 +26,12 @@ def _long(**kw) -> SeoLong:
     return SeoLong(**(base | kw))
 
 
-def test_long_title_has_no_part_and_keeps_keyword_early():
+def test_long_title_has_no_part_and_no_forced_keyword():
     out = finalize_seo_long(
         _long(title="The Doorbell Camera (Part 2) of my night"), primary_keyword="horror story", fiction_label=True
     )
     assert "part" not in out.title.lower()
-    assert out.title.lower().startswith("horror story")
+    assert out.title == "The Doorbell Camera of my night"
     assert len(out.title) <= 100
     out2 = finalize_seo_long(_long(title="Horror Story [Part 1]: Door"), primary_keyword="horror story", fiction_label=True)
     assert out2.title == "Horror Story: Door"
@@ -61,7 +61,7 @@ def test_long_hashtags_never_include_shorts_and_are_3_to_5():
 
 
 def test_long_tags_rules():
-    out = finalize_seo_long(_long(tags=["x"]), primary_keyword="horror story", fiction_label=True)
+    out = finalize_seo_long(_long(tags=["x", "Horror Story"]), primary_keyword="horror story", fiction_label=True)
     assert 10 <= len(out.tags) <= 20 and out.tags[0] == "horror story"
     many = [f"{'t' * 40}{i:02d}" for i in range(20)]
     capped = normalize_tags(many, "horror story")

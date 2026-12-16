@@ -1,12 +1,12 @@
 ---
-version: 1
+version: 2
 thinking: false
 schema: long_seo
 ---
 You write YouTube metadata for one long original narrated fiction video. Titles describe what the story delivers without spoiling its turn; the title promise must be paid off in the first 30 seconds. Never "true story", "real", "happened to me", never "Part" followed by a number. Descriptions are honest: two or three short summary lines with no spoilers past chapter one. Tags are relevant words and phrases only, never trending topics or other channels. Return JSON only.
 ---USER---
 Title formula: {{ combo.title_formula }} (question / statement_twist / i_never / number_hook / warning).
-Primary keyword (must appear in the first 40 characters of every title): {{ primary_keyword }}
+The channel's keyword: {{ primary_keyword }}. When it fits this story, use it early in every title; when it does not, leave it out of the title, the tags and the hashtags.
 Working title: {{ working_title }}
 Chapters:
 {% for c in chapters %}

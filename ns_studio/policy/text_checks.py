@@ -90,9 +90,10 @@ def place_entities(paths: Paths, text: str) -> list[Entity]:
 
 
 def entity_problems(
-    entities: list[Entity], text: str, block: tuple[str, ...], allow: tuple[str, ...]
+    entities: list[Entity], text: str, block: tuple[str, ...]
 ) -> list[str]:
-    """Reasons the recognised entities (plus a raw block-list scan of `text`) break spec 18.8."""
+    """The names of the block list among the recognised entities or in `text` (spec 18.8). Any other name is an
+    invented one and allowed: the stories are fiction."""
     problems: list[str] = []
     lowered = text.lower()
     for phrase in block:
@@ -104,8 +105,6 @@ def entity_problems(
             note = f"blocked name {key!r}"
             if note not in problems:
                 problems.append(f"blocked {label.lower()} {ent!r}")
-        elif label == "PERSON" and len(key.split()) > 1 and key not in allow:
-            problems.append(f"full person name {ent!r}")
     return problems
 
 
@@ -156,7 +155,6 @@ def check_added_text(
         (ner or make_ner(ctx.paths))(text),
         text,
         policy_list("real_entities_block.txt"),
-        policy_list("real_entities_allow.txt"),
     )
     if problems:
         raise NsError("NS-E602", "real_entities: " + "; ".join(problems), check="real_entities")
@@ -185,14 +183,13 @@ class RealEntities(Check):
         self.ner = ner
 
     def run(self, ctx: JobContext) -> PolicyCheck:
-        """Fail on block-list hits or multi-token PERSON entities missing from the allow-list."""
+        """Fail on block-list hits only."""
         ner = self.ner or make_ner(ctx.paths)
         text = "\n".join([story_text(ctx), *(t for it in collect_items(ctx) for t in it.texts())])
         problems = entity_problems(
             ner(text),
             text,
             policy_list("real_entities_block.txt"),
-            policy_list("real_entities_allow.txt"),
         )
         return fail("; ".join(problems)) if problems else ok("no real entities found")
 

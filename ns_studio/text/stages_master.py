@@ -84,7 +84,9 @@ MASTER_STAGES = [
 ]
 SIZE_TOLERANCE = SHORT_TOLERANCE  # a Short moment fits its bucket when within the QC band (+-15 %)
 HOOK_CONSTRAINTS = "Max {max} words. Must make sense without the rest of the story. Style: {style}"
-TITLE_CONSTRAINTS ="At most 70 characters. {kw!r} in the first 40 characters. Never claim the story is real."
+TITLE_CONSTRAINTS = (
+    "At most 70 characters. {kw!r} early when it fits the story. Never claim the story is real."
+)
 DEFAULT_CLOSINGS = (
     "The full story is on the channel.",
     "Chapter by chapter, the whole story is on the channel.",

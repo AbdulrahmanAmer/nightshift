@@ -206,7 +206,7 @@ def test_seo_finalize_rules():
         keywords=[],
     )
     out = S.finalize_seo(seo, primary_keyword="scary story", fiction_label=True, part_n=None, parts_total=1)
-    assert out.title.lower().startswith("scary story")
+    assert out.title == "A Night I Will Not Forget Any Time Soon Ever"
     assert out.hashtags[0] == "#Shorts" and 3 <= len(out.hashtags) <= 5
     assert out.description.rstrip().endswith("Original fiction.")
     assert 10 <= len(out.tags) <= 20
