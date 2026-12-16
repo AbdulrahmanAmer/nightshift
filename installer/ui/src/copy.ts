@@ -226,6 +226,7 @@ export const choices = {
     pixabay: "Pixabay key (optional)",
     works: "Works",
     checking: "Checking",
+    notChecked: "Setup could not check this key right now (no internet, or the site is slow). It is kept, and setup checks it again when it installs",
     getKeys: "Get free keys",
     pexelsLink: "Pexels, free key",
     pixabayLink: "Pixabay, free key",
