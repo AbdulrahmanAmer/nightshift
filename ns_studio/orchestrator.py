@@ -117,6 +117,14 @@ FORMAT_STAGES: dict[str, list[str]] = {
     "series_compilation": [],
     "clip": [],
 }
+
+
+def without_stages(fmt: str) -> bool:
+    """A format of the table nothing can be made in yet (`series_compilation`): no channel may take it and no
+    job of it is begun (NS-E306)."""
+    return fmt in FORMAT_STAGES and not FORMAT_STAGES[fmt]
+
+
 # The table above is the bare one: the per-Short combo stage (COMBO_FORMATS), the two policy gates
 # (GATED_FORMATS) and the Clipper's stages are put in by the modules that own them. A process that runs jobs
 # does that when the stage modules load (`jobs.load_stage_modules`); a process that only READS a job's
@@ -282,6 +290,9 @@ def run_job(ctx: JobContext, *, resume: bool = True, dry_run: bool = False) -> l
         return [s.name for s in stages]
     note_job(ctx)  # a job that runs with the engine-test switch on stays marked as a test video for good
     prepare_job_formats(ctx)  # which format each video is drawn from, chosen once, before the first stage
+    if StageState.load(ctx.job_dir).damaged:
+        ctx.log.warn("stage_state_damaged", "stage_state.json is not whole: every stage runs again",
+                     job_id=ctx.job_id)
     owner = f"studio:{ctx.job_id}"
     ran: list[str] = []
 
