@@ -26,6 +26,13 @@ All notable changes to Nightshift are recorded here. The format follows
   no USB stick and no step of the owner. The backup is saved first, in a folder only that Windows account can read.
 
 ### Fixed
+- A list the dashboard could not load says so, with Try again, instead of looking empty; the last good list stays.
+- Create keeps what was typed and chosen through a reload or a page change, until the job starts or it is cleared.
+- A cancelled job says it is stopping, and a job waiting for the graphics card says so and who holds it.
+- A failed job shows its code and what to do, and self-checks, results files and series parts have their own titles.
+- A dismissed job event stays dismissed in every browser, and the Library and Queue tabs follow the address.
+- Shortened lists say how many more there are, and the Library fetches 1 to 5 clips, portrait or landscape.
+- The results chart can draw a single day.
 - A story that is too long or too short is fixed one scene at a time in a saved working file, instead of being typed
   again as a whole; a short chapter gains an event, not filler.
 - A finished Short is kept when its length misses the one planned but is still sensible (half to twice of it).
