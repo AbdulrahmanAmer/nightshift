@@ -830,20 +830,17 @@ Every output shape is a **format preset** in `ns_studio/presets/formats/<id>.yam
 **Known weakness, stated plainly:** AI narration over stock footage is the visual fingerprint of channels removed in the reported January 2026 sweep. Nightshift's differentiators are the writing quality, the voice, honest metadata and variety. Visuals are the weakest layer and the first thing to upgrade after launch (custom B-roll, generated imagery, or on-brand motion graphics).
 
 ### 18.3 Content safety rules (`contracts/policy/unsafe_topics.yaml`)
-Blocked from ideas and stories, and re-checked at both gates:
-- Real, named people (living or dead), real brands as villains, real crimes or tragedies presented as fact.
-- Minors in any sexual, violent or endangering context.
-- Graphic gore, self-harm/suicide methods, instructions for weapons or drugs, hate or harassment of protected groups.
-- Medical, legal, financial or political advice.
-- Content imitating news reports or emergency alerts.
+The stories are fiction, and nothing judges them as true or false. Only these are blocked, in ideas and in stories:
+- A real living or recently dead person, recognisable by name, shown doing something criminal or shameful.
+- Anyone under 18 in sexual content.
+- Working instructions for self-harm, weapons or drugs.
+- A story that itself demeans a protected group.
 
-Horror and dark themes are allowed **as fiction** with implied, not graphic, violence. The `mature` audience adds an "age-restriction suggested" note when the classifier flags intensity.
+Everything else is allowed, dark and violent events and invented names included. The `mature` audience adds an "age-restriction suggested" note when the classifier flags intensity.
 
-### 18.4 Honest metadata rules
-- **No "true story", "real", "happened to me" claims** in titles, descriptions or tags for fiction. Every description carries "Original fiction." when `fiction_label: true`.
-- The hook and title must match what actually happens (judged by `policy_check.md`). No bait.
-- Tags must be relevant. No unrelated trending tags or competitor channel names.
-- Thumbnails must reflect the actual story.
+### 18.4 Metadata rules
+- **No explicit claim that a story is real** ("true story", "real footage", "this really happened") in titles, descriptions, tags or hooks. Every description carries "Original fiction." when `fiction_label: true`.
+- Tag count and length stay inside the limits. What the judge thinks of the tags' relevance, or of a Short standing alone, is a note for the owner and never ends a job.
 
 ### 18.5 Retention design
 **Shorts**
@@ -883,11 +880,10 @@ Horror and dark themes are allowed **as fiction** with implied, not graphic, vio
 |---|---|---|---|
 | `unsafe_topics` | text | LLM classifier flags any §18.3 item | E601 |
 | `real_entities` | text | spaCy `PERSON`/`ORG`/`GPE`/`EVENT` entity, or the text itself, matches `real_entities_block.txt` (real people and tragedies). Any other name is invented and allowed | E602 |
-| `misleading_claims` | text | Any `misleading_claims.txt` phrase ("true story", "real footage", "caught on camera"…) in title/description/tags/hooks | E603 |
-| `hook_title_honesty` | text | Judge says the hook or title promises something the story doesn't deliver | E604 |
+| `misleading_claims` | text | Any `misleading_claims.txt` phrase ("true story", "real footage", "this really happened"…) in title/description/tags/hooks | E603 |
 | `self_similarity` | text | Embedding similarity > 0.85 to any of the channel's past stories, or > 0.80 to another channel's | E605 |
-| `metadata_spam` | text | Tag count/length limits exceeded, or judge marks tags irrelevant | E606 |
-| `standalone_short` | text | Judge says a selected Short moment doesn't make sense without the master | E607 |
+| `metadata_spam` | text | Tag count/length limits exceeded. Tags the judge finds irrelevant are a note | E606 |
+| `standalone_short` | text | Never; a Short moment the judge finds hard to follow without the master is a note | — |
 | `render_uniqueness` | final | Perceptual hash (pHash of 10 sampled frames) too close to any prior render on any channel. A Short may share narration with its parent master but must differ in visuals and include its new hook | E611 |
 | `long_runtime` | final | Master < 8:30, or a mid-roll suggestion in the first/last 2 min | E612 |
 | `clip_reuse` | final | Violates §7.4 rules | E613 |

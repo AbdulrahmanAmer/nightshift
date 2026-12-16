@@ -548,20 +548,21 @@ def resolve_moments(
     *,
     buckets: Sequence[int],
     wpm: int,
-    count_min: int,
     count_max: int,
+    taken: Sequence[dict[str, Any]] = (),
 ) -> list[dict[str, Any]]:
     """Turn the model's proposed moments into valid, sized, non-overlapping Short spans.
 
     Spans are clamped to their chapter; the length bucket is the proposed one when the span's words fit it
     (+-20 % of `short_body_words`), else the nearest bucket; a span that fits no bucket is re-ended on a
-    sentence boundary that does, else dropped. Overlaps are dropped (earlier proposals win), at most
-    `count_max` are kept, and the result is sorted by chapter and position. Fewer than `count_min` raises
-    NS-E303.
+    sentence boundary that does, else dropped. `taken` are moments of an earlier answer, kept first. Overlaps
+    are dropped (earlier proposals win), at most
+    `count_max` are kept, and the result is sorted by chapter and position. The caller decides what
+    too few mean (`select_moments`).
     """
     chapters = {c.n: c for c in story.chapters}
     targets = {b: short_body_words(b, wpm) for b in buckets}
-    kept: list[dict[str, Any]] = []
+    kept: list[dict[str, Any]] = list(taken)
 
     def overlaps(chapter: int, start: int, end: int) -> bool:
         return any(
@@ -602,8 +603,6 @@ def resolve_moments(
                 "words": _span_words(sentences, start, end),
             }
         )
-    if len(kept) < count_min:
-        raise NsError("NS-E303", f"shorts selection yielded {len(kept)} usable moments, need {count_min}")
     return sorted(kept, key=lambda k: (k["chapter"], k["sentence_start"]))
 
 
@@ -613,26 +612,21 @@ def span_text(story: Story, chapter: int, start: int, end: int) -> str:
     return " ".join(s.text for s in ch.sentences[start : end + 1])
 
 
-class ShortsSelectStage:
-    """M7: 4-6 stand-alone moments by sentence span, five hooks and a judge per moment, a closing line."""
-
-    name: str = "shorts_select"
-    tenant: Tenant = "llama"
-    inputs: tuple[str, ...] = ("story.json",)
-    outputs: tuple[str, ...] = ("shorts_plan.json",)
-
-    def run(self, ctx: JobContext) -> None:
-        """Write `shorts_plan.json` (list of `ShortsPlanItem`, timings left for the voice/caption stages)."""
-        story = load_story(ctx)
-        wpm = _wpm(ctx)
-        buckets = sorted(ctx.channel.length_buckets)
-        count_min, count_max = ctx.channel.shorts_per_master
-        count_min = profile_of(ctx).moments_min(count_min)
+def select_moments(ctx: JobContext, story: Story, wpm: int) -> list[dict[str, Any]]:
+    """The moments of `story` to make Shorts of. When too few of an answer are usable the model is asked once
+    more, for others; what there is then is used, because two good Shorts and a long video are better than
+    none of it (P-10, 04-03). NS-E303 only when no moment at all is usable."""
+    buckets = sorted(ctx.channel.length_buckets)
+    count_min, count_max = ctx.channel.shorts_per_master
+    count_min = profile_of(ctx).moments_min(count_min)
+    moments: list[dict[str, Any]] = []
+    for ask in range(2):
         raw = call_json(
             ctx,
             "shorts_select",
-            count_min=count_min,
-            count_max=count_max,
+            count_min=max(1, count_min - len(moments)),
+            count_max=count_max - len(moments),
+            taken=moments,
             buckets=[
                 {
                     "seconds": b,
@@ -654,8 +648,29 @@ class ShortsSelectStage:
             ],
         )
         moments = resolve_moments(
-            raw["moments"], story, buckets=buckets, wpm=wpm, count_min=count_min, count_max=count_max
+            raw["moments"], story, buckets=buckets, wpm=wpm, count_max=count_max, taken=moments
         )
+        if len(moments) >= count_min:
+            return moments
+        ctx.log.warn("shorts_too_few", "fewer usable moments than asked for", job_id=ctx.job_id,
+                     usable=len(moments), wanted=count_min, ask=ask + 1)
+    if not moments:
+        raise NsError("NS-E303", f"shorts selection yielded no usable moment, asked for {count_min}")
+    return moments
+
+
+class ShortsSelectStage:
+    """M7: 4-6 stand-alone moments by sentence span, five hooks and a judge per moment, a closing line."""
+
+    name: str = "shorts_select"
+    tenant: Tenant = "llama"
+    inputs: tuple[str, ...] = ("story.json",)
+    outputs: tuple[str, ...] = ("shorts_plan.json",)
+
+    def run(self, ctx: JobContext) -> None:
+        """Write `shorts_plan.json` (list of `ShortsPlanItem`, timings left for the voice/caption stages)."""
+        story = load_story(ctx)
+        moments = select_moments(ctx, story, _wpm(ctx))
         # Each Short has its own combo (hook style, caption style, visual treatment, title formula): draw them
         # now so the hook prompt and the judge use the Short's hook style, not the master's.
         short_combos = draw_short_combos(

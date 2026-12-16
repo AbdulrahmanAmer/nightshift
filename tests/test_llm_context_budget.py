@@ -245,6 +245,7 @@ def worst_vars(name: str) -> dict[str, Any]:
                 }
                 for c in chapters
             ],
+            "taken": [{"chapter": 12, "title": prose(8), "sentence_start": 100, "sentence_end": 140}] * 11,
         },  # fmt: skip
         "split": {"story": long_text, "budget": {"parts": 9, "words_per_part": 600, "wpm": 175}},
         "story_draft": {

@@ -33,8 +33,6 @@ CHANNEL = {"format": "master_first", "long_minutes": (11, 11)}
 def _pc(**kw: Any) -> dict[str, Any]:
     base: dict[str, Any] = {
         "unsafe_categories": [],
-        "hook_honest": True,
-        "title_honest": True,
         "standalone": None,
         "notes": "",
         "intensity": "low",
@@ -169,11 +167,11 @@ def test_a_scanned_phrase_in_the_new_sentences_still_fails_an_expansion(
     ctx = _master_job(monkeypatch, tmp_home)
     ctx.write_json("policy_text.json", {"stage": "text", "passed": True, "checks": {}, "advice": {}})
     old_text = _with_old_phrase(ctx, "The ceiling leaked again.")
-    ctx.services.llm = KeepOldLlm(old_text, NEUTRAL_EXTRA + " It was caught on camera.")
+    ctx.services.llm = KeepOldLlm(old_text, NEUTRAL_EXTRA + " It is real footage.")
     with pytest.raises(NsError) as ei:
         M.expand_chapter(ctx, 1, 40)
     assert (
-        ei.value.code == "NS-E603" and "caught on camera" in str(ei.value) and "leaked" not in str(ei.value)
+        ei.value.code == "NS-E603" and "real footage" in str(ei.value) and "leaked" not in str(ei.value)
     )
 
 
@@ -362,7 +360,7 @@ def test_mature_channel_with_intense_story_gets_the_age_restriction_suggestion(t
 
 def test_policy_check_prompt_and_schema_ask_for_intensity_and_real_setting():
     p = P.load_prompt("policy_check")
-    assert p.version == 3
+    assert p.version == 4
     assert "intensity" in p.system and "real_setting" in p.system
     props = P.PROMPT_SCHEMAS["policy_check"]["properties"]
     assert props["intensity"]["enum"] == ["low", "medium", "high"]
