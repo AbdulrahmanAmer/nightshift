@@ -360,6 +360,13 @@ def attempt_kwargs(ctx: JobContext, name: str = "") -> dict[str, Any]:
     return {"temperature": attempt_temperature(ctx.attempt)} if ctx.attempt else {}
 
 
+def rendered(ctx: JobContext, name: str, **vars: Any) -> tuple[str, str]:
+    """The system and user text `call_json` sends for prompt `name` with `vars`."""
+    p = load_prompt(name)
+    all_vars = _common_vars(ctx) | vars
+    return render_system(p, **all_vars), render(p, **all_vars)
+
+
 def call_json(
     ctx: JobContext,
     name: str,
@@ -380,9 +387,7 @@ def call_json(
     if not schema_key:
         raise ValueError(f"prompt {name} has no schema")
     ctx.note_prompt(name, p.version)
-    all_vars = _common_vars(ctx) | vars
-    user = render(p, **all_vars)
-    system = render_system(p, **all_vars)
+    system, user = rendered(ctx, name, **vars)
     return retry_once(
         ctx,
         lambda: ctx.services.llm.complete_json(

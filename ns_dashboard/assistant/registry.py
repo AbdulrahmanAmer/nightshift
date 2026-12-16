@@ -9,6 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from ns_common.models import CLIPS_MAX
 from ns_common.textstats import word_count
 
 if TYPE_CHECKING:
@@ -162,6 +163,7 @@ def render_confirm(spec: ToolSpec, args: dict[str, Any]) -> str:
         if "default" in prop:
             flat.setdefault(key, str(prop["default"]))
     flat.setdefault("source", args.get("url") or args.get("path") or "(default)")
+    flat.setdefault("max_clips", str(CLIPS_MAX))
     if "script" in args:  # the card says how long the text is, never the text itself
         flat.setdefault("words", str(word_count(str(args["script"]))))
         flat["format"] = VIDEO_LABELS.get(str(args.get("format") or ""), "video")

@@ -226,7 +226,7 @@ CLIP = {"channel": "after-dark", "rights_confirmed": True, "url": "https://examp
 
 def test_job_clip_request_defaults_mirror_the_dashboard_route():
     req = m.JobClipRequest.model_validate(CLIP)
-    assert (req.template, req.max_clips, req.min_s, req.max_s) == ("auto", 6, 20, 60)
+    assert (req.template, req.max_clips, req.min_s, req.max_s) == ("auto", None, 20, 60)
     assert req.schedule_at is None and req.caption_style is None
     assert req.path is None and req.upload_id is None and req.source_id is None
 
@@ -239,7 +239,7 @@ def test_job_clip_request_needs_rights_and_a_sane_length_range():
     with pytest.raises(ValidationError):
         m.JobClipRequest.model_validate(CLIP | {"min_s": 60, "max_s": 30})
     with pytest.raises(ValidationError):
-        m.JobClipRequest.model_validate(CLIP | {"max_clips": 11})
+        m.JobClipRequest.model_validate(CLIP | {"max_clips": m.CLIPS_MAX + 1})
     with pytest.raises(ValidationError):
         m.JobClipRequest.model_validate(CLIP | {"surprise": 1})
 

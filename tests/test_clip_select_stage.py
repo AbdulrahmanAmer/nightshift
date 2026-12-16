@@ -261,18 +261,20 @@ def test_a_window_whose_answer_is_cut_is_asked_again_as_two_halves(tmp_home: Pat
     titles = {c["title"] for c in ctx.read_json("clip_plan.json") if c["status"] == "kept"}
     assert titles == {"At 0", "At 300"}  # the window is not lost: both halves' moments are in the plan
     cached = json.loads(ctx.file("clip_candidates.json").read_text(encoding="utf-8"))
-    assert [len(v["clips"]) for v in cached.values()] == [2]  # the halves are cached as the window's answer
+    # the halves are cached as the window's answer
+    assert [len(v["clips"]) for v in cached.values() if "clips" in v] == [2]
     sc.SelectStage().run(ctx)  # a second run reads the cache: nothing is asked again
     assert len(llm.windows) == 3
 
 
-def test_a_half_that_is_cut_again_fails_the_stage_and_a_short_window_is_not_split(tmp_home: Path) -> None:
+def test_a_half_that_is_cut_again_or_a_short_window_is_not_split_further(tmp_home: Path) -> None:
     llm = _CutsLongWindows(limit_s=100.0)
     ctx = _long_job(tmp_home, llm)
     with pytest.raises(NsError) as e:
         sc.SelectStage().run(ctx)
     assert e.value.code == "NS-E302"
-    assert llm.windows == [(0.0, 720.0), (0.0, 420.0)]  # one split only; the first half fails it
+    # one split only
+    assert llm.windows == [(0.0, 720.0), (0.0, 420.0), (300.0, 720.0)]
     short = _CutsLongWindows(limit_s=100.0)
     ctx2 = _long_job(tmp_home, short, seconds=sc.SPLIT_MIN_S)
     with pytest.raises(NsError):

@@ -13,10 +13,11 @@ resumed job needs only what its unfinished stages still write (``Need.remaining`
 
 from __future__ import annotations
 
+import json
 from collections.abc import Collection
 from pathlib import Path
 
-from ns_common import diskneed
+from ns_common import diskneed, ffmpeg
 from ns_common.devmode import fake_footage
 from ns_common.errors import NsError
 from ns_common.logging import NsLogger
@@ -66,23 +67,41 @@ def story_need(
             shorts_per_master=channel.shorts_per_master,
             count=count,
             real_footage=real_footage(paths, fake),
-            max_clips=_clip_count(resume_dir) if fmt == "clip" else 6,
+            max_clips=_clip_count(resume_dir) if fmt == "clip" else 1,
         )
     except ValueError:
         return None
     return need.remaining(done_stages(resume_dir)) if resume_dir is not None else need
 
 
-def _clip_count(job_dir: Path | None) -> int:
-    """How many clips a Clipper job asked for (``clip_params.json``); the default when it cannot be read."""
-    if job_dir is None:
-        return 6
-    from ns_studio.clipper.models import ClipParams
+#: How long a video is taken to be when nothing says it (a link, an unreadable file): an hour.
+UNKNOWN_VIDEO_S = 3600.0
 
+
+def _clip_count(job_dir: Path | None) -> int:
+    """How many clips a Clipper job makes: its own limit, else by the length of its video (`source.json`)."""
+    from ns_studio.clipper.models import ClipParams, auto_clips
+
+    if job_dir is None:
+        return auto_clips(UNKNOWN_VIDEO_S)
     try:
-        return max(1, int(ClipParams.load(job_dir).max_clips))
+        duration = float(json.loads((job_dir / "source.json").read_text(encoding="utf-8"))["duration_s"])
+    except (OSError, ValueError, KeyError, TypeError):
+        duration = UNKNOWN_VIDEO_S
+    try:
+        return ClipParams.load(job_dir).target(duration)
     except (NsError, OSError, ValueError, TypeError):
-        return 6
+        return auto_clips(duration)
+
+
+def video_seconds(source: Path | str | None) -> float:
+    """The length of a video file; `UNKNOWN_VIDEO_S` for a link or a file FFprobe cannot read."""
+    if not source or str(source).lower().startswith(("http://", "https://")):
+        return UNKNOWN_VIDEO_S
+    try:
+        return float(ffmpeg.duration_s(Path(source)))
+    except (NsError, OSError, ValueError, KeyError):
+        return UNKNOWN_VIDEO_S
 
 
 def require_story_room(
@@ -126,15 +145,18 @@ def source_copy_bytes(paths: Paths, source: Path | str | None) -> int:
 def clip_need(
     paths: Paths,
     *,
-    max_clips: int = 6,
+    max_clips: int | None = None,
     url_source: bool = False,
     rerun: bool = False,
     source: Path | str | None = None,
     fake: Collection[str] = (),
 ) -> diskneed.Need:
-    """What a Clipper job writes (see ``diskneed.clip_need``); ``source`` is the file it will import."""
+    """What a Clipper job writes (see ``diskneed.clip_need``); ``source`` is the file it will import.
+    Without a limit of the owner's (``max_clips=None``) the length of the video says how many clips."""
+    from ns_studio.clipper.models import auto_clips
+
     return diskneed.clip_need(
-        max_clips,
+        max_clips if max_clips is not None else auto_clips(video_seconds(source)),
         url_source=url_source,
         rerun=rerun,
         real_footage=real_footage(paths, fake),
@@ -146,7 +168,7 @@ def require_clip_room(
     paths: Paths,
     log: NsLogger | None,
     *,
-    max_clips: int = 6,
+    max_clips: int | None = None,
     url_source: bool = False,
     rerun: bool = False,
     source: Path | str | None = None,

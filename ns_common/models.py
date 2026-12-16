@@ -629,7 +629,7 @@ class ClipPlanItem(Strict):
     layout_reason: str | None = None
     caption_style: str | None = None     # model-chosen caption style (spec 17.2); None = channel default
     emphasis: list[str] | None = None   # one key word per sentence in order, "" skips a sentence (spec 17.2)
-    status: Literal["kept", "dropped"] = "kept"
+    status: Literal["kept", "spare", "dropped"] = "kept"   # spare: cut only when a kept clip fails
     reasons: list[str] = []
 
     @model_validator(mode="after")
@@ -645,7 +645,7 @@ class ClipPlanItem(Strict):
 
 # Wrapper form of the plan: the `clip_select` prompt answers {"clips": [...]}.
 class ClipPlan(Strict):
-    clips: list[ClipPlanItem] = Field(min_length=1)
+    clips: list[ClipPlanItem]            # empty: the model found nothing worth a clip there
 
 
 # Answer of `policy_check.md`; `unsafe_categories` holds ids of contracts/policy/unsafe_topics.yaml.
@@ -1013,6 +1013,13 @@ class JobRunRequest(Strict):
 
 # `POST /api/jobs/clip` (JSON body; the multipart variant sends the same fields as text plus a `file` part).
 # One video source is expected: `url`, `path`, `upload_id`, `source_id` (re-run) or the multipart file.
+# The limits of a clip job, in one place: this request, `ns_studio.clipper.models.ClipParams`, the dashboard's
+# check and the Assistant's tool all read them. A clip is a Short, and the Short checks stop at 179 s.
+CLIPS_MAX = 40          # the most clips one video gives, whatever its length
+CLIP_MIN_S = 5
+CLIP_MAX_S = 179
+
+
 class JobClipRequest(Strict):
     channel: str
     rights_confirmed: Literal[True]       # the owner owns the video or is licensed to use it (spec 19.1)
@@ -1021,16 +1028,16 @@ class JobClipRequest(Strict):
     upload_id: str | None = None
     source_id: str | None = None
     template: str = "auto"                # a clip layout / format preset id, "auto" = the model chooses
-    max_clips: int = Field(default=6, ge=1, le=10)
-    min_s: int = Field(default=20, ge=5, le=120)
-    max_s: int = Field(default=60, ge=10, le=180)
+    max_clips: int | None = Field(default=None, ge=1, le=CLIPS_MAX)   # null = as many as the length allows
+    min_s: int = Field(default=20, ge=CLIP_MIN_S, le=CLIP_MAX_S - 1)
+    max_s: int = Field(default=60, ge=CLIP_MIN_S + 1, le=CLIP_MAX_S)
     caption_style: str | None = None
     schedule_at: datetime | None = None   # null = run now; a naive time is the PC's local time (CR-C3-UI-5)
 
     @model_validator(mode="after")
     def _lengths(self) -> JobClipRequest:
-        if self.max_s < self.min_s:
-            raise ValueError("max_s must not be smaller than min_s")
+        if self.max_s <= self.min_s:
+            raise ValueError("max_s must be larger than min_s")
         return self
 
 

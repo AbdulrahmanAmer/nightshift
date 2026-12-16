@@ -14,7 +14,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from ns_common.models import SCRIPT_MAX_CHARS, SCRIPT_MIN_CHARS
+from ns_common.models import CLIP_MAX_S, CLIP_MIN_S, CLIPS_MAX, SCRIPT_MAX_CHARS, SCRIPT_MIN_CHARS
 from ns_dashboard.assistant import composite, drafts, dryrun, orientation
 from ns_dashboard.assistant.registry import TOPICS, Registry, ToolCall, ToolContext, ToolDef, ToolSpec, obj
 from ns_dashboard.common import offered_formats
@@ -325,9 +325,9 @@ def _tools() -> list[ToolDef]:
            props={"path": _s("full path of the video file on this PC"), "url": _s("http or https link to the video"),
                   "channel": _s("channel slug"),
                   "template": _s("layout id, 'auto' lets Nightshift choose"),
-                  "max_clips": _i("most clips", minimum=1, maximum=10),
-                  "min_s": _i("shortest clip, seconds", minimum=5, maximum=120),
-                  "max_s": _i("longest clip, seconds", minimum=10, maximum=179),
+                  "max_clips": _i("most clips; leave out to let the length of the video decide", minimum=1, maximum=CLIPS_MAX),
+                  "min_s": _i("shortest clip, seconds", minimum=CLIP_MIN_S, maximum=CLIP_MAX_S - 1),
+                  "max_s": _i("longest clip, seconds", minimum=CLIP_MIN_S + 1, maximum=CLIP_MAX_S),
                   "caption_style": _s("caption style name")},
            required=["channel"], side=True, dry_run=dryrun.check_clip, precheck=_clip_source_given,
            confirm=("Make up to {max_clips} clips for {channel} from {source} (layout {template}). By pressing Yes "
@@ -335,7 +335,7 @@ def _tools() -> list[ToolDef]:
         _t("rerun_clips", "create", "Make the clips of a finished clip job again with another layout, without transcribing again.",
            lambda c, a: c.dash.jobs.create_clip_rerun(a), route=("POST", "/api/jobs/clip/rerun"),
            props={"job_id": _s("id of the finished clip job"), "template": _s("layout id, 'auto' lets Nightshift choose"),
-                  "max_clips": _i("most clips", minimum=1, maximum=10)},
+                  "max_clips": _i("most clips; leave out to let the length of the video decide", minimum=1, maximum=CLIPS_MAX)},
            required=["job_id", "template"], side=True, dry_run=dryrun.check_rerun,
            confirm="Make the clips of job {job_id} again with the {template} layout. The old clips are replaced."),
         _t("start_verify", "create", "Run the machine self-check (ns verify).",

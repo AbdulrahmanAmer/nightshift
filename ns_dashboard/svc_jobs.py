@@ -15,7 +15,7 @@ from pydantic import ValidationError
 from ns_common.db import claim_dir, claim_job_id, new_job_id
 from ns_common.devmode import fake_footage
 from ns_common.errors import NsError
-from ns_common.models import JobRunRequest
+from ns_common.models import CLIP_MAX_S, CLIP_MIN_S, CLIPS_MAX, JobRunRequest
 from ns_common.paths import Paths
 from ns_common.secrets_names import SHORT_NAMES
 from ns_dashboard import studio_bridge
@@ -202,6 +202,13 @@ def parse_schedule_at(value: Any, now: datetime) -> datetime | None:
     if at - now > MAX_SCHEDULE_AHEAD:
         raise ApiError(422, "invalid_options", "'schedule_at' can be at most 31 days from now.")
     return at if at > now else None
+
+
+def _max_clips(body: dict[str, Any], default: int | None = None) -> int | None:
+    """The owner's limit on the number of clips; None: the length of the video decides."""
+    if body.get("max_clips") in (None, ""):
+        return default
+    return _int(body, "max_clips", 1, 1, CLIPS_MAX)
 
 
 def _int(body: dict[str, Any], key: str, default: int, lo: int, hi: int) -> int:
@@ -515,7 +522,7 @@ class JobsService:
                 hint="Start a new clip job from the Create page.",
             )
         params = {k: rec.params.get(k) for k in CLIP_PARAM_KEYS}
-        max_clips = _int(body, "max_clips", int(params.get("max_clips") or 6), 1, 10)
+        max_clips = _max_clips(body, params.get("max_clips"))
         params.update(
             {
                 "template": template,
@@ -648,14 +655,14 @@ class JobsService:
         slug = str(body.get("channel") or "")
         self.channels.load(slug)
         template = self._clip_layout(str(body.get("template") or "auto"))
-        min_s = _int(body, "min_s", 20, 5, 178)
-        max_s = _int(body, "max_s", 60, 6, 179)
+        min_s = _int(body, "min_s", 20, CLIP_MIN_S, CLIP_MAX_S - 1)
+        max_s = _int(body, "max_s", 60, CLIP_MIN_S + 1, CLIP_MAX_S)
         if max_s <= min_s:
             raise ApiError(422, "invalid_options", "'max_s' must be larger than 'min_s'.")
         params: dict[str, Any] = {
             "channel": slug,
             "template": template,
-            "max_clips": _int(body, "max_clips", 6, 1, 10),
+            "max_clips": _max_clips(body),
             "min_s": min_s,
             "max_s": max_s,
             "caption_style": body.get("caption_style") or None,
@@ -674,7 +681,7 @@ class JobsService:
         params.update({"source_id": source_id, "source_path": str(source_path) if source_path else None,
                        "rerun": rerun})
         self._room(lambda: diskroom.require_clip_room(
-            self.s.paths, self.s.log, max_clips=int(params["max_clips"]), url_source=bool(url),
+            self.s.paths, self.s.log, max_clips=params["max_clips"], url_source=bool(url),
             source=source_path, fake=self._fake()))
         return slug, params, schedule_at, source_id
 

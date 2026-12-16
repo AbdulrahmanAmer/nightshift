@@ -19,6 +19,7 @@ from ns_common.errors import NsError
 from ns_common.logging import NsLogger
 from ns_common.paths import Paths
 from ns_studio.clipper.models import TEMPLATE_NAMES, ClipParams
+from ns_studio.clipper.report import REPORT_TEXT
 from ns_studio.clipper.source import is_url
 from ns_studio.clipper.stages_clip import create_clip_job, resume_clip_job
 from ns_studio.context import FAKEABLE
@@ -76,7 +77,9 @@ def clip(
     template: Annotated[
         str | None, typer.Option("--template", help="auto or " + ", ".join(TEMPLATE_NAMES))
     ] = None,
-    max_clips: Annotated[int | None, typer.Option("--max-clips", help="Default 6.")] = None,
+    max_clips: Annotated[
+        int | None, typer.Option("--max-clips", help="At most this many; default: by the video's length.")
+    ] = None,
     min_s: Annotated[float | None, typer.Option("--min-s", help="Shortest clip (s), default 20.")] = None,
     max_s: Annotated[float | None, typer.Option("--max-s", help="Longest clip (s), default 60.")] = None,
     confirm_rights: Annotated[
@@ -107,7 +110,7 @@ def clip(
             source=video.strip() if is_url(video) else str(Path(video).resolve()),
             channel=channel,
             template=template or "auto",
-            max_clips=max_clips or 6,
+            max_clips=max_clips,
             min_s=min_s or 20.0,
             max_s=max_s or 60.0,
             rights_confirmed=True,
@@ -126,6 +129,7 @@ def clip(
         ran = run_job(ctx)
         typer.echo(f"done: {', '.join(ran)}")
         typer.echo(f"clips: {ctx.file('clips')}")
+        typer.echo(ctx.file(REPORT_TEXT).read_text(encoding="utf-8"))
 
 
 def _reselect(

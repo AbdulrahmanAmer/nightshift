@@ -33,13 +33,15 @@ from ns_common.models import (
     PolicyCheck,
     PolicyResult,
     Runtime,
+    Seo,
     Transcript,
     Word,
 )
 from ns_common.paths import Paths
 from ns_studio.channels.crud import sync_channel_row
-from ns_studio.clipper import analyze, detect, layout, render, select, seo, source, transcribe_stage
+from ns_studio.clipper import analyze, detect, layout, render, report, select, seo, source, transcribe_stage
 from ns_studio.clipper.models import Analysis, ClipItem, ClipMetadata, ClipParams
+from ns_studio.clipper.patience import Patience, question_key
 from ns_studio.context import FAKEABLE, JobContext, build_services
 from ns_studio.errors import StudioError
 from ns_studio.media import captions as media_captions
@@ -55,13 +57,16 @@ from ns_studio.media.caption_plan import (
     safe_zones_for,
     speaker_plan,
 )
+from ns_studio.media.dropped import QC_DROPPED, RENDER_DROPPED, dropped_items, write_dropped
 from ns_studio.media.formats import ensure_allowed, formats_allowed
 from ns_studio.media.job_formats import warn_broken_overrides
+from ns_studio.media.progress import ItemProgress, key_of
 from ns_studio.media.youtube_rules import Notes
 from ns_studio.notifications import db_note
 from ns_studio.orchestrator import FORMAT_STAGES
+from ns_studio.retry import passes
 from ns_studio.stages import Stage, Tenant, register
-from ns_studio.text.prompts import call_json
+from ns_studio.text.prompts import call_json, load_prompt
 
 CAPTION_STYLE_FALLBACK = "clean_white"
 
@@ -87,9 +92,10 @@ def sidecar_for(info: dict[str, Any]) -> Path | None:
     return beside if beside is not None and beside.is_file() else None
 
 
-def _plan(ctx: JobContext) -> list[ClipItem]:
+def _cut_order(ctx: JobContext) -> list[ClipItem]:
+    """The kept clips, then the spares, best first: the order in which clips are cut until enough are good."""
     items = [ClipItem.model_validate(d) for d in ctx.read_json("clip_plan.json")]
-    return [i for i in items if i.status == "kept"]
+    return [i for i in items if i.status != "dropped"]
 
 
 def _transcript(ctx: JobContext) -> Transcript:
@@ -388,8 +394,10 @@ class SelectStage:
 
     The model sees transcript windows and the analysis and proposes candidates with a layout each. Candidates
     are processed in score order; `clip_judge` checks each one before it can enter the plan, failures stay in
-    the file with their reasons, until `max_clips` clips pass (NS-E407 when none do). Raw answers are cached
-    in `clip_candidates.json`, so re-running with new options does not repeat the window calls.
+    the file with their reasons, until enough clips pass (`ClipParams.target`, and a few spares that replace a
+    clip that fails later); NS-E407 when none do. Answers are cached in `clip_candidates.json`, so re-running
+    with new options does not repeat the window calls and a stage that stopped goes on where it was. One bad
+    answer costs its window or its moment (`Patience`).
     """
 
     name: str = "clip_select"
@@ -408,68 +416,85 @@ class SelectStage:
             if ctx.file("clip_candidates.json").exists()
             else {}
         )
+        patience = Patience(cache)
+        lost: list[dict[str, Any]] = []
 
-        def ask_once(ws: float, we: float) -> dict[str, Any]:
-            return call_json(
-                ctx,
-                "clip_select",
-                segments=select.window_segments(tr, ws, we),
-                window_start_s=round(ws, 1),
-                window_end_s=round(we, 1),
-                clip_min_s=p.min_s,
-                clip_max_s=p.max_s,
-                max_candidates=10,
-                video_kind=prompt_video_kind(p, an),
-                analysis=analyze.prompt_view(an, ws, we),
-                max_tokens=CLIP_SELECT_MAX_TOKENS,
-            )
+        def save() -> None:
+            ctx.write_json("clip_candidates.json", cache)
 
-        def ask(ws: float, we: float) -> dict[str, Any]:
+        def ask(ws: float, we: float, *, split: bool = True) -> dict[str, Any]:
             try:
-                return ask_once(ws, we)
+                raw = call_json(
+                    ctx,
+                    "clip_select",
+                    segments=select.window_segments(tr, ws, we),
+                    window_start_s=round(ws, 1),
+                    window_end_s=round(we, 1),
+                    clip_min_s=p.min_s,
+                    clip_max_s=p.max_s,
+                    max_candidates=10,
+                    video_kind=prompt_video_kind(p, an),
+                    analysis=analyze.prompt_view(an, ws, we),
+                    max_tokens=CLIP_SELECT_MAX_TOKENS,
+                )
             except NsError as e:
-                if e.code != "NS-E302" or we - ws <= SPLIT_MIN_S:
-                    raise
-                halves = split_window(ws, we)
-                ctx.log.warn(
-                    "clip_window_split", "the answer for a window was cut: asking its two halves",
-                    job_id=ctx.job_id, window=[round(ws, 1), round(we, 1)], halves=halves,
-                    detail=e.detail[:200],
-                )  # fmt: skip
-                return {"clips": [c for h in halves for c in select.extract_items(ask_once(*h))]}
-
-        judged = {"n": 0}
+                window = [round(ws, 1), round(we, 1)]
+                if e.code == "NS-E302" and split and we - ws > SPLIT_MIN_S:
+                    halves = split_window(ws, we)
+                    ctx.log.warn(
+                        "clip_window_split", "the answer for a window was cut: asking its two halves",
+                        job_id=ctx.job_id, window=window, halves=halves, detail=e.detail[:200],
+                    )  # fmt: skip
+                    answers = [ask(*h, split=False) for h in halves]
+                    return {"clips": [c for a in answers for c in select.extract_items(a)],
+                            select.LOST: any(a.get(select.LOST) for a in answers)}
+                why = patience.lose(f"window {ws:.1f}-{we:.1f}", e)
+                lost.append({"start_s": window[0], "end_s": window[1], "why": why})
+                ctx.log.warn("clip_window_lost", why, job_id=ctx.job_id, window=window)
+                return {"clips": [], select.LOST: True}
+            patience.answered()
+            return raw
 
         def judge(c: select.Cand) -> tuple[bool, list[str]]:
-            judged["n"] += 1
             words = select.words_in(tr.words, c.start, c.end)
             first, last = edge_sentences(words)
-            raw = call_json(
-                ctx,
-                "clip_judge",
-                clip={
-                    "k": judged["n"],
+            about: dict[str, Any] = {
+                "clip": {
                     "title": c.title,
                     "start_s": round(c.start, 1),
                     "end_s": round(c.end, 1),
                     "duration_s": round(c.duration, 1),
                 },
-                clip_min_s=p.min_s,
-                clip_max_s=p.max_s,
-                words_per_s=round(len(words) / max(c.duration, 1e-6), 2),
-                snapped=True,
-                first_sentence=first,
-                last_sentence=last,
-                clip_text=" ".join(w.w for w in words)[:3000],
-            )
+                "clip_min_s": p.min_s,
+                "clip_max_s": p.max_s,
+                "words_per_s": round(len(words) / max(c.duration, 1e-6), 2),
+                "snapped": True,
+                "first_sentence": first,
+                "last_sentence": last,
+                "clip_text": " ".join(w.w for w in words)[:3000],
+            }
+            key = question_key(ctx, "clip_judge", **about)
+            if key not in cache:
+                try:
+                    cache[key] = call_json(ctx, "clip_judge", **about)
+                except NsError as e:
+                    return False, [patience.lose(key, e)]
+                patience.answered()
+                save()
+            raw = cache[key]
             return bool(raw.get("ok")), [str(r) for r in raw.get("reasons", [])]
 
+        spares = select.spares_for(p.target(tr.duration_s))
         try:
-            items, cleaned = select.select_plan_and_captions(tr, p, ask, cache, judge)
+            items, cleaned = select.select_plan_and_captions(tr, p, ask, cache, judge, spares=spares)
         finally:
-            ctx.write_json("clip_candidates.json", cache)
+            save()
         ctx.write_json(CAPTION_WORDS_FILE, cleaned)
         ctx.write_json("clip_plan.json", [c.model_dump(mode="json") for c in items])
+        ctx.write_json(report.SELECTION, {"lost_windows": lost})
+        report.write_report(ctx, cut=False)
+        if patience.last is not None and not any(i.status == "kept" for i in items):
+            raise patience.last  # nothing was kept, and the model failed: that is the cause, not the video
         select.ensure_some_kept(items)
 
 
@@ -526,7 +551,7 @@ class LayoutStage:
 
     def run(self, ctx: JobContext) -> None:
         """Write `clip_layout.json`; a layout that does not apply falls back with NS-W402."""
-        an, plan, p = _analysis(ctx), _plan(ctx), _params(ctx)
+        an, plan, p = _analysis(ctx), _cut_order(ctx), _params(ctx)
         w, h = an.width, an.height
         base = ClipLayout(template="center_crop", facecam=an.facecam, faces=an.faces)
         per_clip: dict[str, str] = {}
@@ -647,7 +672,7 @@ class CaptionsStage:
     def run(self, ctx: JobContext) -> None:
         """Build `captions/c<k>.ass` with C6's builder, anchored per template."""
         caps, tmod = media_captions, media_transcribe
-        tr, plan, lay = _transcript(ctx), _plan(ctx), _layout(ctx)
+        tr, plan, lay = _transcript(ctx), _cut_order(ctx), _layout(ctx)
         templates = layout.load_templates()
         _warn_broken_formats(ctx, plan, lay)
         info = _source(ctx)
@@ -721,43 +746,100 @@ class CaptionsStage:
 
 # ---------- C7 render ----------
 class RenderStage:
-    """Cut and render each clip with its template graph: `clips/c<k>.mp4`."""
+    """Cut, render and check each clip with its template graph: `clips/c<k>.mp4`, best first, until as many
+    are good as the plan keeps. A clip that cannot be made or fails its check is left out
+    (`render/dropped.json`, `qc/dropped.json`) and the next spare takes its place. A finished clip is kept
+    when the stage runs again."""
 
     name: str = "clip_render"
     tenant: Tenant = None
     inputs: tuple[str, ...] = ("clip_plan.json", "clip_layout.json", "captions/report.json", "source.json")
+    optional_inputs: tuple[str, ...] = ("seo_clips.json",)
     outputs: tuple[str, ...] = ("render/report.json",)
 
     def run(self, ctx: JobContext) -> None:
-        """Render every clip and write `render/report.json`."""
-        info, plan, lay = _source(ctx), _plan(ctx), _layout(ctx)
+        """Render the clips and write `render/report.json`; the last error when not one could be made."""
+        info, order, lay = _source(ctx), _cut_order(ctx), _layout(ctx)
+        need = sum(1 for c in order if c.status == "kept")
         templates = layout.load_templates()
-        _warn_broken_formats(ctx, plan, lay)
+        _warn_broken_formats(ctx, order, lay)
         ctx.subdir("clips")
-        report: dict[str, Any] = {}
-        for clip in plan:
-            out = ctx.file(f"clips/c{clip.k}.mp4")
+        captions: dict[str, Any] = ctx.read_json("captions/report.json")
+        no_title = _without_title(ctx)
+        progress = ItemProgress(ctx, "render/progress.json")
+        made: dict[str, Any] = {}
+        unmade: dict[str, str] = {}
+        unfit: dict[str, str] = {}
+        last: NsError | None = None
+        for clip in order:
+            if len(made) - len(unfit) >= need:
+                break
+            item = f"c{clip.k}"
+            if item in no_title:
+                unmade[item] = no_title[item]
+                continue
+            out, ass = ctx.file(f"clips/{item}.mp4"), ctx.file(f"captions/{item}.ass")
             spec = render.RenderSpec(
                 video=Path(info["path"]),
                 out=out,
                 start=clip.start_s,
                 end=clip.end_s,
                 template=templates[template_of(lay, clip.k)],
-                crops=lay.crops,
+                crops=[c for c in lay.crops if c.t_end > clip.start_s and c.t_start < clip.end_s],
                 src_w=int(info["width"]),
                 src_h=int(info["height"]),
-                ass=ctx.file(f"captions/c{clip.k}.ass"),
+                ass=ass,
                 encoder=ctx.runtime.video.encoder,
                 preset=ctx.runtime.video.preset,
             )
-            _, loudness = render.render_clip_report(spec, ctx.log)
-            report[f"c{clip.k}"] = {
-                "path": str(out),
-                "duration_s": round(ffmpeg.duration_s(out), 3),
-                "template": template_of(lay, clip.k),
-                "loudness": loudness,
-            }
-        ctx.write_json("render/report.json", report)
+            key = key_of(info.get("sha256"), spec.start, spec.end, spec.template.model_dump(),
+                         [c.model_dump() for c in spec.crops], ass, spec.encoder, spec.preset)  # fmt: skip
+            done = progress.get(item, key)
+            if done is None:
+                try:
+                    _, loudness = render.render_clip_report(spec, ctx.log)
+                    seconds = round(ffmpeg.duration_s(out), 3)
+                    qc = _check_clip(ctx, item, out, captions.get(item, {}))
+                except NsError as e:
+                    if e.code == "NS-E104" or passes(e):  # a full drive stops every clip, not this one
+                        raise
+                    last = e
+                    unmade[item] = f"could not be made ({e.code}: {e.detail[:200]})"
+                    ctx.log.warn("clip_skipped", job_id=ctx.job_id, k=clip.k, code=e.code,
+                                 detail=e.detail[:200])  # fmt: skip
+                    continue
+                entry = {"path": str(out), "duration_s": seconds, "template": template_of(lay, clip.k),
+                         "loudness": loudness, "qc": qc}  # fmt: skip
+                progress.put(item, key, [out], entry=entry)
+            else:
+                entry = done["entry"]
+            made[item] = entry
+            if not entry["qc"]["passed"]:
+                unfit[item] = str(entry["qc"]["reason"])
+        write_dropped(ctx, RENDER_DROPPED, unmade)
+        write_dropped(ctx, QC_DROPPED, unfit)
+        ctx.write_json("render/report.json", made)
+        report.write_report(ctx)
+        if not made:
+            raise last or NsError("NS-E404", "; ".join(f"{i}: {why}" for i, why in unmade.items()))
+
+
+def _without_title(ctx: JobContext) -> dict[str, str]:
+    """The clips whose title and tags could not be written, and why (they cannot be published)."""
+    if not ctx.file("seo_clips.json").exists():
+        return {}
+    return {f"c{s['k']}": f"metadata check failed ({s['skipped']})"
+            for s in ctx.read_json("seo_clips.json") if "skipped" in s}  # fmt: skip
+
+
+def _check_clip(ctx: JobContext, item: str, video: Path, cap: dict[str, Any]) -> dict[str, Any]:
+    """The spec 7.7 Short checks (C6) of one clip: writes `qc/c<k>.json`; whether it passed, and why not."""
+    result = media_qc.run_qc(
+        item, video, "short", bucket_s=None, drift_ms=cap.get("drift_ms"),
+        first_caption_s=cap.get("first_caption_s"),
+    )
+    ctx.write_json(f"qc/{item}.json", result.model_dump(mode="json"))
+    return {"passed": result.passed, "reason": result.reason}
 
 
 # ---------- C8 seo ----------
@@ -771,19 +853,38 @@ class SeoStage:
 
     def run(self, ctx: JobContext) -> None:
         """Generate, normalise and check the metadata of every clip (NS-E602/E603/E606 on failure)."""
-        tr, plan, info = _transcript(ctx), _plan(ctx), _source(ctx)
+        tr, plan, info = _transcript(ctx), _cut_order(ctx), _source(ctx)
         sheets: list[dict[str, Any]] = []
         merged: dict[str, list[tuple[bool, str]]] = {}
         last_error: NsError | None = None
+        progress = ItemProgress(ctx, "seo_progress.json")
+        patience = Patience(progress.items)
+        model = Path(ctx.runtime.llama.model_path).name
         for clip in plan:
             words = select.words_in(tr.words, clip.start_s, clip.end_s)
             excerpt = " ".join(w.w for w in words)[:1500]
+            item = f"c{clip.k}"
+            key = key_of(load_prompt("clip_seo").version, model, clip.model_dump(exclude={"status"}), excerpt,
+                         info["title"], ctx.channel.creator_note, ctx.channel.seed_keywords)  # fmt: skip
+            done = progress.get(item, key)
             try:
-                result, policy = seo.generate_seo(
-                    ctx, clip, excerpt=excerpt, source_title=str(info["title"]),
-                    creator_note=ctx.channel.creator_note,
-                )
+                if done is not None:
+                    result = Seo.model_validate(done["seo"])
+                    policy = PolicyResult.model_validate(done["policy"])
+                else:
+                    result, policy = seo.generate_seo(
+                        ctx, clip, excerpt=excerpt, source_title=str(info["title"]),
+                        creator_note=ctx.channel.creator_note,
+                    )
+                    patience.answered()
+                    progress.put(item, key, seo=result.model_dump(mode="json"),
+                                 policy=policy.model_dump(mode="json"))  # fmt: skip
             except NsError as e:  # one clip's metadata must not cost the owner the others
+                if e.code in ("NS-E301", "NS-E302"):  # but an engine that is down stops the stage
+                    try:
+                        patience.lose(key, e)
+                    finally:
+                        ctx.write_json(progress.name, progress.items)
                 last_error = e
                 detail = str(e.detail)[:200]
                 ctx.log.warn("clip_skipped", job_id=ctx.job_id, k=clip.k, code=e.code, detail=detail)
@@ -811,7 +912,10 @@ class SeoStage:
 
 # ---------- C9 qc + outbox ----------
 class QcStage:
-    """Run the spec 7.7 Short checks (C6) on every clip; a failing clip is left out, NS-E404 when all fail."""
+    """The spec 7.7 Short checks (C6) of every clip that was cut, in one report; NS-E404 when not one passed.
+
+    The render stage checks each clip as it makes it (so a spare can take the place of one that fails); a clip
+    of a job rendered before that is checked here."""
 
     name: str = "clip_qc"
     tenant: Tenant = None
@@ -819,31 +923,21 @@ class QcStage:
     outputs: tuple[str, ...] = ("qc/report.json",)
 
     def run(self, ctx: JobContext) -> None:
-        """Write `qc/c<k>.json` and `qc/report.json` before raising on failures."""
-        qc = media_qc
+        """Write `qc/report.json` (and `qc/c<k>.json`) before raising on failures."""
         rendered: dict[str, Any] = ctx.read_json("render/report.json")
         captions: dict[str, Any] = ctx.read_json("captions/report.json")
-        summary: dict[str, Any] = {}
-        failed: list[str] = []
-        for item, rinfo in rendered.items():
-            cap = captions.get(item, {})
-            result = qc.run_qc(
-                item,
-                Path(rinfo["path"]),
-                "short",
-                bucket_s=None,
-                drift_ms=cap.get("drift_ms"),
-                first_caption_s=cap.get("first_caption_s"),
-            )
-            ctx.write_json(f"qc/{item}.json", result.model_dump(mode="json"))
-            summary[item] = {"passed": result.passed, "reason": result.reason}
-            if not result.passed:
-                failed.append(f"{item}: {result.reason}")
+        summary: dict[str, Any] = {
+            item: r.get("qc") or _check_clip(ctx, item, Path(r["path"]), captions.get(item, {}))
+            for item, r in rendered.items()
+        }
+        failed = {item: str(c["reason"]) for item, c in summary.items() if not c["passed"]}
         ctx.write_json("qc/report.json", summary)
-        if failed and len(failed) == len(rendered):
-            raise NsError("NS-E404", "; ".join(failed))
-        for line in failed:  # the passing clips go on to the Outbox; the owner sees why the others did not
-            ctx.log.warn("clip_skipped", job_id=ctx.job_id, code="NS-E404", detail=line[:200])
+        write_dropped(ctx, QC_DROPPED, failed)
+        for item, why in failed.items():  # the owner sees why the others did not
+            ctx.log.warn("clip_skipped", job_id=ctx.job_id, code="NS-E404", detail=f"{item}: {why}"[:200])
+        if len(failed) == len(rendered):
+            report.write_report(ctx)
+            raise NsError("NS-E404", "; ".join(f"{i}: {why}" for i, why in dropped_items(ctx).items()))
 
 
 def write_clip_sidecars(
@@ -1015,13 +1109,16 @@ class OutboxStage:
             (ctx.job_id, *[f"{ctx.job_id}/{i}" for i in manifest]),
         )
         ctx.write_json("outbox/manifest.json", manifest)
+        skipped = {**dropped_items(ctx), **skipped}
         ctx.write_json("outbox/skipped.json", skipped)  # clips left out, with the reason
+        told = report.write_report(ctx)
         if skipped:
             ctx.log.warn("clip_outbox_skipped", job_id=ctx.job_id, skipped=skipped)
         if not manifest:
             # SEO and QC each let the job through while one clip survived; together they can drop them all
             reasons = "; ".join(f"{item}: {why}" for item, why in sorted(skipped.items()))
             raise NsError("NS-E404", f"no clip passed the metadata and quality checks ({reasons})")
+        write_text_atomic(dest_dir / "clip report.txt", report.report_text(told), newline=None)
         source.set_source_status(ctx.db, info["source_id"], "done")
         ctx.log.info("clip_outbox_done", job_id=ctx.job_id, items=list(manifest))
 

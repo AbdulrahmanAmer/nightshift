@@ -327,7 +327,9 @@ def test_a_clip_whose_metadata_fails_is_skipped_not_the_job(tmp_home: Path, tmp_
     sheets = ctx.read_json("seo_clips.json")
     assert "skipped" not in sheets[0] and sheets[1]["skipped"].startswith("NS-E603")
     assert list(ctx.read_json("outbox/manifest.json")) == ["c1"]
-    assert ctx.read_json("outbox/skipped.json") == {"c2": "metadata check failed"}
+    skipped = ctx.read_json("outbox/skipped.json")
+    assert list(skipped) == ["c2"] and skipped["c2"].startswith("metadata check failed (NS-E603")
+    assert not ctx.file("clips/c2.mp4").exists()  # a clip that cannot be published is not cut
 
 
 @needs_ffmpeg
@@ -352,4 +354,5 @@ def test_clips_lost_one_to_seo_and_one_to_qc_are_an_error_with_the_reasons(
         orchestrator.run_job(ctx)
     assert ei.value.code == "NS-E404" and "c1: metadata check failed" in ei.value.detail
     assert "c2: black_frames" in ei.value.detail
-    assert ctx.read_json("outbox/skipped.json") == {"c1": "metadata check failed", "c2": "black_frames"}
+    why = {d["k"]: d["why"] for d in ctx.read_json("clip_report.json")["dropped"]}
+    assert why[1].startswith("metadata check failed") and why[2] == "black_frames"

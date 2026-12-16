@@ -1,19 +1,21 @@
 """C8 Clipper: clip selection (spec 19.2 C4).
 
 Pipeline: windows of at most 12 min with 2 min overlap -> LLM candidates per window -> merge overlapping
-candidates -> snap edges to sentence boundaries from the word timings -> drop filler -> keep the best
-`max_clips` with at least `spacing_s` between starts and no overlap. Raises NS-E407 when nothing is left.
+candidates -> snap edges to sentence boundaries from the word timings -> drop filler -> keep the best ones, as
+many as the owner allows or the length of the video gives, with at least `spacing_s` between starts and no
+overlap, and a few spares that replace a clip that fails later. Raises NS-E407 when nothing is left.
 Everything except the LLM call is pure, so a selection can be re-run from `transcript.json` with new
 parameters; raw LLM answers are cached per window by the stage.
 """
 from __future__ import annotations
 
 import difflib
+import math
 import re
 import string
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
-from typing import Any
+from typing import Any, Literal
 
 from ns_common.errors import NsError
 from ns_common.models import ClipPlanItem, Transcript, Word
@@ -182,6 +184,9 @@ def to_cand(d: dict[str, Any], duration_s: float) -> Cand | None:
     )
 
 
+LOST = "lost"  # set in an answer `ask` made up for a window the model could not answer
+
+
 def collect_candidates(
     tr: Transcript,
     ask: Callable[[float, float], Any],
@@ -194,9 +199,10 @@ def collect_candidates(
     out: list[Cand] = []
     for ws, we in make_windows(tr.duration_s):
         key = f"{ws:.1f}-{we:.1f}-{cache_tag}"
-        if key not in cache:
-            cache[key] = ask(ws, we)
-        for d in extract_items(cache[key]):
+        raw = cache[key] if key in cache else ask(ws, we)
+        if not (isinstance(raw, dict) and raw.get(LOST)):  # a window that was lost is asked again next time
+            cache[key] = raw
+        for d in extract_items(raw):
             c = to_cand(d, tr.duration_s)
             if c is not None:
                 out.append(c)
@@ -357,6 +363,12 @@ class Dropped:
 Judge = Callable[[Cand], tuple[bool, list[str]]]
 
 
+def spares_for(target: int) -> int:
+    """How many more moments than `target` are judged, so that a clip that fails later can be replaced
+    without loading the story model again."""
+    return max(2, math.ceil(target / 3))
+
+
 def prepare_candidates(
     tr: Transcript,
     params: ClipParams,
@@ -382,13 +394,13 @@ def prepare_candidates(
 
 
 def judge_loop(
-    ranked: list[Cand], params: ClipParams, judge: Judge | None = None
+    ranked: list[Cand], params: ClipParams, judge: Judge | None = None, *, limit: int
 ) -> tuple[list[Cand], list[Dropped]]:
-    """Walk candidates in score order; skip clashes, ask `judge` (ok, reasons) and stop at `max_clips`."""
+    """Walk candidates in score order; skip clashes, ask `judge` (ok, reasons) and stop at `limit` kept."""
     kept: list[Cand] = []
     dropped: list[Dropped] = []
     for c in ranked:
-        if len(kept) >= params.max_clips:
+        if len(kept) >= limit:
             break
         clash = any(
             abs(c.start - k.start) < params.spacing_s or (c.start < k.end and k.start < c.end) for k in kept
@@ -529,7 +541,9 @@ def align_caption_text(words: list[Word], text: str | None) -> list[str] | None:
     return out if out != [w.w for w in words] else None
 
 
-def _item(tr: Transcript, c: Cand, k: int, status: str, reasons: list[str]) -> ClipPlanItem:
+def _item(
+    tr: Transcript, c: Cand, k: int, status: Literal["kept", "spare", "dropped"], reasons: list[str]
+) -> ClipPlanItem:
     start, end = round(c.start, 3), round(c.end, 3)
     return ClipPlanItem(
         k=k,
@@ -545,7 +559,7 @@ def _item(tr: Transcript, c: Cand, k: int, status: str, reasons: list[str]) -> C
         layout_reason=c.layout_reason,
         caption_style=c.caption_style,
         emphasis=sentence_emphasis(words_in(tr.words, start, end), c.emphasis),
-        status="kept" if status == "kept" else "dropped",
+        status=status,
         reasons=reasons,
     )
 
@@ -556,16 +570,21 @@ def select_plan_and_captions(
     ask: Callable[[float, float], Any],
     cache: dict[str, Any] | None = None,
     judge: Judge | None = None,
+    *,
+    spares: int = 0,
 ) -> tuple[list[ClipPlanItem], dict[str, list[str]]]:
     """`select_plan` plus the cleaned caption words of the kept clips.
+
+    The first `params.target` moments that pass are kept; up to `spares` more are status "spare".
 
     The second value maps `str(k)` to one display string per ASR word of the clip (the words
     `words_in(tr.words, start_s, end_s)` gives), only for clips whose model text changed something. The plan
     schema has no field for it (it belongs to `ns_common`), so the stage writes it beside the plan.
     """
     ranked, filtered = prepare_candidates(tr, params, ask, cache)
-    kept, judged = judge_loop(ranked, params, judge)
-    items = [_item(tr, c, i, "kept", []) for i, c in enumerate(kept, start=1)]
+    target = params.target(tr.duration_s)
+    kept, judged = judge_loop(ranked, params, judge, limit=target + spares)
+    items = [_item(tr, c, i, "kept" if i <= target else "spare", []) for i, c in enumerate(kept, start=1)]
     extra = [*judged, *filtered]
     items += [_item(tr, d.cand, len(kept) + j, "dropped", d.reasons) for j, d in enumerate(extra, start=1)]
     captions: dict[str, list[str]] = {}
