@@ -164,6 +164,8 @@ class ClipCache:
         self.over_budget = 0
         self._limit_said: set[str] = set()
         self._disk: set[tuple[str, str]] | None = None
+        #: Files this run of the stage took from the cache or added to it: never evicted while it runs.
+        self.touched: set[Path] = set()
         self.sources = {s.name: s for s in sources}
         self.now = now
         self.log = log
@@ -298,10 +300,16 @@ class ClipCache:
             kws = list(dict.fromkeys([*json.loads(row["keywords"] or "[]"), *kws]))
             fresh = datetime.fromisoformat(row["fetched_at"]) > self.now() - timedelta(days=CACHE_DAYS)
             if fresh and row["local_path"] and Path(row["local_path"]).exists():
+                # a hit refreshes what the cache knows: the use (its order), and what the site says the clip
+                # shows when a row made before 08b-05 lacks it
                 self.db.execute(
-                    "update clips set keywords=? where source=? and clip_id=?",
-                    (json.dumps(kws), cand.source, cand.id),
+                    "update clips set keywords=?, last_used_at=?, title=coalesce(title, ?),"
+                    " tags=coalesce(tags, ?), size_bytes=coalesce(size_bytes, ?)"
+                    " where source=? and clip_id=?",
+                    (json.dumps(kws), self.now().isoformat(), cand.title, json.dumps(list(cand.tags)),
+                     Path(row["local_path"]).stat().st_size, cand.source, cand.id),
                 )
+                self.touched.add(Path(row["local_path"]))
                 return Path(row["local_path"])
         src = self.sources.get(cand.source)
         if src is None:
@@ -318,12 +326,16 @@ class ClipCache:
 
     def record(self, cand: ClipCandidate, dest: Path, keywords: Sequence[str]) -> None:
         """Write (or replace) the `clips` row of a downloaded candidate."""
+        now = self.now().isoformat()
         self.db.execute(
             "insert or replace into clips(source, clip_id, url, license, width, height, duration, local_path,"
-            " fetched_at, keywords) values (?,?,?,?,?,?,?,?,?,?)",
+            " fetched_at, keywords, title, tags, size_bytes, last_used_at)"
+            " values (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (cand.source, cand.id, cand.page_url, cand.license, cand.width, cand.height, cand.duration,
-             str(dest), self.now().isoformat(), json.dumps(list(keywords))),
+             str(dest), now, json.dumps(list(keywords)), cand.title, json.dumps(list(cand.tags)),
+             dest.stat().st_size if dest.exists() else None, now),
         )
+        self.touched.add(dest)
         if self.log:
             self.log.info("clip_cached", source=cand.source, clip_id=cand.id)
 

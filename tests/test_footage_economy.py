@@ -173,3 +173,31 @@ def test_pixabay_hits_carry_their_announced_size_and_quality_flag():
     by_id = {str(h["id"]): h for h in data["hits"]}
     assert got and all(c.size == int(by_id[c.id]["videos"]["small"]["size"]) > 0 for c in got)
     assert {c.low_quality for c in got} == {True, False}
+
+
+# ---- 08b-05: the cache stores what the site says, not only the query --------------------------------------
+
+
+def test_a_cached_clip_stores_its_title_tags_size_and_last_use(tmp_home: Path):
+    ctx = make_ctx(tmp_home)
+    src = fr.ReplaySource()
+    cache = ClipCache(ctx.db, ctx.paths, [src])
+    cand = Searcher([src]).search("hang shadow stain", "portrait")[0]
+    path = cache.ensure(cand, ["hang shadow stain"])
+    row = ctx.db.one("select * from clips where clip_id=?", (cand.id,))
+    assert row["title"] == cand.title and json.loads(row["tags"]) == list(cand.tags)
+    assert row["size_bytes"] == path.stat().st_size and row["last_used_at"]
+    assert json.loads(row["keywords"]) == ["hang shadow stain"]
+
+
+def test_a_row_made_before_the_content_columns_is_filled_in_when_it_is_used_again(tmp_home: Path):
+    ctx = make_ctx(tmp_home)
+    src = fr.ReplaySource()
+    cache = ClipCache(ctx.db, ctx.paths, [src])
+    cand = Searcher([src]).search("hang shadow stain", "portrait")[0]
+    cache.ensure(cand, ["a"])
+    ctx.db.execute("update clips set title=NULL, tags=NULL, size_bytes=NULL, last_used_at=NULL")
+    cache.ensure(cand, ["b"])  # a hit: no download
+    row = ctx.db.one("select * from clips where clip_id=?", (cand.id,))
+    assert len(src.downloads) == 1 and row["title"] == cand.title and row["tags"] and row["size_bytes"]
+    assert row["last_used_at"] and json.loads(row["keywords"]) == ["a", "b"]
