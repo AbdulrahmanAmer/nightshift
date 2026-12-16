@@ -6,13 +6,14 @@ functions in `ns_dashboard/ui/src/lib`. Each test bundles a few lines of TypeScr
 vite ships, runs the bundle with node and reads the JSON it prints. Nothing is searched for in the source text: the
 function is called and its answer is compared.
 
-Needs `ns_dashboard/ui/node_modules` (never installed by a test) and `node`; without them the tests are skipped with the
-reason, so an empty check cannot pass for a run that did not happen.
+Needs `ns_dashboard/ui/node_modules` (never installed by a test) and `node`; without them the tests are skipped. CI's test
+shards have neither, so its `ui-build` job, which does, runs this file with NS_REQUIRE_UI_TESTS=1: nothing is skipped there.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -26,13 +27,14 @@ ESBUILD = UI / "node_modules" / "esbuild" / "bin" / "esbuild"
 NODE = shutil.which("node")
 
 pytestmark = pytest.mark.skipif(
-    NODE is None or not ESBUILD.exists(), reason="node or ns_dashboard/ui/node_modules/esbuild is missing"
+    (NODE is None or not ESBUILD.exists()) and not os.environ.get("NS_REQUIRE_UI_TESTS"),
+    reason="node or ns_dashboard/ui/node_modules/esbuild is missing"
 )
 
 
 def run_ts(tmp_path: Path, body: str) -> Any:
     """Bundle `body` (TypeScript that imports from `@/` = ui/src and ends with `console.log(JSON.stringify(...))`) and run it."""
-    assert NODE is not None  # the module-level skip covers a missing node
+    assert NODE is not None and ESBUILD.exists(), "node or ns_dashboard/ui/node_modules is missing"
     entry = tmp_path / "entry.ts"
     entry.write_text(body.replace('"@/', f'"{SRC.as_posix()}/'), encoding="utf-8")
     out = tmp_path / "entry.mjs"

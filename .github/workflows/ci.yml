@@ -383,6 +383,20 @@ jobs:
         if: needs.changes.outputs.docs_only != 'true'
         working-directory: ns_dashboard/ui
         run: npm run build
+      - uses: actions/setup-python@v5
+        if: needs.changes.outputs.docs_only != 'true'
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      # The shards have no node_modules and skip these tests; here they must run.
+      - name: The pages' decisions
+        if: needs.changes.outputs.docs_only != 'true'
+        env:
+          NS_REQUIRE_UI_TESTS: "1"
+        run: |
+          python -m pip install -e ".[dev]"
+          python -m pytest -q tests/test_dashboard_pages_logic.py
       - name: Committed build equals the sources
         if: needs.changes.outputs.docs_only != 'true'
         shell: bash
