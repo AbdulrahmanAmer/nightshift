@@ -597,7 +597,7 @@ def test_the_release_run_signs_both_zips_and_checks_its_own_signature(tmp_path: 
 
 def test_the_operator_guide_and_the_release_notes_name_the_three_files_and_the_key_step():
     guide = read("OPERATOR.md")
-    for needle in ("### The release key", "### Lost key", r"dev\release_keys.ps1 -Create -BackupFolder",
+    for needle in ("### The release key", "### Lost key", r"dev\release_keys.ps1 -Create",
                    "nightshift-release-backup-key.txt", "NS_RELEASE_SIGNING_KEY", "NS-E707", "INSTALL.cmd",
                    "does not check who made an update yet"):  # fmt: skip
         assert needle in guide, needle
@@ -605,6 +605,10 @@ def test_the_operator_guide_and_the_release_notes_name_the_three_files_and_the_k
     for name in ("Nightshift-Update-<ver>.zip.sig", "Nightshift-Setup-<ver>.zip.sig"):
         assert name in notes, name
     assert "NS_RELEASE_SIGNING_KEY" in read("docs/REPO_SETTINGS.md")
+    # 11-12: no step of the owner; the release preparation (the hand steps before the tag) makes the key
+    settings = read("docs/REPO_SETTINGS.md")
+    assert settings.count(r"dev\release_keys.ps1 -Create -IfMissing") >= 3 and "-BackupFolder" not in settings
+    assert "USB" not in guide[guide.index("### The release key"):guide.index("### Lost key")]
     boxes = read("docs/FINALIZATION.md")
     assert "- [ ] F-E26 " in boxes and "- [ ] F-E27 " in boxes
     assert "sign=False" not in read("docs/DEV_MODE.md") and "--unsigned" in read("docs/DEV_MODE.md")
