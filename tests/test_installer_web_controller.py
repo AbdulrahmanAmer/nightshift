@@ -1075,3 +1075,47 @@ def test_dashboard_answers_only_for_the_dashboards_own_health_answer():
         finally:
             server.shutdown()
             server.server_close()
+
+
+# ---- 10a-10: the Done screen lists what is there, not what was planned
+def _installed(s) -> dict[str, str]:
+    return {i["label"]: i["detail"] for i in s.ctl._build_result()["installed"]}
+
+
+def test_the_done_screen_lists_only_the_files_that_arrived(tmp_path, monkeypatch):
+    s = Setup(tmp_path, monkeypatch)
+    s.accept()
+    items = s.snap()["downloads"]["items"]
+    models = [r for r in items if r["group"] == "models"]
+    assert models and all(r["status"] != "done" for r in models)         # nothing was installed yet
+    said = _installed(s)
+    assert said["Story model (Small)"] == "not installed"
+    assert said["Voices: presets and your own"] == "not installed"
+    assert said["Captions, memory, faces"] == "not installed"
+
+    def arrive(state):
+        for r in state["downloads"]["items"]:
+            if r["group"] == "models" and r["label"].startswith(("Story model", "Voice")):
+                r["status"], r["bytesDone"] = "done", r["bytesTotal"] or 1024 ** 3
+            elif r["group"] == "models" and r["label"] == "Story memory":
+                r["status"] = "skipped"                                   # missing, setup went on without it
+
+    s.ctl.store.update(arrive)
+    said = _installed(s)
+    assert said["Story model (Small)"].endswith(" GB") and said["Story model (Small)"] != "not installed"
+    assert said["Voices: presets and your own"].endswith(" GB")
+    assert said["Captions, memory, faces"] == "not installed"            # the row that did not arrive
+
+
+def test_the_done_screen_says_nightshift_code_is_installed_only_when_its_step_finished(tmp_path, monkeypatch):
+    s = Setup(tmp_path, monkeypatch)
+    s.accept(installCode=True)
+    assert _installed(s)["Nightshift Code"] == "no"                       # asked for, but step s05 never ran
+
+    def ran(state):
+        for st in state["steps"]:
+            if st["id"] == "s05_opencode_prewarm":
+                st["status"] = "done"
+
+    s.ctl.store.update(ran)
+    assert _installed(s)["Nightshift Code"] == "yes"
