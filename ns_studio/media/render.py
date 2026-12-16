@@ -35,6 +35,7 @@ from ns_studio.media.presets import (
     caption_style,
     visual_treatment,
 )
+from ns_studio.media.progress import ItemProgress, key_of
 from ns_studio.media.shotplan import Shot, frame_edges
 from ns_studio.media.transcribe import Word
 from ns_studio.stages import Tenant
@@ -587,6 +588,7 @@ class RenderStage:
     name: str = "render"
     tenant: Tenant = None
     inputs: tuple[str, ...] = ("clips/shots.json",)
+    optional_inputs: tuple[str, ...] = ("audio/manifest.json", "captions/report.json")
     outputs: tuple[str, ...] = ("render/report.json",)
 
     def run(self, ctx: JobContext) -> None:
@@ -599,8 +601,20 @@ class RenderStage:
         canvas = (fmt.canvas.w, fmt.canvas.h)
         video = video_for_format(ctx.runtime.video, fmt)
         report: dict[str, Any] = {}
+        progress = ItemProgress(ctx, "shorts/progress.json")  # a Short that is rendered is kept (T04)
         for item, entry in shots_by_item.items():
             n = int(item[1:])
+            spoken = [Path(manifest[i]["path"]) for i in (f"p{n}_hook", f"p{n}", f"p{n}_close")
+                      if i in manifest]
+            key = key_of(
+                entry, fmt.model_dump(mode="json"), treatment.model_dump(mode="json"),
+                video.model_dump(mode="json"), ctx.combo.caption_style, ctx.file(f"captions/{item}.json"),
+                *spoken,
+            )
+            done = progress.get(item, key)
+            if done is not None:
+                report[item] = done["report"]
+                continue
             timeline = ctx.read_json(f"captions/{item}.json")
             out_dir = ctx.subdir(f"shorts/{item}")
             hook_entry = manifest.get(f"p{n}_hook")
@@ -648,6 +662,7 @@ class RenderStage:
                 "format_why": chosen.get("why"),
                 "canvas": list(canvas),
             }
+            progress.put(item, key, [out], report=report[item])
             ctx.log.info(
                 "render_done", job_id=ctx.job_id, item=item,
                 duration_s=report[item]["duration_s"], shots=len(shots), format=fmt.id,

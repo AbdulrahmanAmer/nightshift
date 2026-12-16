@@ -22,7 +22,7 @@ from ns_common.dbrestore import DAMAGED_CODE as DB_DAMAGED
 from ns_common.errors import NsError, describe
 from ns_common.keepawake import keep_awake
 from ns_common.models import Channel
-from ns_studio import jobs, nightcause, nightclock, nightfit, notifications, ownership
+from ns_studio import jobs, nightcause, nightclock, nightfit, notifications, ownership, retry
 from ns_studio.acquirer import StudioAcquirer
 from ns_studio.channels import cadence
 from ns_studio.channels.crud import broken_channels, get_channel
@@ -308,7 +308,13 @@ def _run_daily(
         try:
             _tonight(env, run, rng, now, run_id, report, recovered, night)
             done = [j["job_id"] for j in report["jobs"]]
-            report["publish_times_set"] = apply_publish_times(env, done, rng, now)
+            try:
+                report["publish_times_set"] = apply_publish_times(env, done, rng, now)
+            except Exception as e:  # noqa: BLE001 - the videos are made: they keep the time the Outbox gave
+                if _damage_of(e) is not None:  # (the database itself: the night stops for that, below)
+                    raise
+                report["publish_times_set"], report["publish_times_failed"] = 0, describe_unexpected(e)
+                env.log.error("publish_times_failed", str(e), traceback=traceback.format_exc())
             try:
                 report["backup"] = str(env.db.backup(env.paths.backup_dir, today=now.date()))
                 dbrestore.backup_made(env.paths)
@@ -351,9 +357,7 @@ def _run_daily(
             "update runs set finished_at=?, summary_json=? where run_id=?",
             (report["finished_at"], json.dumps(report), run_id),
         )
-    env.paths.logs.mkdir(parents=True, exist_ok=True)
-    nightly = env.paths.logs / f"nightly-{now:%Y%m%d}.json"
-    write_text_atomic(nightly, json.dumps(report, indent=2) + "\n")
+    _write_report(env, report, now)
     env.log.info("daily_done", run_id=run_id, jobs=len(done), failures=len(report["failures"]))
     masters, shorts = notifications.output_counts(env.db, done)
     _leave_time_note(env, report, clock, now)
@@ -369,6 +373,21 @@ def _run_daily(
     return report
 
 
+def _write_report(env: jobs.Env, report: dict, now: datetime) -> None:
+    """The night's own file `logs/nightly-<date>.json`: the newest night of that date. The one of an earlier
+    night of the date (run again by hand) is kept beside it, as `nightly-<date>-<its run id>.json`."""
+    env.paths.logs.mkdir(parents=True, exist_ok=True)
+    f = env.paths.logs / f"nightly-{now:%Y%m%d}.json"
+    if f.exists():
+        try:
+            earlier = json.loads(read_text_retry(f)).get("run_id")
+            if earlier and earlier != report["run_id"]:
+                f.replace(f.with_name(f"{f.stem}-{earlier}.json"))
+        except (OSError, ValueError, AttributeError) as e:  # the new report matters more than the old one
+            env.log.warn("earlier_report_not_kept", str(e))
+    write_text_atomic(f, json.dumps(report, indent=2) + "\n")
+
+
 def _damage_of(e: BaseException) -> NsError | None:
     """db-integrity 4b.2: the NS-E209 that ends the night when `e` is the database itself breaking (SQLite's
     "malformed", "not a database"), else None. One job's error that is not about the database stays that
@@ -378,6 +397,12 @@ def _damage_of(e: BaseException) -> NsError | None:
     if not is_damage_error(e):
         return None
     return NsError(DB_DAMAGED, f"{type(e).__name__}: {e}", hint=WAY_OUT_WINDOW, said=BROKE_MID_RUN)
+
+
+def stops_the_rest(e: BaseException) -> bool:
+    """True when a job's error is about the PC, not the job: the graphics card is not free, a model file or
+    the database is damaged. No other job is begun after it (here and in a plain `studio run`)."""
+    return getattr(e, "code", None) in (*CARD_BUSY, MODEL_DAMAGED) or _damage_of(e) is not None
 
 
 def _stop_for_damage(env: jobs.Env, report: dict, now: datetime, damaged: NsError) -> None:
@@ -393,8 +418,7 @@ def _stop_for_damage(env: jobs.Env, report: dict, now: datetime, damaged: NsErro
     # run the full check and decide on it, so the note's promise below holds or the owner reads why not.
     dbrestore.want_full_check(env.paths, f"the night stopped: {raw}", env.log)
     try:
-        env.paths.logs.mkdir(parents=True, exist_ok=True)
-        write_text_atomic(env.paths.logs / f"nightly-{now:%Y%m%d}.json", json.dumps(report, indent=2) + "\n")
+        _write_report(env, report, now)
     except OSError as e:
         env.log.warn("nightly_report_not_written", str(e))
     try:
@@ -536,6 +560,7 @@ def _attempt(
     whether that job still fetches stock footage).
     """
     job_id = "(not created)" if resume_dir is None else resume_dir.name
+    passing = False  # the cause passes by itself (`retry`): reported as a failure, continued next night
     raw = ""  # an NsError's own detail (NS-E208: the engine's words naming the programs)
     try:
         # A job that will still fetch stock footage, with no key or every stored key refused by its site,
@@ -570,6 +595,7 @@ def _attempt(
                 raise
             raise damaged from e
         code, detail, raw = e.code, str(e), str(getattr(e, "detail", "") or "")
+        passing = code not in CARD_BUSY and retry.passes(e)  # (a busy card has its own way: `_card_busy`)
         if code == PAUSED and job_id != "(not created)":  # stopped between two stages by a pause (P47)
             _paused_mid_job(env, report, job_id, slug, resumed=resumed)
             return PAUSED
@@ -597,7 +623,53 @@ def _attempt(
     if code in (VRAM, MODEL_DAMAGED):  # the engine's own words (programs, numbers; the damaged file), for
         failure["said"] = raw          # the note and the card data
     report["failures"].append(failure)
+    if passing and job_id != "(not created)":
+        _keep_for_next_night(env, job_id, code, datetime.now(UTC) if night is None else night.clock.now(),
+                             resumed=resumed)
     return code
+
+
+def _keep_for_next_night(env: jobs.Env, job_id: str, code: str, now: datetime, *, resumed: bool) -> None:
+    """The job stopped on a cause that passes by itself, after the tries of its stage (T04). The night failed
+    to finish it and says so, but the job is not lost: it is closed as interrupted at its stage, so the next
+    nightly run continues it first. `passing_stops` counts those nights; at `ownership.PASSING_STOPS_MAX` the
+    nightly leaves it to Retry and its card says so. Trouble here leaves the plain failure it was."""
+    try:
+        rec = {**(ownership.read_record(env.paths, job_id) or {}), "id": job_id}
+        stops = int(rec.get("passing_stops") or 0) + 1
+        said = describe(code).message.rstrip(".")
+        rec = {**rec, "passing_stops": stops}
+        if resumed:
+            stage = ownership.reached_stage(env.paths, job_id, str(rec.get("fmt") or ""))
+            kept = ownership.write_record(
+                env.paths, job_id, state="interrupted", owner=ownership.PASSING_OWNER, passing_stops=stops,
+                interrupted_at_stage=stage, closed_at=now.isoformat(timespec="seconds"), cause="passing",
+                cause_said=said,
+            )
+            problem = ownership.resume_problem(env.paths, {**kept, "id": job_id}, now)
+            ownership.write_record(env.paths, job_id, resume_problem=problem)
+            ownership.settle_passing(env.db, job_id, stage, said, problem)
+        else:
+            ownership.write_record(env.paths, job_id, passing_stops=stops)
+            ownership._close_job(env.paths, env.db, rec, now, ownership.PASSING_OWNER,
+                                 nightcause.Cause("passing", said, now))
+        env.log.info("daily_job_kept", job_id=job_id, code=code, stops=stops,
+                     of=ownership.PASSING_STOPS_MAX)
+    except Exception as e:  # noqa: BLE001 - the failure is reported; Retry and `studio run --resume` remain
+        env.log.warn("job_not_kept_for_next_night", str(e), job_id=job_id, code=code)
+
+
+def _passing_fate(env: jobs.Env, job_id: str, code: str) -> str | None:
+    """What became of a job that failed again tonight, when `_keep_for_next_night` kept it: the morning note's
+    sentence (no full stop). None: it failed for good."""
+    rec = ownership.read_record(env.paths, job_id) or {}
+    if rec.get("state") != "interrupted" or rec.get("owner") != ownership.PASSING_OWNER:
+        return None
+    if rec.get("resume_problem"):
+        return (f"it stopped again ({code}) and {rec['resume_problem']}; press Retry in the Queue to "
+                "continue it")
+    return (f"it stopped again ({code}); the next nightly run continues it{ownership.IF_NIGHTLY_ON}, or "
+            "press Retry in the Queue")
 
 
 def _paused_mid_job(env: jobs.Env, report: dict, job_id: str, slug: str, *, resumed: bool) -> None:
@@ -1118,6 +1190,11 @@ def _resume_interrupted(
         env.log.info("daily_job_resume", job_id=job_id, channel=slug, stage=stage)
         if _no_room_to_resume(env, report, job_id, slug):
             ownership.write_record(env.paths, job_id, state="interrupted")
+            no_room = describe("NS-E104").message.rstrip(".")  # its card says why it still waits (04-11)
+            try:
+                ownership.settle_passing(env.db, job_id, stage, no_room, None)
+            except Exception as e:  # noqa: BLE001 - the report's `no_room` says it; the card keeps its words
+                env.log.warn("no_room_card_failed", str(e), job_id=job_id)
             continue
         reopen = partial(jobs.load_job, env, job_id)
         code = _attempt(env, run, report, reopen, slug, run_id=run_id, fmt=str(rec.get("fmt") or ""),
@@ -1157,8 +1234,12 @@ def _resume_interrupted(
             outcomes[job_id] = ("resumed", None)
         else:
             last = report["failures"][-1]
-            ownership.settle_failed(env.db, job_id, str(last["code"]), str(last["error"]))
-            outcomes[job_id] = ("failed", str(last["code"]))
+            said = _passing_fate(env, job_id, str(last["code"]))
+            if said is not None:  # T04: its card already says what stopped it and who continues it
+                outcomes[job_id] = ("passing", said)
+            else:
+                ownership.settle_failed(env.db, job_id, str(last["code"]), str(last["error"]))
+                outcomes[job_id] = ("failed", str(last["code"]))
             failed_channels.add(slug)
             if code == MODEL_DAMAGED:  # M7: nothing more loads that model tonight
                 _model_damaged(report, job_id, slug)
@@ -1206,7 +1287,7 @@ def _tonight(
     for dj in due:
         if dj.channel.slug in failed_channels:
             why[dj.channel.slug] = (
-                "its interrupted job was continued tonight and stopped again; Retry it in the Queue"
+                "its interrupted job was continued tonight and stopped again; its card in the Queue says more"
             )
         elif dj.channel.slug in left_channels:  # the night's time decision about its half-made video
             why[dj.channel.slug] = f"it has a half-made video: {left_channels[dj.channel.slug]}"

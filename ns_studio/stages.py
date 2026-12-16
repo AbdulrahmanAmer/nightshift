@@ -34,12 +34,23 @@ class StageState:
     """Contents of `stage_state.json`: per stage status, finish time and inputs hash."""
 
     entries: dict[str, dict[str, Any]] = field(default_factory=dict)
+    damaged: bool = False  # the file could not be read: nothing is known to be finished
 
     @classmethod
     def load(cls, job_dir: Path) -> StageState:
-        """Load the state file from `job_dir` (empty state when absent)."""
+        """Load the state file from `job_dir` (empty state when absent). One that is not whole (a power cut)
+        is an empty state too, `damaged`: the stages run again and keep what they saved item by item. It
+        ended the job with an uncoded error, at every resume."""
         f = job_dir / STATE_FILE
-        return cls(json.loads(read_text_retry(f))) if f.exists() else cls()
+        if not f.exists():
+            return cls()
+        try:
+            entries = json.loads(read_text_retry(f))
+        except ValueError:
+            return cls(damaged=True)
+        if not isinstance(entries, dict) or not all(isinstance(e, dict) for e in entries.values()):
+            return cls(damaged=True)
+        return cls(entries)
 
     def save(self, job_dir: Path) -> None:
         """Write the state file into `job_dir`."""

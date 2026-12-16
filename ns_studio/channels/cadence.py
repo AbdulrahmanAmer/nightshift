@@ -12,7 +12,7 @@ from ns_common.db import Db
 from ns_common.models import Channel
 from ns_common.paths import Paths
 from ns_studio import ownership
-from ns_studio.channels.crud import all_channels, edit_channel
+from ns_studio.channels.crud import all_channels, edit_channel, format_problem
 
 MAX_SHORTS_PER_DAY = 3
 MAX_MASTERS_PER_WEEK = 3
@@ -282,6 +282,11 @@ def plan_daily(
     out: list[DailyJob] = []
     for ch in all_channels(paths):
         if ch.status != "active" or ch.slug == KIT_CHANNEL:
+            continue
+        no_video = format_problem(ch.format)
+        if no_video is not None:  # a profile written by hand: a job of it fails before its first stage
+            if why is not None:
+                why[ch.slug] = no_video
             continue
         plan = plan_channel(db, ch, now)
         reasons: list[str] = []

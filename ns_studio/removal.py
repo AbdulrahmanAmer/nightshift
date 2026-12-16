@@ -398,6 +398,9 @@ def remove_story(paths: Paths, db: Any, job_id: str, *, now: datetime | None = N
         "combos": _rows(db, "SELECT * FROM combos WHERE job_id = ?", (job_id,)),
         "clip_usage": _rows(db, "SELECT * FROM clip_usage WHERE job_id = ?", (job_id,)),
     }
+    card = ownership.offered_card(db, job_id)  # its Retry card in the Queue: there is nothing left to retry
+    if card is not None:
+        tables["dashboard_jobs"] = _rows(db, "SELECT * FROM dashboard_jobs WHERE job_id = ?", (card,))
     folders, loose = _story_folders(paths, job_id, outputs)
     pattern = f"*/*/{glob.escape(job_id)}"
     rejected_dirs = sorted(paths.rejected.glob(pattern)) if paths.rejected.is_dir() else []
@@ -423,6 +426,8 @@ def remove_story(paths: Paths, db: Any, job_id: str, *, now: datetime | None = N
         tx.execute("DELETE FROM combos WHERE job_id = ?", (job_id,))
         tx.execute("DELETE FROM clip_usage WHERE job_id = ?", (job_id,))
         tx.execute("DELETE FROM stories WHERE job_id = ?", (job_id,))
+        if card is not None:
+            tx.execute("DELETE FROM dashboard_jobs WHERE job_id = ?", (card,))
 
     out = _remove_with_record(
         paths, db, "stories", job_id,

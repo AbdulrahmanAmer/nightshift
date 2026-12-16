@@ -25,6 +25,7 @@ from ns_common.paths import Paths
 from ns_studio.context import JobContext
 from ns_studio.media import sheet_read as sr
 from ns_studio.media import youtube_rules as yr
+from ns_studio.media.dropped import POLICY_DROPPED, QC_DROPPED, kept_items
 from ns_studio.media.master import load_shorts
 from ns_studio.media.sheet_read import read_sheet_file
 from ns_studio.media.shotplan import Shot
@@ -721,14 +722,18 @@ class OutboxStage:
     inputs: tuple[str, ...] = (
         "qc/report.json", "seo.json", "seo_long.json", "seo_shorts.json", "short_combos.json",
     )
+    optional_inputs: tuple[str, ...] = (
+        "render/report.json", "render/long.json", "clips/shots.json", "clips/shorts_shots.json",
+        "long/chapters.json", "policy_final.json", QC_DROPPED, POLICY_DROPPED,
+    )
     outputs: tuple[str, ...] = ("outbox/manifest.json",)
 
     def run(self, ctx: JobContext) -> None:
-        """Publish every item listed in `render/report.json` (master and Shorts in master-first jobs)."""
+        """Publish every rendered item that was not left out (master and Shorts in master-first jobs)."""
         if ctx.fmt == "master_first":
             run_outbox_master(ctx)
             return
-        rendered: dict[str, Any] = ctx.read_json("render/report.json")
+        rendered = kept_items(ctx, ctx.read_json("render/report.json"))
         shots_all: dict[str, Any] = ctx.read_json("clips/shots.json")
         seos = [Seo.model_validate(s) for s in ctx.read_json("seo.json")]
         advice = load_advice(ctx)
@@ -872,7 +877,7 @@ def run_outbox_master(ctx: JobContext) -> None:
                         "txt": str(mp4.with_suffix(".txt"))}
 
     has_report = ctx.file("render/report.json").exists()
-    rendered: dict[str, Any] = ctx.read_json("render/report.json") if has_report else {}
+    rendered = kept_items(ctx, ctx.read_json("render/report.json")) if has_report else {}
     shorts_shots: dict[str, Any] = (
         ctx.read_json("clips/shorts_shots.json") if ctx.file("clips/shorts_shots.json").exists() else {}
     )

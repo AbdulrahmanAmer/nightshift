@@ -17,6 +17,7 @@ from ns_common.models import QcCheck, QcResult
 from ns_studio import orchestrator as orch
 from ns_studio.context import FIXTURES_LLM
 from ns_studio.media import qc as qcmod
+from ns_studio.media.dropped import kept_items
 from ns_studio.media.qc import QcStage
 from ns_studio.policy import regen
 from ns_studio.stages import REGISTRY
@@ -488,7 +489,8 @@ def test_a_short_dropped_by_qc_is_copied_to_rejected_with_a_reason(
     # the layout of section 13 stays: one file per item plus the report, and the dropped list
     assert ctx.read_json("qc/report.json")["s2"]["passed"] is False
     assert ctx.file("qc/s1.json").exists() and ctx.file("qc/s2.json").exists()
-    assert list(ctx.read_json("render/report.json")) == ["s1"]
+    assert list(ctx.read_json("render/report.json")) == ["s1", "s2"]  # what was rendered stays (03-07)
+    assert list(kept_items(ctx, ctx.read_json("render/report.json"))) == ["s1"]  # published: s1 only
     assert ctx.read_json("qc/dropped.json") == {"s2": "caption_drift_ms"}
     reasons = [p for p in ctx.paths.rejected.rglob("reason.json")]
     assert len(reasons) == 1
@@ -511,7 +513,8 @@ def test_a_failing_evidence_copy_does_not_stop_the_qc_stage(tmp_home: Path, monk
 
     monkeypatch.setattr(qcmod.shutil, "copy2", disk_full)
     QcStage().run(ctx)  # no OSError
-    assert list(ctx.read_json("render/report.json")) == ["s1"]
+    assert list(ctx.read_json("render/report.json")) == ["s1", "s2"]  # what was rendered stays (03-07)
+    assert list(kept_items(ctx, ctx.read_json("render/report.json"))) == ["s1"]  # published: s1 only
     assert ctx.read_json("qc/dropped.json") == {"s2": "caption_drift_ms"}
 
 
