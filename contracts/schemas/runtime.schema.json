@@ -111,6 +111,29 @@
           ],
           "default": null,
           "title": "Build"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelProfile"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "projector_path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Projector Path"
         }
       },
       "title": "LlamaCfg",
@@ -182,6 +205,144 @@
         }
       },
       "title": "LlamaFlags",
+      "type": "object"
+    },
+    "ModelProfile": {
+      "additionalProperties": false,
+      "properties": {
+        "file": {
+          "default": "",
+          "title": "File",
+          "type": "string"
+        },
+        "can": {
+          "default": [
+            "text"
+          ],
+          "items": {
+            "enum": [
+              "text",
+              "image",
+              "video"
+            ],
+            "type": "string"
+          },
+          "title": "Can",
+          "type": "array"
+        },
+        "mtp": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mtp"
+        },
+        "flags": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LlamaFlags"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "fit_ctx": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": 16384,
+          "title": "Fit Ctx"
+        },
+        "fit_kv": {
+          "anyOf": [
+            {
+              "enum": [
+                "f16",
+                "q8_0"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "q8_0",
+          "title": "Fit Kv"
+        },
+        "mtp_draft_mb": {
+          "default": 1180,
+          "minimum": 0,
+          "title": "Mtp Draft Mb",
+          "type": "integer"
+        },
+        "kv_mb_per_1k_ctx": {
+          "default": 64,
+          "minimum": 0,
+          "title": "Kv Mb Per 1K Ctx",
+          "type": "integer"
+        },
+        "tok_s": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tok S"
+        },
+        "load_s": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Load S"
+        },
+        "min_ram_gb": {
+          "default": 16,
+          "minimum": 1,
+          "title": "Min Ram Gb",
+          "type": "integer"
+        },
+        "min_vram_mb": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Min Vram Mb",
+          "type": "integer"
+        },
+        "recommended": {
+          "default": false,
+          "title": "Recommended",
+          "type": "boolean"
+        },
+        "about": {
+          "default": "",
+          "title": "About",
+          "type": "string"
+        }
+      },
+      "title": "ModelProfile",
       "type": "object"
     },
     "TtsCfg": {
@@ -311,7 +472,9 @@
           "threads": null
         },
         "story_flags": null,
-        "build": null
+        "build": null,
+        "model": null,
+        "projector_path": null
       }
     },
     "embed": {
