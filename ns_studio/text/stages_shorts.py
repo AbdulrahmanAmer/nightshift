@@ -135,6 +135,19 @@ def pick_idea(ctx: JobContext, survivors: list[tuple[dict[str, Any], Any]]) -> t
     return staying[max(0, min(int(j["index"]), len(staying) - 1))]
 
 
+def told_ideas(ctx: JobContext) -> list[list[float]]:
+    """The embeddings a new idea must not repeat: the channel's last 50 ideas that became a video the owner
+    kept, belong to this job, or wait in the idea bank. An idea whose job ended early was never told."""
+    rows = ctx.db.query(
+        "select i.embedding from ideas i where i.channel=? and i.embedding is not null and "
+        "(i.job_id is null or i.job_id=? or exists "
+        "(select 1 from outputs o where o.job_id=i.job_id and o.status != 'rejected')) "
+        "order by i.idea_id desc limit 50",
+        (ctx.channel.slug, ctx.job_id),
+    )
+    return [from_blob(r["embedding"]) for r in rows]
+
+
 def now_iso() -> str:
     """Current UTC time as an ISO-8601 string (for DB rows)."""
     return datetime.now(UTC).isoformat()
@@ -477,7 +490,7 @@ class IdeasStage:
         if aside:
             _tell_nightly(ctx, aside, "a new idea of its own")
         rows = ctx.db.query(
-            "select premise, embedding from ideas where channel=? order by idea_id desc limit 50",
+            "select premise from ideas where channel=? order by idea_id desc limit 50",
             (ctx.channel.slug,),
         )
         out = call_json(
@@ -486,7 +499,7 @@ class IdeasStage:
         ideas = [parse_model(Idea, i, "idea").model_dump() for i in out["ideas"]]
         ctx.write_json("ideas_all.json", ideas)
         vecs = ctx.services.embed.embed([i["premise"] for i in ideas])
-        past = [from_blob(r["embedding"]) for r in rows if r["embedding"]]
+        past = told_ideas(ctx)
         survivors = [
             (i, v)
             for i, v in zip(ideas, vecs, strict=True)

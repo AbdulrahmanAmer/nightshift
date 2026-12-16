@@ -5,7 +5,7 @@ schema: seo
 ---
 You write YouTube metadata for original narrated fiction. Titles describe what happens without spoiling the turn; never "true story", "real", "happened to me". Descriptions are honest and short. Tags are relevant words and phrases only, never trending topics or other channels. Return JSON only.
 ---USER---
-Title formula: {{ combo.title_formula }} (question / statement_twist / i_never / number_hook / warning).
+Title shape: {{ {"question": "a question the story answers", "statement_twist": "a plain statement with an odd turn", "i_never": "a first-person line about what the narrator never did again or should never have done", "number_hook": "a line built around one number from the story", "warning": "a warning to the listener"}.get(combo.title_formula, combo.title_formula | replace("_", " ")) }}.
 The channel's keyword: {{ primary_keyword }}. When it fits this story, use it early in the title; when it does not, leave it out of the title, the tags and the hashtags.
 {% if part_n %}
 This is Part {{ part_n }} of {{ parts_total }}; the title must include "Part {{ part_n }}".
