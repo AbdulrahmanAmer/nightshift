@@ -18,6 +18,7 @@ from ns_common.config import load_install_state, load_runtime
 from ns_common.errors import NsError
 from ns_common.models import GpuStatus, StatusGpuWait
 from ns_common.sizes import gb_value, size_text
+from ns_common.voice_files import narrator
 from ns_dashboard.errors import ApiError, SupervisorUnavailable
 from ns_dashboard.events import iter_sse
 from ns_dashboard.state import (
@@ -206,7 +207,7 @@ class EngineService:
                     "display_name": c.display_name,
                     "status": c.status,
                     "niche": c.niche,
-                    "voice": c.voice.name or c.voice.speaker or c.voice.mode,
+                    "voice": narrator(c.voice) or c.voice.mode,
                     "masters_per_week": c.masters_per_week,
                     "publish_window": c.publish_window,
                     "format": c.format,

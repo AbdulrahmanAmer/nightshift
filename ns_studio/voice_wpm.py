@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ns_common.atomic import read_text_retry, write_text_atomic
+from ns_common.errors import NsError
 from ns_common.pacing import NOMINAL_WPM, PACING_WPM, pause_plan
 from ns_common.textstats import word_count
 
@@ -177,16 +178,15 @@ def job_wpm(ctx: JobContext) -> int:
     wpm, source, voice_name, speed, wpm_1x = table, "table", None, None, None
     planned_before = any(ctx.file(name).exists() for name in PLAN_ARTIFACTS)
     try:
-        from ns_studio.media.voice import job_speed, job_voice
+        from ns_studio.media.voice import job_speed, job_voice_name
 
-        voice = job_voice(ctx)
-        voice_name = voice.name or voice.speaker or "Ryan"
+        voice_name = job_voice_name(ctx)
         speed = job_speed(ctx)
         wpm_1x = measured_wpm_1x(ctx.paths, voice_name)
         if wpm_1x is not None and not planned_before:
             lo, hi = (table * r for r in CLAMP_RATIO)
             wpm, source = round(min(hi, max(lo, wpm_1x * speed))), "measured"
-    except (OSError, ValueError, KeyError, AttributeError):
+    except (NsError, OSError, ValueError, KeyError, AttributeError):
         pass  # no readable measurement: the pacing table stays
     doc = {
         "wpm": wpm,

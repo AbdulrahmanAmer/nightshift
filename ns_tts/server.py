@@ -37,10 +37,13 @@ from ns_common.loopback import NO_BROWSER, LoopbackGuard, bind_host
 from ns_common.models import Runtime
 from ns_common.paths import Paths
 from ns_common.tts_timeout import TTS_TIMEOUT_CAP_S, tts_timeout_s
+from ns_common.voice_files import voice_identity
 from ns_tts.audio import chunk_text, stitch, trim_silence, wav_bytes, write_wav
 from ns_tts.engine import BatchInterrupted, Engine, design_model_message, fake_speech_for, select_engine
 from ns_tts.voices import VoiceLibrary, VoiceSpec
 
+#: How long a cancel waits for the next program of the request it stops (the client listens for 10 s).
+CANCEL_WAIT_S = 5.0
 _ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 
 
@@ -113,6 +116,7 @@ def create_app(engine: Engine, library: VoiceLibrary, *, log: NsLogger | None = 
     app = FastAPI(title="Nightshift TTS")
     lock = threading.Lock()
     warned: set[str] = set()
+    running = [0, False]  # the request that holds the lock: its number, and whether it is under way
 
     def language_name(code: str | None) -> str:
         """The `--lang` name for a request's language; unknown is English, with one warning per code."""
@@ -130,6 +134,17 @@ def create_app(engine: Engine, library: VoiceLibrary, *, log: NsLogger | None = 
     def ensure_loaded() -> None:
         if not engine.loaded:
             engine.load()
+
+    @contextmanager
+    def turn(request: Request) -> Iterator[None]:
+        """One request at a time has the engine; `speech_cancel` can tell which one it is stopping."""
+        with lock:
+            running[:] = [running[0] + 1, True]
+            try:
+                with watching(request):
+                    yield
+            finally:
+                running[1] = False
 
     @contextmanager
     def watching(request: Request) -> Iterator[None]:
@@ -255,14 +270,15 @@ def create_app(engine: Engine, library: VoiceLibrary, *, log: NsLogger | None = 
         if req.response_format != "wav":
             raise HTTPException(400, "only response_format 'wav' is supported")
         voice = with_language(get_voice(req.voice), req.language)
-        with lock, watching(request):
+        with turn(request):
             x = render(req.input, voice, req.speed, req.seed, req.cliff_lines)
             sr = engine.sr
         return Response(content=wav_bytes(x, sr), media_type="audio/wav")
 
     def item_signature(text: str, voice: VoiceSpec, speed: float, cliffs: list[str]) -> str:
         """What makes two renders of an item interchangeable (the seed is left out on purpose)."""
-        base = "\x1f".join([voice.name, voice.language, f"{speed}", text, "\x1e".join(cliffs)])
+        made = voice_identity(library.root, voice.name)  # another own voice may have taken the name since
+        base = "\x1f".join([voice.name, made, voice.language, f"{speed}", text, "\x1e".join(cliffs)])
         return hashlib.sha256(base.encode("utf-8")).hexdigest()
 
     def kept_seconds(wav: Path, sig_file: Path, sig: str) -> float | None:
@@ -286,7 +302,7 @@ def create_app(engine: Engine, library: VoiceLibrary, *, log: NsLogger | None = 
         total = 0.0
         t0 = time.perf_counter()
         stamps: list[tuple[float, float] | None] = []
-        with lock, watching(request):
+        with turn(request):
             began = time.perf_counter()  # the stamps count from here: a request ahead of this one is not ours
             entries = [
                 (it.input, with_language(voices_by_name[it.voice], it.language), it.speed, it.cliff_lines)
@@ -350,11 +366,17 @@ def create_app(engine: Engine, library: VoiceLibrary, *, log: NsLogger | None = 
 
     @app.post("/v1/audio/speech/cancel")
     def speech_cancel() -> dict[str, bool]:
-        """Stop the batch that is running (the studio's client timed out): kills its `qwen-tts` process."""
+        """Stop the request that is running (its client timed out, or the owner pressed Cancel): kills its
+        program. A design or a clone runs two, one after the other, so a cancel that comes between them waits
+        for the next one; it never reaches into the request after it."""
         cancel = getattr(engine, "cancel", None)
         stopped = bool(cancel()) if callable(cancel) else False
+        mine, end = running[0], time.monotonic() + CANCEL_WAIT_S
+        while callable(cancel) and not stopped and running == [mine, True] and time.monotonic() < end:
+            time.sleep(0.05)
+            stopped = running == [mine, True] and bool(cancel())
         if log:
-            log.warn("tts_cancel", "the studio asked to cancel the running batch", stopped=stopped)
+            log.warn("tts_cancel", "a client asked to cancel the running request", stopped=stopped)
         return {"cancelled": stopped}
 
     @app.post("/v1/voices/design", response_model=None)
@@ -366,7 +388,7 @@ def create_app(engine: Engine, library: VoiceLibrary, *, log: NsLogger | None = 
                 content=missing_body(missing, "NS-E314", design_model_message(missing)),
             )
         try:
-            with lock, watching(request):
+            with turn(request):
                 ensure_loaded()
                 v = library.add_design(
                     req.name, req.description, engine=engine, language=language_name(req.language)
@@ -390,7 +412,7 @@ def create_app(engine: Engine, library: VoiceLibrary, *, log: NsLogger | None = 
                 ),
             )
         try:
-            with lock, watching(request):
+            with turn(request):
                 ensure_loaded()
                 v = library.add_clone(
                     req.name,
