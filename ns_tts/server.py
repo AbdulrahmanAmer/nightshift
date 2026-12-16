@@ -373,8 +373,9 @@ def create_app(engine: Engine, library: VoiceLibrary, *, log: NsLogger | None = 
         cancel = getattr(engine, "cancel", None)
         stopped = bool(cancel()) if callable(cancel) else False
         mine, end = running[0], time.monotonic() + CANCEL_WAIT_S
-        waits = getattr(engine, "runs_programs", False)
-        while waits and callable(cancel) and not stopped and running == [mine, True] and time.monotonic() < end:
+        if not getattr(engine, "runs_programs", False):
+            end = 0.0
+        while callable(cancel) and not stopped and running == [mine, True] and time.monotonic() < end:
             time.sleep(0.05)
             stopped = running == [mine, True] and bool(cancel())
         if log:
