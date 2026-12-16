@@ -12,6 +12,7 @@ import { dayInline, doneWords, MAKES_VIDEO, fmtClock, fmtDay, fmtDur, fmtWhen, k
 import type { ChannelSummary, InterruptedJob, Job, LeftForTime, MorningNote, Output, OutputDetail, Run } from "../lib/types";
 import { cx } from "../ui/kit";
 import { jobNow, ownerWords, visibleEvents } from "../lib/jobWords";
+import { queueHash, tabFromQuery } from "../lib/route";
 import { JobError } from "../ui/JobError";
 import { LoadFailure } from "../ui/LoadFailure";
 import { Scene } from "../visuals/Scene";
@@ -26,6 +27,7 @@ type Tab = "ready" | "posted" | "rejected";
 // Ready is what still needs the owner: a video to review, or an approved one that is not posted yet. An approved
 // video used to leave this tab when the list reloaded (within about ten seconds), and its posting checklist
 // (copy the title, the description and the tags, paste the YouTube link) could not be opened again (F-H143, F-H164).
+const TAB_IDS: readonly Tab[] = ["ready", "posted", "rejected"];
 const STATUS: Record<Tab, string> = { ready: "pending,approved", posted: "approved,uploaded", rejected: "rejected" };
 // A test output can be approved but never posted, so it has no checklist to finish.
 export const needsOwner = (x: Pick<Output, "status" | "profile">) => x.status === "pending" || (x.status === "approved" && !x.profile);
@@ -48,12 +50,15 @@ const partOfDay = () => { const h = new Date().getHours(); return h < 5 ? "Good 
 
 export default function Queue() {
   const { route, status, refresh, channelName, go, ask, ownerName } = useApp();
-  const [tab, setTab] = useState<Tab>((route.query.get("tab") as Tab) || "ready");
+  // The tab and the video on screen are the address's: a link to #/?tab=rejected, the back button and a click all end in the same place.
+  const tab = tabFromQuery(route.query.get("tab"), TAB_IDS, "ready");
+  const current = route.query.get("id");
+  /** Show a tab (and a video in it). Choosing a video replaces the address instead of adding to the history. */
+  const show = (t: Tab, id: string | null = null, replace = false) => { const h = queueHash(t, id); if (replace) location.replace(h); else location.hash = h; };
   // reloaded when the outbox counts move (a job just finished): the first dev run showed "Nothing to review"
   // under a "Ready 2" tab because the list was loaded once and only the counts kept polling
   const ob = status?.outbox;
   const list = useLoad<Output[]>(() => api.get(`/outputs?status=${STATUS[tab]}`), [tab, ob?.pending, ob?.approved, ob?.rejected, ob?.uploaded], [], tab);
-  const [current, setCurrent] = useState<string | null>(route.query.get("id"));
   // Job history for the events and render cards: loaded again whenever the engine changes state or the running job moves on
   // (its progress or stage), so the bars follow the job instead of freezing at the value read when it started.
   const jobs = useLoad<Job[]>(() => api.get("/jobs"), [status?.engine?.state, status?.job?.job_id, status?.job?.progress, status?.job?.message, status?.queue?.queued], []);
@@ -69,7 +74,8 @@ export default function Queue() {
   const nextRun = scheduled ? new Date(status!.next_run!) : null;
 
   const series = () => { ask({ page: "queue" }, "Draft 3 story concepts for a series", false); go("#/assistant"); };
-  const pick = (t: Tab) => { setTab(t); setCurrent(null); };
+  const pick = (t: Tab) => show(t);
+  const setCurrent = (id: string | null) => show(tab, id, true);
   const reviewDescription = (
     <>
       {owner && !ownerName ? `${partOfDay()}. ` : ""}{pending ? <>{pending === 1 ? "One video is" : `${pending} videos are`} ready to review{newest && tab === "ready" ? <>, the newest made at <span className="ds-num">{fmtClock(newest)}</span></> : null}.</> : "Nothing is waiting for review."}{" "}
@@ -97,14 +103,14 @@ export default function Queue() {
             {list.error && !items.length ? <LoadFailure what="the videos" load={list} />
               : list.loading && !items.length ? <div aria-busy="true" className="h-[320px] rounded-ds-lg bg-ds-sunken" />
               : tab === "ready" ? <EmptyState icon="film" title="Nothing to review" action={<LinkButton href="#/create" variant="primary">Make something now</LinkButton>}>Everything made so far is posted or rejected. New videos appear here {nightComes(status) ? "after tonight's run" : "when you make them"}</EmptyState>
-              : <ListView items={items} tab={tab} onResume={(id) => { setTab("ready"); setCurrent(id); location.hash = `#/?id=${encodeURIComponent(id)}`; }} channelName={channelName} />}
+              : <ListView items={items} tab={tab} onResume={(id) => show("ready", id)} channelName={channelName} />}
           </Card>
         )}
 
         <LastNight className={SPAN["6/4"]} pending={pending} onReview={() => pick("ready")} channelName={channelName} />
         <JobEvents jobs={jobs.data} load={jobs} channelName={channelName} className={SPAN["2/2"]} onReview={() => pick("ready")} />
         <TonightPlan chans={chans} status={status} className={SPAN["2/2"]} />
-        <PostingCalendar chans={chans} ready={tab === "ready" ? items : []} className={SPAN["2/2"]} onOpen={(id) => { setTab("ready"); setCurrent(id); }} />
+        <PostingCalendar chans={chans} ready={tab === "ready" ? items : []} className={SPAN["2/2"]} onOpen={(id) => show("ready", id)} />
         <MachineMeters className={cx("self-stretch @min-[1020px]:order-last", SPAN["2/2"])} />
         <RenderJobs jobs={jobs.data} load={jobs} chans={chans} channelName={channelName} className={cx("self-stretch", SPAN["3/2"])} />
         <PromoCard className={cx("self-stretch", SPAN["1/2"])} illustration={<VoiceIllustration />} title="Train a voice" description="Design a narrator from a few words, or clone one from a short sample" ctaLabel="Open Voices" onCta={() => go("#/library?tab=voices")} />

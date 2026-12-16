@@ -299,3 +299,35 @@ def test_the_queue_and_the_bell_dismiss_through_the_server():
     shell = (SRC / "shell" / "Shell.tsx").read_text(encoding="utf-8")
     assert "/dismiss`" in queue and "store.set(\"ns-dismissed-events\"" not in queue
     assert "visibleEvents(" in queue and "visibleEvents(" in shell
+
+
+# ---------------------------------------------------------------- 09-23 the tab and the selected video follow the address
+
+def test_the_tab_is_read_from_the_address_each_time_it_changes(tmp_path: Path):
+    got = run_ts(tmp_path, 'import { parseHash, tabFromQuery, libraryHash, queueHash } from "@/lib/route";' + """
+const LIB = ["ideas", "stories", "voices", "formats", "footage", "series"];
+const at = (h: string) => parseHash(h);
+const seen = ["#/library?tab=ideas", "#/library?tab=voices", "#/library", "#/library?tab=nonsense"].map((h) => tabFromQuery(at(h).query.get("tab"), LIB, "stories"));
+const q = at(queueHash("posted", "out 1/2"));
+console.log(JSON.stringify({
+  seen,
+  libHash: libraryHash("voices"),
+  libName: at(libraryHash("voices")).name,
+  queueHashes: [queueHash("ready", null), queueHash("ready", "x"), queueHash("rejected", null), queueHash("posted", "out 1/2")],
+  qName: q.name, qTab: q.query.get("tab"), qId: q.query.get("id"),
+  design: at("#/design/ref12").name, unknown: at("#/zzz").name, empty: at("").name,
+}));
+""")
+    assert got["seen"] == ["ideas", "voices", "stories", "stories"], "an address with no tab or a wrong one falls back, one with a tab is followed"
+    assert got["libHash"] == "#/library?tab=voices" and got["libName"] == "library"
+    assert got["queueHashes"] == ["#/", "#/?id=x", "#/?tab=rejected", "#/?tab=posted&id=out%201%2F2"]
+    assert (got["qName"], got["qTab"], got["qId"]) == ("queue", "posted", "out 1/2")
+    assert (got["design"], got["unknown"], got["empty"]) == ("design-ref12", "queue", "queue")
+
+
+def test_library_and_queue_follow_the_address():
+    """Wiring: both pages take the tab from the route and write a change back into the address (no tab copied from the query once at start)."""
+    lib = (SRC / "pages" / "Library.tsx").read_text(encoding="utf-8")
+    queue = (SRC / "pages" / "Queue.tsx").read_text(encoding="utf-8")
+    assert "tabFromQuery(route.query.get(\"tab\")" in lib and "libraryHash(" in lib
+    assert "useState<Tab>((route.query" not in queue and "queueHash(" in queue

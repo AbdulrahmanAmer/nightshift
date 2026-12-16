@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
 import { api } from "./api";
 import { store } from "./format";
+import { parseHash } from "./route";
 import { errorWords, loadReduce, type LoadEvent, type LoadState } from "./loadState";
 import type { Status } from "./types";
 
@@ -22,15 +23,14 @@ interface AppCtx {
 const Ctx = createContext<AppCtx>(null as unknown as AppCtx);
 export const useApp = () => useContext(Ctx);
 
-const ROUTES: Record<string, string> = { "": "queue", queue: "queue", create: "create", library: "library", assistant: "assistant", channels: "channels", results: "results", settings: "settings", design: "design", "design/ref12": "design-ref12" };
-const parseHash = () => { const [n, q] = location.hash.replace(/^#\/?/, "").split("?"); return { name: ROUTES[n] ?? "queue", query: new URLSearchParams(q || "") }; };
+const parseCurrent = () => parseHash(location.hash);
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<Status | null>(null);
   const [demo, setDemo] = useState(false);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [confirmReq, setConfirmReq] = useState<ConfirmReq | null>(null);
-  const [route, setRoute] = useState(parseHash);
+  const [route, setRoute] = useState(parseCurrent);
   const [askOpen, setAskOpen] = useState(false);
   const [askContext, setAskContext] = useState<Record<string, unknown>>({});
   const [askPrompt, setAskPrompt] = useState<string | null>(null);
@@ -77,7 +77,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }).catch(() => { /* demo data or no settings yet */ });
   }, [setTheme]);
   useEffect(() => { document.documentElement.dataset.theme = theme; }, [theme]);
-  useEffect(() => { const on = () => setRoute(parseHash()); addEventListener("hashchange", on); return () => removeEventListener("hashchange", on); }, []);
+  useEffect(() => { const on = () => setRoute(parseCurrent()); addEventListener("hashchange", on); return () => removeEventListener("hashchange", on); }, []);
   useEffect(() => {
     let es: EventSource | null = null; let timer = 0; let stopped = false; let fails = 0;
     // Poll every 10 s (1.5 s for the demo); after a failure retry with backoff (2, 4, 8 ... up to 30 s) instead of giving up.

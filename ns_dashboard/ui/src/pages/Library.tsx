@@ -8,6 +8,7 @@ import { useApp, useLoad } from "../lib/app";
 import { api, ApiError } from "../lib/api";
 import { fmtDay, fmtDur, plural, store } from "../lib/format";
 import type { Footage, Format, Idea, Job, PendingVoice, SeriesStory, Story, Voice, VoiceApplied, VoiceMade } from "../lib/types";
+import { libraryHash, tabFromQuery } from "../lib/route";
 import { cx } from "../ui/kit";
 import { LoadFailure } from "../ui/LoadFailure";
 import { Scene } from "../visuals/Scene";
@@ -40,9 +41,11 @@ const SAMPLE_LINE = "The doorbell camera pings at three twelve every night. I st
 
 export default function Library() {
   const { route } = useApp();
-  const first = route.query.get("tab") as Tab | null;
-  const [tab, setTabState] = useState<Tab>(first && SUBS[first] ? first : store.get<Tab>("ns-lib-tab", "ideas"));
-  const setTab = (t: Tab) => { setTabState(t); store.set("ns-lib-tab", t); };
+  // The tab is the address's (a link from the Queue to #/library?tab=voices, the back button, a click on a tab); without one in the address the last tab used.
+  const ids = TABS.map((t) => t.id); const last = store.get<Tab>("ns-lib-tab", "ideas");
+  const tab = tabFromQuery(route.query.get("tab"), ids, ids.includes(last) ? last : "ideas");
+  useEffect(() => { store.set("ns-lib-tab", tab); }, [tab]);
+  const setTab = (t: Tab) => { location.hash = libraryHash(t); };
   return (
     <div className="enter flex flex-col gap-5">
       <div className="flex flex-col gap-1 border-b border-ds-border-subtle">
