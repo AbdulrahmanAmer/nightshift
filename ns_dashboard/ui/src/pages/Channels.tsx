@@ -4,6 +4,7 @@
    The editor keeps every field and the same calls (GET /channels, POST/PUT, pause/resume, validate). */
 import { useMemo, useState } from "react";
 import { useApp, useLoad } from "../lib/app";
+import { LoadFailure } from "../ui/LoadFailure";
 import { api } from "../lib/api";
 import { POOL_LABELS } from "../lib/format";
 import type { ChannelCard, ChannelDetail, ChannelStats, ChannelProfile, Format, Pools, Voice } from "../lib/types";
@@ -42,6 +43,7 @@ export default function Channels() {
         <p className="text-ds-md text-ds-text-2">Each channel has its own voice, style and schedule</p>
         <Button leadingIcon="plus" onClick={() => setEditing("new")}>Add a channel</Button>
       </div>
+      <LoadFailure what="your channels" load={chans} kept={chans.data.length > 0} />
       {chans.data.length ? (
         <DashGrid label="Channels">
           {chans.data.map((c) => {
@@ -82,7 +84,7 @@ export default function Channels() {
             );
           })}
         </DashGrid>
-      ) : <EmptyState icon="channels" title="No channels yet" action={<Button onClick={() => setEditing("new")}>Add a channel</Button>}>Add one to start making videos</EmptyState>}
+      ) : chans.error ? null : <EmptyState icon="channels" title="No channels yet" action={<Button onClick={() => setEditing("new")}>Add a channel</Button>}>Add one to start making videos</EmptyState>}
     </div>
   );
 }
@@ -92,7 +94,8 @@ const SECTIONS = [["basics", "Basics"], ["voice", "Voice"], ["schedule", "Schedu
 
 /** Loads the whole profile (GET /channels/{slug}) before the editor opens: the card does not carry the pools, voice or window. */
 function EditLoader({ slug, onDone, onBack }: { slug: string; onDone: () => void; onBack: () => void }) {
-  const detail = useLoad<ChannelDetail | null>(() => api.get(`/channels/${encodeURIComponent(slug)}`), [slug], null);
+  const detail = useLoad<ChannelDetail | null>(() => api.get(`/channels/${encodeURIComponent(slug)}`), [slug], null, slug);
+  if (detail.error && !detail.data) return <div className="flex flex-col items-start gap-3"><LoadFailure what="this channel" load={detail} className="w-full" /><Button variant="soft" onClick={onBack}>Back to channels</Button></div>;
   if (detail.loading) return <div aria-busy="true" className="h-[320px] rounded-ds-lg bg-ds-sunken" />;
   if (!detail.data) return <EmptyState icon="channels" title="Channel not found" action={<Button variant="soft" onClick={onBack}>Back to channels</Button>}>{detail.error}</EmptyState>;
   return <Editor initial={detail.data.profile} onDone={onDone} />;
@@ -164,6 +167,7 @@ function Editor({ initial, onDone }: { initial: ChannelProfile | null; onDone: (
 
           <Card as="section" id="sec-voice" aria-labelledby="h-voice" className="scroll-mt-4">
             <CardHeader id="h-voice" title="Voice" actions={<Button size="sm" variant="soft" leadingIcon="play" onClick={hear}>Hear a sample</Button>} />
+            <LoadFailure what="the voices" load={voices} kept={voices.data.length > 0} className="mb-3" />
             <AppGrid bare choice label="Narrator" apps={voices.data.map((v) => ({ id: v.name, icon: "voice", label: v.name, caption: v.description || (v.mode === "preset" ? "Built-in" : "Custom"), selected: (c.voice.mode === "preset" ? c.voice.speaker : c.voice.name) === v.name, onClick: () => set({ voice: v.mode === "preset" ? { ...c.voice, mode: "preset", speaker: v.name, name: null } : { ...c.voice, mode: v.mode === "design" ? "design" : "clone", name: v.name } }) }))} />
             <Field label="Speed" className="mt-5"><SegmentedControl label="Speed" value={String(c.voice?.speed ?? 1)} onChange={(v) => set({ voice: { ...c.voice, speed: Number(v) } })} options={[{ value: "0.9", label: "A little slower" }, { value: "1", label: "Normal" }, { value: "1.1", label: "A little faster" }]} /></Field>
           </Card>
