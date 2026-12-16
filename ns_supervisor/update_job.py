@@ -476,6 +476,57 @@ def wait_for_parent(
     sleep(grace_s)
 
 
+#: How long a second `launch` waits for the first one (the copy of a venv takes seconds), and how long the
+#: first waits, after starting its worker, for that worker to hold `run\\update.lock`.
+LAUNCH_WAIT_S = 120.0
+WORKER_UP_WAIT_S = 30.0
+
+
+def _take_launch_lock(paths: Paths, wait_s: float, sleep: Callable[[float], None]) -> FileLock:
+    """`updater_copy.launch_lock`, waited for up to `wait_s`; `NS-E705` when another start still holds it."""
+    lock = updater_copy.launch_lock(paths)
+    deadline = time.monotonic() + wait_s
+    while True:
+        try:
+            lock.acquire()
+            return lock
+        except AlreadyRunning as e:
+            if time.monotonic() >= deadline:
+                raise NsError(
+                    "NS-E705", f"another update is starting ({_started(e.owner)}). Nothing was changed."
+                ) from e
+            sleep(0.25)
+        except OSError as e:
+            raise NsError("NS-E702", f"the launch lock cannot be taken ({e}). Nothing was changed.") from e
+
+
+def _worker_holds_lock(paths: Paths) -> bool | None:
+    """True when a process holds `run\\update.lock` now (the worker started: it holds it from its first
+    steps), False when none does, None when the lock cannot be probed."""
+    probe = update_lock(paths)
+    try:
+        probe.acquire()
+    except AlreadyRunning:
+        return True
+    except OSError:
+        return None
+    probe.release()
+    return False
+
+
+def _wait_for_worker(
+    paths: Paths, pid: int, wait_s: float, sleep: Callable[[float], None], alive: Callable[[int], bool]
+) -> None:
+    """Return once the worker `pid` holds the update lock, is gone, or `wait_s` has passed: from then on the
+    update lock, not the launch lock, says that an update runs."""
+    deadline = time.monotonic() + wait_s
+    while time.monotonic() < deadline:
+        held = _worker_holds_lock(paths)
+        if held is not False or not alive(pid):     # held (or not to be probed), or the worker is gone
+            return
+        sleep(0.1)
+
+
 def launch(
     paths: Paths,
     forwarded: list[str],
@@ -484,6 +535,9 @@ def launch(
     spawn: Callable[..., int] | None = None,
     now: datetime | None = None,
     stage: Callable[[Paths], Path | None] | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+    launch_wait_s: float = LAUNCH_WAIT_S,
+    worker_wait_s: float = WORKER_UP_WAIT_S,
 ) -> tuple[int, Path]:
     """Start the worker for `forwarded` arguments; returns (pid, log path).
 
@@ -492,16 +546,29 @@ def launch(
     it runs with this process's interpreter as before (and then refuses at its holder check when that
     interpreter is a venv's). The state file is not written here: only the worker that holds
     `update_lock` writes it, so a second `ns update` cannot overwrite the state of the one that runs.
+
+    08a-08: the look at the update lock, the removal of the old copies, the new copy and the start of the
+    worker happen under ONE lock (`updater_copy.launch_lock`), held until the worker holds the update lock
+    itself. Two starters can no longer interleave (A looks, B looks, A copies, B removes A's copy); the one
+    that comes second waits, then finds the update lock held and refuses with `NS-E705`, nothing changed.
     """
-    log = new_log_path(paths, now)
-    log.parent.mkdir(parents=True, exist_ok=True)
-    staged = (stage or updater_copy.stage_worker_python)(paths)
-    argv = worker_argv(
-        forwarded, log=log, home=paths.home, wait_pid=wait_pid, python=str(staged) if staged else None
-    )
-    cwd = paths.home if paths.home.is_dir() else Path(os.path.expanduser("~"))
-    pid = (spawn or spawn_detached)(argv, cwd=cwd)
-    return pid, log
+    lock = _take_launch_lock(paths, launch_wait_s, sleep)
+    try:
+        running = busy(paths)
+        if running is not None:
+            raise NsError("NS-E705", running)
+        log = new_log_path(paths, now)
+        log.parent.mkdir(parents=True, exist_ok=True)
+        staged = (stage or updater_copy.stage_worker_python)(paths)
+        argv = worker_argv(
+            forwarded, log=log, home=paths.home, wait_pid=wait_pid, python=str(staged) if staged else None
+        )
+        cwd = paths.home if paths.home.is_dir() else Path(os.path.expanduser("~"))
+        pid = (spawn or spawn_detached)(argv, cwd=cwd)
+        _wait_for_worker(paths, pid, worker_wait_s, sleep, worker_alive)
+        return pid, log
+    finally:
+        lock.release()
 
 
 # --------------------------------------------------------------------- waiting for the result (--wait)

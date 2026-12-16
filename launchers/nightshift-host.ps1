@@ -45,11 +45,14 @@ $MinWidth = 1024
 $MinHeight = 640
 $CloseGraceMs = 1500
 $ServerPollS = 5          # how often the host checks that its server still answers
-$ServerMissLimit = 3      # consecutive misses before the window closes itself
+$ServerMissLimit = 3      # consecutive misses before the window closes itself (the engine silent too)
+$ServerBusyMissLimit = 24 # ... while the engine still answers: a slow dashboard is not a stopped one (about 2 min)
 
 function Get-HostHome {
-    if ($env:NIGHTSHIFT_HOME) { return $env:NIGHTSHIFT_HOME }
-    return (Join-Path $env:LOCALAPPDATA 'Nightshift')
+    # The install this host belongs to, by the one rule every launcher follows (Get-NsHome in _common.ps1: the
+    # install this script is in, else a good NIGHTSHIFT_HOME). The variable alone named another install when it
+    # was stale, and the host then wrote run\apphost-*.json where Stop All does not look (10b-12).
+    return (Get-NsHome)
 }
 
 # The WebView2 profile (state\webview2) outlives every update, and so does its HTTP cache. An entry stored by a
@@ -464,7 +467,14 @@ try {
                 return
             }
             $script:serverMisses += 1
+            # 10b-09: the dashboard is one service of the engine, which answers /health at once even while the
+            # dashboard is busy (a warm-up, a big request). Only an engine that is silent too, or a dashboard
+            # silent for about two minutes, closes the window.
+            $missLimit = $ServerMissLimit
             if ($script:serverMisses -ge $ServerMissLimit) {
+                $missLimit = Get-NsHostMissLimit -EngineAnswers (Test-NsSupervisor) -Base $ServerMissLimit -Busy $ServerBusyMissLimit
+            }
+            if ($script:serverMisses -ge $missLimit) {
                 $script:serverTimer.Stop()
                 Write-Host 'Nightshift stopped; closing its window.'
                 $script:confirmedClose = $true
