@@ -66,7 +66,8 @@ TESTS_DIR = ROOT / "tests"
 #: one unweighted file and their shard reached the 30-minute limit), so eight shards were predicted at 773 s
 #: against the guard's 720 s, and ten at 628 s with 92 s of room where tests/test_ci_workflow.py asks for
 #: 122 (eight unweighted files); twelve were predicted at 516 s and later left one shard 117 s; fourteen
-#: were predicted at 529 s and later left shards 102 s; sixteen are predicted at 554 s at most. (Eight, not six, came with block D: six
+#: were predicted at 529 s and later left shards 102 s; sixteen are
+#: predicted at 554 s at most. (Eight, not six, came with block D: six
 #: were predicted at 758 s, eight at 569 s, and the guard also wants room for new unweighted test files in
 #: every shard, about 82 s. Before: five shards were predicted at
 #: 558 to 567 s against 570 s, six left about 100 s. Real timings for the slowest files took that room, so the
