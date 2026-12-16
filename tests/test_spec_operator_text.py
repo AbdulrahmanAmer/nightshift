@@ -271,8 +271,8 @@ def test_j2_words_are_the_words_of_the_pages():
     assert 'label: "Full video + Shorts"' in create and 'label: "One Short"' in create
     assert 'label: "A new story video"' in create
     assert "Run now" not in create
-    app_ts = tsx("lib/app.tsx")
-    assert 'ROUTES[n] ?? "queue"' in app_ts
+    route = tsx("lib/route.ts")
+    assert 'ROUTES[n ?? ""] ?? "queue"' in route
     shell = tsx("shell/Shell.tsx")
     for text in ('"Idle"', "Loading model", "Working: ", '"Ready"'):
         assert text in shell, text
@@ -283,7 +283,7 @@ def test_j2_words_are_the_words_of_the_pages():
     engine = (ROOT / "ns_dashboard" / "svc_engine.py").read_text(encoding="utf-8")
     assert '"Services idle"' in engine
     queue = tsx("pages/Queue.tsx")
-    assert "stageWords(j.stage)" in queue
+    assert "jobNow(" in queue and "stageWords(j.stage)" in tsx("lib/jobWords.ts")
 
 
 def test_top_bar_step_count_is_not_in_the_spec_because_the_engine_never_sends_it():

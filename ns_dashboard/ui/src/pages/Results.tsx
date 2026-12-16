@@ -7,6 +7,7 @@ import { api } from "../lib/api";
 import { fmtCompact, fmtNum, fmtWhen, kindLabel, POOL_LABELS } from "../lib/format";
 import type { Learn, LearnRow } from "../lib/types";
 import { cx } from "../ui/kit";
+import { LoadFailure } from "../ui/LoadFailure";
 import { ViewsChart } from "../visuals/charts";
 import {
   Badge, Card, CardHeader, DashGrid, DropTile, EmptyState, Figure, Icon, MeterGroup, ProgressRing, SPAN, StatCard, TaskList,
@@ -32,6 +33,7 @@ export default function Results() {
   const avgWatched = rows.length ? Math.round(rows.reduce((a, r) => a + r.viewed_pct * r.views, 0) / Math.max(1, rows.reduce((a, r) => a + r.views, 0))) : null;
   const drop = <DropTile title="Drop your YouTube Studio analytics export" sub="In YouTube Studio open Analytics, then Content, then Export current view as CSV. Do it once for Shorts and once for Videos" accept=".csv,text/csv" onFile={send} />;
 
+  if (sum.error && !s) return <div className="enter flex flex-col gap-5"><LoadFailure what="your results" load={sum} />{drop}</div>;
   if (!sum.loading && !s) return <div className="enter flex flex-col gap-5"><EmptyState icon="chart" title="No results yet">After your first videos have been up for a week, export your analytics and drop the file below</EmptyState>{drop}</div>;
   if (!s) return null;
   const m = s.milestone; const go = m ? m.current >= m.target && m.weeks >= m.weeks_needed : false;
@@ -46,6 +48,7 @@ export default function Results() {
 
   return (
     <div className="enter flex flex-col gap-5">
+      <LoadFailure what="your results" load={sum} kept />
       <p className="text-ds-md text-ds-text-2">{s.imported_at ? <>From the YouTube Studio export imported <span className="ds-num">{fmtWhen(s.imported_at)}</span></> : "No analytics export imported yet"}{s.matched != null ? `. ${s.matched} videos matched, ${s.unmatched ?? 0} not matched` : ""}</p>
       <DashGrid label="Results">
         <Figure className={cx("self-stretch", SPAN["2/4"])} label="Views, last 14 days" value={total ? fmtNum(total) : "–"} detail={growth != null ? `${growth >= 0 ? "+" : ""}${growth}% last 7 days vs the 7 before` : undefined} />
