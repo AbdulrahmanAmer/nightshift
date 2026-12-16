@@ -29,6 +29,7 @@ import argparse
 import base64
 import binascii
 import codecs
+import importlib
 import os
 import sys
 from collections.abc import Callable
@@ -94,13 +95,15 @@ def read_key(text: str) -> bytes:
 def real_signer(seed: bytes) -> Signer:
     """The signer of a release: `cryptography`'s Ed25519."""
     try:
-        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        # by name, not `from ... import`: `cryptography` is installed only where a release is signed (it is no
+        # dependency of the project), so the type check, which reads this file everywhere, cannot resolve it
+        ed25519 = importlib.import_module("cryptography.hazmat.primitives.asymmetric.ed25519")
     except ImportError as e:
         raise Refused(
             "The package 'cryptography' is not installed, so nothing was signed: "
             "pip install --require-hashes -r dev/sign-requirements.txt"
         ) from e
-    key = Ed25519PrivateKey.from_private_bytes(seed)
+    key = ed25519.Ed25519PrivateKey.from_private_bytes(seed)
     return Signer(key.public_key().public_bytes_raw(), key.sign)
 
 
