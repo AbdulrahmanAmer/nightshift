@@ -114,3 +114,77 @@ def test_every_page_that_loads_shows_a_failed_load(page: str):
     text = (SRC / "pages" / f"{page}.tsx").read_text(encoding="utf-8")
     assert "useLoad" in text
     assert "<LoadFailure" in text, f"{page}.tsx loads data but never shows a failed load"
+
+
+# ---------------------------------------------------------------- 09-05 the Create form survives a refresh
+
+MEM = """
+const mem = () => { const m = new Map<string, string>(); return { getItem: (k: string) => (m.has(k) ? m.get(k)! : null), setItem: (k: string, v: string) => { m.set(k, v); }, removeItem: (k: string) => { m.delete(k); }, keys: () => [...m.keys()], raw: (k: string) => m.get(k) }; };
+"""
+
+
+def test_a_story_draft_survives_a_reload_until_it_is_cleared(tmp_path: Path):
+    got = run_ts(tmp_path, 'import { loadDraft, saveDraft, clearDraft, emptyDraft } from "@/lib/createDraft";' + MEM + """
+const st = mem(); const now = new Date(2026, 11, 16, 10, 0, 0);
+const d = emptyDraft("story"); d.step = 2; d.channel = "night-desk"; d.format = "shorts_only"; d.title = "The doorbell"; d.text = "Line one.\\nLine two " + "x".repeat(30000);
+saveDraft(st, "story", d);
+const back = loadDraft(st, "story", now);
+const other = loadDraft(st, "clips", now);
+clearDraft(st, "story");
+const after = loadDraft(st, "story", now);
+console.log(JSON.stringify({ same: JSON.stringify(back) === JSON.stringify(d), textLen: back.text.length, other, after, keys: st.keys() }));
+""")
+    assert got["same"] is True
+    assert got["textLen"] > 30000, "a 30 KB story must be kept whole"
+    assert got["other"]["text"] == "" and got["other"]["step"] == 0, "the other kind has its own draft"
+    assert got["after"]["text"] == "" and got["after"]["title"] == ""
+    assert got["keys"] == []
+
+
+def test_a_clips_draft_keeps_the_choices_and_names_the_file_it_cannot_keep(tmp_path: Path):
+    got = run_ts(tmp_path, 'import { loadDraft, saveDraft, emptyDraft } from "@/lib/createDraft";' + MEM + """
+const st = mem(); const now = new Date(2026, 11, 16, 10, 0, 0);
+const d = emptyDraft("clips"); d.channel = "stream"; d.template = "gaming_facecam"; d.url = "https://youtu.be/abc.def"; d.maxClips = 3; d.minS = 30; d.maxS = 90; d.caption = "boxed_dark"; d.fileName = "stream-2026-12-15.mkv";
+saveDraft(st, "clips", d);
+const raw = st.raw("ns-create-draft-clips")!;
+console.log(JSON.stringify({ back: loadDraft(st, "clips", now), raw }));
+""")
+    b = got["back"]
+    assert (b["channel"], b["template"], b["url"], b["maxClips"], b["minS"], b["maxS"], b["caption"]) == ("stream", "gaming_facecam", "https://youtu.be/abc.def", 3, 30, 90, "boxed_dark")
+    assert b["fileName"] == "stream-2026-12-15.mkv"
+    assert "rights" not in got["raw"], "the rights confirmation is never kept: it is asked again for each start"
+
+
+def test_a_broken_or_foreign_draft_is_ignored_and_numbers_are_clamped(tmp_path: Path):
+    got = run_ts(tmp_path, 'import { loadDraft, saveDraft, emptyDraft } from "@/lib/createDraft";' + MEM + """
+const now = new Date(2026, 11, 16, 10, 0, 0);
+const a = mem(); a.setItem("ns-create-draft-story", "{not json");
+const b = mem(); b.setItem("ns-create-draft-clips", JSON.stringify({ step: 99, maxClips: 40, minS: 1, maxS: 9999, format: "weird", text: 5, channel: ["x"] }));
+const c = mem(); c.setItem("ns-create-draft-story", JSON.stringify({ step: -3, format: "weird", title: 7 }));
+console.log(JSON.stringify({ a: loadDraft(a, "story", now), b: loadDraft(b, "clips", now), c: loadDraft(c, "story", now) }));
+""")
+    assert got["a"]["text"] == "" and got["a"]["step"] == 0
+    assert got["b"]["maxClips"] == 10 and got["b"]["minS"] == 10 and got["b"]["maxS"] == 179
+    assert got["b"]["step"] == 5 and got["b"]["channel"] == ""
+    assert got["c"]["format"] == "master_first" and got["c"]["title"] == "" and got["c"]["step"] == 0
+
+
+def test_a_picked_time_that_has_passed_is_not_brought_back(tmp_path: Path):
+    got = run_ts(tmp_path, 'import { loadDraft, saveDraft, emptyDraft } from "@/lib/createDraft";' + MEM + """
+const st = mem(); const sat = new Date(2026, 11, 19, 20, 0, 0);
+const d = emptyDraft("story"); d.whenMode = "later"; d.whenDay = "2026-12-18"; d.whenTime = "21:30";
+saveDraft(st, "story", d);
+const stillAhead = loadDraft(st, "story", new Date(2026, 11, 16, 9, 0, 0));
+const passed = loadDraft(st, "story", sat);
+console.log(JSON.stringify({ stillAhead, passed }));
+""")
+    assert got["stillAhead"]["whenMode"] == "later" and got["stillAhead"]["whenDay"] == "2026-12-18" and got["stillAhead"]["whenTime"] == "21:30"
+    assert got["passed"]["whenMode"] == "now" and got["passed"]["whenDay"] == ""
+
+
+def test_the_clear_button_shows_only_when_the_owner_has_typed_or_chosen_something(tmp_path: Path):
+    got = run_ts(tmp_path, 'import { emptyDraft, hasEntries } from "@/lib/createDraft";' + """
+const e = emptyDraft("story"); const moved = { ...e, step: 3 }; const typed = { ...e, text: "hi" }; const picked = { ...emptyDraft("clips"), maxClips: 4 }; const f = { ...emptyDraft("clips"), fileName: "a.mp4" };
+console.log(JSON.stringify([hasEntries("story", e), hasEntries("story", moved), hasEntries("story", typed), hasEntries("clips", picked), hasEntries("clips", f), hasEntries("clips", emptyDraft("clips"))]));
+""")
+    assert got == [False, False, True, True, True, False]
