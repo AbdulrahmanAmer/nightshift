@@ -347,6 +347,33 @@ def test_videos_made_since_the_backup_are_put_back_in_the_queue(tmp_home: Path) 
     assert "1 more video could not be put back" in said and "posted" in said and "analytics" in said
 
 
+def test_a_video_put_back_keeps_the_hash_the_originality_check_recorded(tmp_home: Path) -> None:
+    """08b-16: the put-back rows had no `phash`. The hash of each video is in `data/phash_index.jsonl` (the
+    originality check writes it there as well as to the row); a put-back video takes it from there, one the
+    index does not know keeps NULL, and a torn line in the index costs nothing."""
+    paths = home()
+    backups(paths, [1, 2])
+    copy_made = BASE + 2 * DAY
+    known = finished_job(paths, "after-dark-20261102-bbbb", copy_made + 3600)[0]
+    unknown = finished_job(paths, "after-dark-20261102-cccc", copy_made + 7200)[0]
+    (paths.data / "phash_index.jsonl").write_text(
+        '{"job_id": "after-dark-20261102-bbbb", "item": "s1", "hash": "0000000000000001,0000000000000002"}\n'
+        "{ torn\n"
+        '{"job_id": "after-dark-20261101-aaaa", "item": "s1", "hash": "00000000000000ff"}\n',
+        encoding="utf-8",
+    )
+    build_db(paths.db_path, "live")
+    cut_to_half(paths.db_path)
+
+    db = migrated(paths)
+    assert db is not None
+    rows = {r["output_id"]: dict(r) for r in db.query("select * from outputs")}
+    db.close()
+    assert sorted(rows) == sorted([known, unknown])
+    assert rows[known]["phash"] == "0000000000000001,0000000000000002"
+    assert rows[unknown]["phash"] is None
+
+
 @pytest.mark.parametrize("copies", ["every_copy_damaged", "no_copy"])
 def test_with_no_good_backup_a_fresh_database_is_built_from_the_job_folders(tmp_home: Path, copies: str) -> None:
     paths = home()
