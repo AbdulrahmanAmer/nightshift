@@ -21,6 +21,10 @@ from ns_studio.text.story_profile import NORMAL, Mark, StoryProfile, duration_pr
 
 SHORT_MAX_S = 179.0
 BUCKET_TOLERANCE = 0.15
+#: A Short that missed its bucket is still a good video between half and twice of it, from 15 s up. Outside
+#: that something broke: words were lost, or a part was read twice.
+SHORT_KEEP_SHARE = (0.5, 2.0)
+SHORT_MIN_S = 15.0
 LONG_RANGE_S = (510.0, 900.0)
 DRIFT_LIMIT_MS = 120.0
 LUFS_TARGET, LUFS_TOL, TP_MAX = -14.0, 1.0, -1.0
@@ -47,7 +51,8 @@ def duration_check(
     long_max_s: float | None = None,
     profile: StoryProfile = NORMAL,
 ) -> QcCheck:
-    """Shorts: within bucket +-15 % and <= 179 s. Masters: 8:30 to 15:00 (`long_max_s` for series parts).
+    """Shorts: aim at the bucket +-15 %, kept from half to twice of it (15 to 179 s).
+    Masters: 8:30 to 15:00 (`long_max_s` for series parts).
 
     A profile with its own window (the engine test's tiny model, `ns_studio.text.story_profile`) replaces the
     master's 8:30 to 15:00 and the Short's +-15 % of its bucket; the 179 s a Short may not pass is a platform
@@ -63,12 +68,16 @@ def duration_check(
         share = profile.short_band
         if share is None:
             lo, hi = bucket_s * (1 - BUCKET_TOLERANCE), bucket_s * (1 + BUCKET_TOLERANCE)
-            band = "+-15 %"
+            keep_lo = max(SHORT_MIN_S, bucket_s * SHORT_KEEP_SHARE[0])
+            keep_hi = min(SHORT_MAX_S, bucket_s * SHORT_KEEP_SHARE[1])
+            ok = ok and (keep_lo <= d <= keep_hi or lo <= d <= hi)
+            aim = f"aim {lo:.1f}-{min(hi, SHORT_MAX_S):.1f} s, bucket {bucket_s:.0f} +-15 %"
+            limit = f"{keep_lo:.1f}-{keep_hi:.1f} s ({aim}), {limit}"
         else:
             lo, hi = bucket_s * share[0], bucket_s * share[1]
             band = f"{share[0]:g}-{share[1]:g} x for {profile.mark}"
-        ok = ok and lo <= d <= hi
-        limit = f"{lo:.1f}-{min(hi, SHORT_MAX_S):.1f} s (bucket {bucket_s:.0f} {band}), {limit}"
+            ok = ok and lo <= d <= hi
+            limit = f"{lo:.1f}-{min(hi, SHORT_MAX_S):.1f} s (bucket {bucket_s:.0f} {band}), {limit}"
     return QcCheck(passed=ok, value=round(d, 2), limit=limit)
 
 

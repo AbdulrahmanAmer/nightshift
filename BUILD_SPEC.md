@@ -302,7 +302,7 @@ One job = **one story → one long-form master → 4–6 derived Shorts.** Write
 - `wpm` comes from the pacing option (§17) adjusted by the voice's measured speed (updated after each job from actual audio).
 - Master: `target_minutes` drawn from `long_minutes` (9–14) → `target_words` = the words whose speech **plus the silence the TTS service adds** fill `target_minutes` (`master_budget` in `ns_studio/text/budget.py`, `words_for_seconds` in `ns_common/pacing.py`). The silence is about 0.035 s per word (350 ms per sentence, 700 ms per paragraph), plus 1.2 s before each chapter's cliff line (instead of 0.35 s) and a 1.2 s title card between chapters. Plain `target_minutes × wpm` is **not** used: a 14-minute draw at that count rendered at 15:12. At 155 wpm, 10 min is **1,402 words** and 14 min is **1,970** (9 min = 1,259, 12 min = 1,686). Chapters: 5–7, each `target_words / n_chapters ± 20%`; at 155 wpm that is 5 chapters of about **252–394 words** over 9–14 min (decision D15, §13).
 - **Floor:** rendered master ≥ **8:30**. Planning floor is 9:00 for buffer: `min_words` is the pause-adjusted word count of 9 minutes (1,259 at 155 wpm).
-- After voicing (M10), measured duration < 9:00 → `expand.md` on the shortest chapter (+120–200 words), re-voice that chapter only, re-measure. Max 2 expansions, else the job fails `NS-E305`.
+- After voicing (M10), measured duration < 9:00 → scene edits (`scene_edit.md`) on the shortest chapter (+120–200 words), re-voice that chapter only, re-measure. Max 2 expansions, else the job fails `NS-E305`.
 - Shorts: the `length_bucket` is the whole Short. Hook (≤ 12 words, spoken in ≤ 1.5 s at the front) + body + closing line (≤ 15 words) **equal** the bucket's words; the hook and closing are subtracted from the bucket, not added on top (decision D16, §13). A `shorts_only` Short: `short_budget` counts the bucket's words pause-adjusted (`seconds / (60/wpm + 0.035)`), subtracts the hook and closing words, floors the body at 40 words, and narrows the ±15 % limits so a story at either edge stays within 12 % of the bucket in seconds. A master-derived Short: `short_body_words` = `bucket × wpm / 60` − 12 (hook) − 12 (closing), at least 20. Validator checks measured audio against the bucket ±15%.
 
 ### 7.1 Master (long-form) track
@@ -362,7 +362,7 @@ One job = **one story → one long-form master → 4–6 derived Shorts.** Write
 ### 7.7 QC targets (`qc.json`)
 | Check | Master | Short |
 |---|---|---|
-| `duration` | 8:30 ≤ d ≤ 15:00 | bucket ±15 %, ≤ 179 s |
+| `duration` | 8:30 ≤ d ≤ 15:00 | aim: bucket ±15 %; kept from half to twice the bucket, 15 to 179 s |
 | `loudness` | −14 ± 1 LUFS, TP ≤ −1 dBTP | same |
 | `caption_drift_ms` | ≤ 120 | ≤ 120 |
 | `black_frames` | 0 frames > 0.3 s at ≥ 98 % black | same |
@@ -756,7 +756,7 @@ Every prompt file starts with YAML front-matter `{version: int, thinking: bool, 
 | `long_plan.md` | 5–7 chapters with mini-arcs, cliffs, natural ad-break transitions, per-chapter word budgets | on |
 | `chapter_draft.md` | One chapter, given the plan + summaries of previous chapters + last 2 sentences verbatim | off |
 | `continuity.md` | Whole-story (or pairwise) pass: names, timeline, facts; returns fixes | on |
-| `expand.md` | Lengthen one chapter by N words without changing plot points | off |
+| `scene_edit.md` | Rewrite one marked scene of a text to about N words: an event more, or the same event in fewer words. The text is held in numbered scenes in `working/*.json`; code counts, picks the scene and swaps it in | off |
 | `shorts_select.md` | Pick 4–6 moments that stand alone; return sentence spans + why; sized to buckets | on |
 | `short_hook.md` | 5 standalone hooks + a closing line ("The full story is on the channel" style, varied) per moment | off |
 

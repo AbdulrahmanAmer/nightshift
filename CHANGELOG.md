@@ -18,6 +18,11 @@ All notable changes to Nightshift are recorded here. The format follows
 - `dev/prove.py` works on any PC without naming its tools and its lock.
 
 ### Fixed
+- A story that is too long or too short is fixed one scene at a time in a saved working file, instead of being typed
+  again as a whole; a short chapter gains an event, not filler.
+- A finished Short is kept when its length misses the one planned but is still sensible (half to twice of it).
+- A chapter changed for continuity is brought to its length instead of ending the job.
+- A stopped Short goes on from the drafts it had.
 - The smaller diagnostics zip hides the PC's names, folders and anything shaped like a key.
 - A log file that cannot be written no longer stops a job, and an FFmpeg that hangs ends with a clear error.
 - Videos put back after a database restore keep their originality hash.
