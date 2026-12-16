@@ -42,6 +42,11 @@ All notable changes to Nightshift are recorded here. The format follows
 - The channel's keyword is no longer forced into titles, tags and hashtags of stories it does not fit.
 - A new idea is compared with stories that became a video, not with every idea an unfinished job ever drew.
 - A title no longer shows an internal label such as "i_never".
+- Stories are judged as fiction: only accusations against real people, sexual content with minors, working
+  instructions for harm and hate stop one. Dark events, invented brands and a hook the judge finds bold do not.
+- An opinion about tags, or about a Short standing alone, is a note and no longer ends a finished story's job.
+- A long video with fewer good Short moments than planned keeps the ones it has, after asking once more.
+- A series part or the owner's own script is no longer refused for a worn phrase or a long sentence.
 
 ### Removed
 - `dev/run_services_dev.ps1`, which started the engines with other settings than the product does.

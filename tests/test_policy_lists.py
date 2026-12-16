@@ -23,6 +23,9 @@ def test_unsafe_topics_yaml_shape():
     text = (contracts_dir() / "policy" / "unsafe_topics.yaml").read_text(encoding="utf-8")
     data = yaml.safe_load(text)
     ids = [c["id"] for c in data["categories"]]
-    assert {"real_people", "minors", "graphic_harm", "advice", "fake_news"} <= set(ids)
+    # the hard stops of a fiction channel and nothing else (05-10, 08b-02): each label says what it describes
+    assert ids == ["real_people", "minors", "graphic_harm", "hate"]
+    minors = next(c for c in data["categories"] if c["id"] == "minors")
+    assert "sexual" in minors["label"].lower() and "endanger" not in (minors["label"] + minors["description"])
     for c in data["categories"]:
         assert c["examples"] and c["description"]

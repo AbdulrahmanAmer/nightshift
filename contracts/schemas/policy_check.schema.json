@@ -8,14 +8,6 @@
       "title": "Unsafe Categories",
       "type": "array"
     },
-    "hook_honest": {
-      "title": "Hook Honest",
-      "type": "boolean"
-    },
-    "title_honest": {
-      "title": "Title Honest",
-      "type": "boolean"
-    },
     "standalone": {
       "anyOf": [
         {
@@ -46,8 +38,6 @@
   },
   "required": [
     "unsafe_categories",
-    "hook_honest",
-    "title_honest",
     "standalone",
     "notes"
   ],

@@ -306,7 +306,7 @@ def _moments() -> list[dict]:
 
 
 def test_resolve_moments_sizes_fixture_spans_to_buckets():
-    out = M.resolve_moments(_moments(), _fixture_story(), buckets=[35, 50, 75], wpm=155, count_min=4, count_max=6)
+    out = M.resolve_moments(_moments(), _fixture_story(), buckets=[35, 50, 75], wpm=155, count_max=6)
     assert [(m["chapter"], m["length_bucket"], m["words"]) for m in out] == [
         (1, 35, 75),
         (2, 50, 100),
@@ -322,7 +322,7 @@ def test_resolve_moments_drops_overlaps_unknown_chapters_and_extra():
     overlap = {**base[0], "sentence_start": 17, "sentence_end": 19}
     unknown = {**base[0], "chapter": 9}
     out = M.resolve_moments([base[0], overlap, unknown, *base[1:]], story, buckets=[35, 50, 75], wpm=155,
-                            count_min=4, count_max=4)
+                            count_max=4)
     assert [m["chapter"] for m in out] == [1, 2, 3, 4]
 
 
@@ -330,7 +330,7 @@ def test_resolve_moments_clamps_and_reends_spans_that_miss_the_bucket():
     story = _fixture_story()
     short = {"chapter": 3, "sentence_start": 11, "sentence_end": 12, "length_bucket": 50, "why_standalone": "x"}
     huge = {"chapter": 5, "sentence_start": 0, "sentence_end": 999, "length_bucket": 75, "why_standalone": "y"}
-    out = M.resolve_moments([short, huge], story, buckets=[35, 50, 75], wpm=155, count_min=1, count_max=6)
+    out = M.resolve_moments([short, huge], story, buckets=[35, 50, 75], wpm=155, count_max=6)
     by_ch = {m["chapter"]: m for m in out}
     for m in out:
         target = M.short_body_words(m["length_bucket"], 155)
@@ -339,9 +339,21 @@ def test_resolve_moments_clamps_and_reends_spans_that_miss_the_bucket():
     assert by_ch[5]["sentence_start"] == 0 and by_ch[5]["sentence_end"] <= len(story.chapters[4].sentences) - 1
 
 
-def test_resolve_moments_too_few_is_e303():
+def test_too_few_moments_are_asked_for_once_more_and_then_used(tmp_home: Path, monkeypatch: pytest.MonkeyPatch):
+    """P-10, 04-03: three usable moments of four ended the job, and its retry asked for the same again."""
+    ctx = _master_ctx(monkeypatch, tmp_home, M.MASTER_STAGES[:5])
+    run_job(ctx)
+
+    def picked(*answers: list[dict]) -> list[int]:
+        ctx.services.llm = FakeLlm(FIXTURES_LLM, overrides={"shorts_select": [{"moments": a} for a in answers]})
+        return [m["chapter"] for m in M.select_moments(ctx, _fixture_story(), 155)]
+
+    assert picked(_moments()[:2], _moments()[2:4]) == [1, 2, 3, 4]
+    asked = ctx.services.llm.calls[-1]["user"]
+    assert "You already picked these" in asked and "Pick 2 to" in asked
+    assert picked(_moments()[:2], _moments()[:2]) == [1, 2]  # nothing new: the two good ones are made
     with pytest.raises(NsError) as ei:
-        M.resolve_moments(_moments()[:2], _fixture_story(), buckets=[35, 50, 75], wpm=155, count_min=4, count_max=6)
+        picked([], [])
     assert ei.value.code == "NS-E303"
 
 
@@ -429,14 +441,14 @@ def test_local_models_enforce_spec_constraints():
     policy = parse_policy_check(json.loads((FIXTURES_LLM / "policy_check.json").read_text(encoding="utf-8")), "fixture")
     assert policy.unsafe_categories == [] and policy.standalone is True
     with pytest.raises(ValidationError):
-        PolicyCheckResult.model_validate({"unsafe_categories": [], "hook_honest": True})
+        PolicyCheckResult.model_validate({"unsafe_categories": []})
 
 
 def test_policy_fixture_categories_are_known_ids():
     from ns_studio.text.prompts import unsafe_categories
 
     ids = {c["id"] for c in unsafe_categories()}
-    assert {"real_people", "minors", "graphic_harm", "hate", "advice", "fake_news"} <= ids
+    assert ids == {"real_people", "minors", "graphic_harm", "hate"}
     policy = json.loads((FIXTURES_LLM / "policy_check.json").read_text(encoding="utf-8"))
     assert set(policy["unsafe_categories"]) <= ids
 
@@ -446,9 +458,9 @@ def test_policy_check_prompt_runs_through_call_json(tmp_home: Path):
 
     ctx = make_ctx(tmp_home)
     out = call_json(ctx, "policy_check", story="Story.", title="A title", hook="A hook.", span_text="A span.")
-    assert out["hook_honest"] is True
+    assert out["unsafe_categories"] == []
     call = ctx.services.llm.calls[-1]  # type: ignore[attr-defined]
-    assert call["thinking"] is True and "fake_news:" in call["user"] and "Selected moment" in call["user"]
+    assert call["thinking"] is True and "graphic_harm:" in call["user"] and "Selected moment" in call["user"]
 
 
 def test_models_local_is_a_thin_alias_of_ns_common_models():

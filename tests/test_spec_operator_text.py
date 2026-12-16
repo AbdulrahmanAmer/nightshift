@@ -794,14 +794,14 @@ def test_a_stopped_request_keeps_what_it_owes_whatever_comes_next_and_the_texts_
     assert "that request still owed" in built and "of that request" in built, "the rebuilt bundle"
 
 
-def test_the_content_safety_checklist_is_not_narrower_than_18_3():
-    rules = spec_section("### 18.3")
-    first = next(ln for ln in rules.splitlines() if ln.startswith("- Real, named people"))
-    assert "(living or dead)" in first and "real brands as villains" in first
-    flat = _flat(doc_section(GUIDE, HEADING))
-    assert "no real, named people (living or dead) in any role" in flat
-    assert "no real brands as villains" in flat
-    assert "named people or brands as villains" not in flat
+def test_the_content_safety_checklist_names_the_four_rules_of_18_3():
+    rules = _flat(spec_section("### 18.3"))
+    guide = _flat(doc_section(GUIDE, HEADING))
+    for text in (rules, guide):
+        for part in ("criminal or shameful", "under 18", "instructions for self-harm, weapons or drugs",
+                     "demeans a protected group"):
+            assert part in text, part  # fmt: skip
+    assert "Medical, legal" not in rules and "medical, legal" not in guide
 
 
 def test_section_8_bullet_says_a_derived_short_gets_its_bucket_from_the_plan():

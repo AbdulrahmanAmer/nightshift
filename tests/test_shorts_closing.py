@@ -358,7 +358,7 @@ def test_the_shorts_budget_counts_the_closing_line_the_audio_gets(tmp_home: Path
 
 
 def test_a_closing_line_that_claims_the_story_is_real_is_replaced(tmp_home: Path):
-    for claim in ("This is a true story, follow for more.", "Caught on camera, follow for more."):
+    for claim in ("This is a true story, follow for more.", "This really happened, follow for more."):
         ctx = _hooks_ctx(tmp_home, _all_too_long(claim), [_part(1), _part(2)])
         REGISTRY["hooks"].run(ctx)
         closings = ctx.read_json("closings.json")

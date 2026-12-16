@@ -1,5 +1,5 @@
 ---
-version: 1
+version: 2
 thinking: true
 schema: shorts_select
 ---
@@ -10,6 +10,12 @@ Pick {{ count_min }} to {{ count_max }} moments. Each moment is sized to one of 
 - {{ b.seconds }} seconds: about {{ b.body_words }} words ({{ b.min_words }} to {{ b.max_words }})
 {% endfor %}
 Count words with the numbers given for each sentence.
+{% if taken %}
+You already picked these. Pick other ones that do not overlap them, and keep each within the word limits above:
+{% for t in taken %}
+- chapter {{ t.chapter }}, sentences {{ t.sentence_start }} to {{ t.sentence_end }}
+{% endfor %}
+{% endif %}
 {% for c in chapters %}
 === Chapter {{ c.n }}: {{ c.title }} ===
 {% for s in c.sentences %}

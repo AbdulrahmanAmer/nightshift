@@ -118,11 +118,11 @@ def test_expansion_scans_only_the_new_sentences_on_both_profiles(
     ctx.services.llm = KeepOldLlm(NEUTRAL_EXTRA)
     new = M.expand_chapter(ctx, 1, 40)
     assert "ceiling leaked again" in new.text
-    ctx.services.llm = KeepOldLlm(SECOND_EXTRA + " It was caught on camera.")
+    ctx.services.llm = KeepOldLlm(SECOND_EXTRA + " It is real footage.")
     with pytest.raises(NsError) as ei:
         M.expand_chapter(ctx, 1, 40)
     assert (
-        ei.value.code == "NS-E603" and "caught on camera" in str(ei.value) and "leaked" not in str(ei.value)
+        ei.value.code == "NS-E603" and "real footage" in str(ei.value) and "leaked" not in str(ei.value)
     )
 
 
@@ -344,7 +344,7 @@ def test_the_policy_rules_in_the_prompts_are_the_same_on_both_profiles(tmp_home:
     ctx = _profiled(tmp_home, profile)
     texts = _render_prompts(ctx)
     rules = P.policy_rules_text()
-    assert "Never claim the story is real" in rules and len(P.unsafe_categories()) >= 5
+    assert "Never claim the story is real" in rules and len(P.unsafe_categories()) == 4
     for name, text in texts.items():
         assert "Content rules" in text, name
         assert rules in text, name  # every unsafe-topic label and the "never claim it is real" line, whole

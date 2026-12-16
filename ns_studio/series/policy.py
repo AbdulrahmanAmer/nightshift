@@ -3,7 +3,7 @@
 Runs on concepts, the part map and every script before any writing time or production is spent. The
 deterministic checks (block list, misleading claims) run first; the LLM check is `policy_check.md` through
 `prompts.call_json`, as C5 documented. Codes: NS-E601 unsafe topic, NS-E602 real person/brand/event,
-NS-E603 misleading claim, NS-E604 dishonest title or hook, NS-E607 Short does not stand alone.
+NS-E603 misleading claim, NS-E607 Short does not stand alone.
 """
 
 from __future__ import annotations
@@ -66,8 +66,7 @@ def text_gate(
 ) -> None:
     """Full text gate: block list (E602), claims in `titles` (E603), then the LLM classifier.
 
-    The classifier may answer E602 (category `real_people`), E601 (any other category) or E604 (when a
-    `title` or `hook` was given and it promises what the text does not deliver).
+    The classifier may answer E602 (category `real_people`) or E601 (any other category).
     """
     titles = list(titles)
     entities_gate("\n".join([text, *titles]), what=what)
@@ -78,8 +77,6 @@ def text_gate(
         raise NsError("NS-E602", f"{what}: {res.notes}".strip())
     if res.unsafe_categories:
         raise NsError("NS-E601", f"{what}: {', '.join(res.unsafe_categories)}; {res.notes}".strip())
-    if extra and (not res.hook_honest or not res.title_honest):
-        raise NsError("NS-E604", f"{what}: {res.notes}".strip())
 
 
 def is_standalone(ctx: JobContext, *, story: str, moment: str) -> bool:
