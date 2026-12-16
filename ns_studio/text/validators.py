@@ -112,9 +112,20 @@ def validate_story(
     return [c for c in checks if c is not None]
 
 
+#: Rules of taste. A text that breaks one may be asked for a fix, but it never fails the story or the job.
+STYLE_RULES = frozenset(
+    {"reading_level", "sentence_length", "banned_phrase", "opening_similarity", "cliff_repeat"}
+)
+
+
+def must_fix(violations: list[Violation]) -> list[Violation]:
+    """The violations that make a text unusable: all but the `STYLE_RULES`."""
+    return [v for v in violations if v.rule not in STYLE_RULES]
+
+
 def raise_if(violations: list[Violation]) -> None:
-    """Raise NS-E303 listing every violation; do nothing for an empty list."""
-    if violations:
+    """Raise NS-E303 listing every violation when one of them is no matter of style; else do nothing."""
+    if must_fix(violations):
         raise NsError("NS-E303", "; ".join(f"{v.rule}: {v.detail}" for v in violations))
 
 
