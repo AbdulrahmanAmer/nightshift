@@ -8,7 +8,7 @@
 #
 # What it does, in this order, and what is true when it stops at each point:
 #   1. checks (nothing changed when one fails): ns_common\release_keys.py pins no key yet; the backup folder is not
-#      inside this checkout (the default is %LOCALAPPDATA%\Nightshift\release-key-backup, made readable for the
+#      inside this checkout (the default is %LOCALAPPDATA%\Nightshift release key, made readable for the
 #      current Windows account only; -BackupFolder names another); a backup file already there is a valid one of
 #      this script (a run that stopped earlier: this run goes on from it) or the run stops and never touches it;
 #      Python and gh are there; gh is signed in and names the repository (gh repo view)
@@ -141,12 +141,12 @@ if ($BackupFolder) {
     }
     $BackupFull = (Resolve-Path -LiteralPath $BackupFolder).ProviderPath.TrimEnd("\")
 } else {
-    # no folder named: a folder of this Windows account's own, outside the repository, made readable for that
+    # no folder named: never under LOCALAPPDATA\Nightshift, which an uninstall clears. A folder of this Windows account's own, outside the repository, made readable for that
     # account only (the check below makes sure of it before a key is made)
     if (-not $env:LOCALAPPDATA) {
         Stop-Here "This Windows account has no LOCALAPPDATA folder for the backup key. Name one with -BackupFolder <a folder of your choice>. $Unchanged"
     }
-    $DefaultFolder = Join-Path (Join-Path $env:LOCALAPPDATA "Nightshift") "release-key-backup"
+    $DefaultFolder = Join-Path $env:LOCALAPPDATA "Nightshift release key"
     $BackupFull = $DefaultFolder.TrimEnd("\")
 }
 if (($BackupFull -ieq $RootFull) -or $BackupFull.StartsWith($RootFull + "\", [System.StringComparison]::OrdinalIgnoreCase)) {

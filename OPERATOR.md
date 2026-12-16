@@ -958,7 +958,7 @@ assistant, a chat or a log. By hand, in Windows PowerShell in the repository fol
 
 It makes two key pairs. The **primary** private key goes straight into the repository's GitHub secret
 `NS_RELEASE_SIGNING_KEY` (it is never written to this PC and never shown); the release run signs with it. The
-**backup** private key is saved by the script itself in `%LOCALAPPDATA%\Nightshift\release-key-backup\`, in the
+**backup** private key is saved by the script itself in `%LOCALAPPDATA%\Nightshift release key\`, in the
 file `nightshift-release-backup-key.txt`: a folder outside the repository that only your Windows account can read
 (the script replaces its access list by one rule, your account, and checks it before it makes a key). It is
 written and read back BEFORE the secret is set. `-BackupFolder <folder>` names another folder (it keeps that
@@ -989,7 +989,7 @@ run's summary, and a final tag fails with "The release key is not set up".
 - **The GitHub secret is lost or was replaced by mistake** (the backup file exists): sign the release by hand
   with the backup key, on the PC with the repository:
   `pip install --require-hashes -r dev\sign-requirements.txt`, then
-  `python dev\sign_release.py --key-file %LOCALAPPDATA%\Nightshift\release-key-backup\nightshift-release-backup-key.txt dist\Nightshift-Update-<version>.zip dist\Nightshift-Setup-<version>.zip`,
+  `python dev\sign_release.py --key-file "%LOCALAPPDATA%\Nightshift release key\nightshift-release-backup-key.txt" dist\Nightshift-Update-<version>.zip dist\Nightshift-Setup-<version>.zip`,
   check with `python dev\sign_release.py --check <the two zips>` and upload the two `.sig` files to the release.
   For the release after it, make a new primary key: add its public key to `ns_common\release_keys.py` beside
   the backup key (a version trusts the keys ITS OWN list names, so the new key counts from the version that

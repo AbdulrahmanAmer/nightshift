@@ -67,7 +67,7 @@ class Rig:
     @property
     def default_folder(self) -> Path:
         """Where the script saves the backup when no folder is named: under the LOCALAPPDATA this run is given."""
-        return self.appdata / "Nightshift" / "release-key-backup"
+        return self.appdata / "Nightshift release key"  # not under `Nightshift`: an uninstall clears that
 
     def run(self, *, dry: bool = True, backup: Path | None = None, default: bool = False, extra: tuple[str, ...] = (),
             **env: str) -> subprocess.CompletedProcess[str]:
