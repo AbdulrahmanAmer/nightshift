@@ -1,5 +1,6 @@
 import { useId, useState } from "react";
 import { fmtCompact, fmtNum } from "../lib/format";
+import { chartX, hoverIndex } from "./chartMath";
 
 const smooth = (pts: [number, number][]) => {
   if (pts.length < 2) return "";
@@ -17,19 +18,25 @@ export function ViewsChart({ days, height = 300 }: { days: { date: string; short
   const W = 900, H = height, pl = 44, pr = 28, pt = 16, pb = 28; const iw = W - pl - pr, ih = H - pt - pb;
   const max = Math.max(...days.map((d) => d.shorts), ...days.map((d) => d.long), 1);
   const mag = 10 ** Math.floor(Math.log10(max)); const step = [0.1, 0.2, 0.25, 0.5, 1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => max / s <= 6) || mag; const nice = Math.ceil(max / step) * step; const ticks = Array.from({ length: Math.round(nice / step) + 1 }, (_, i) => i * step);
-  const X = (i: number) => pl + (i / (days.length - 1)) * iw; const Y = (v: number) => pt + ih - (v / nice) * ih;
+  const X = (i: number) => chartX(i, days.length, pl, iw); const Y = (v: number) => pt + ih - (v / nice) * ih;
   const sp = days.map((d, i) => [X(i), Y(d.shorts)] as [number, number]); const lp = days.map((d, i) => [X(i), Y(d.long)] as [number, number]);
   const label = (iso: string) => { const d = new Date(iso + "T12:00:00"); return d.toLocaleDateString("en-GB", { day: "numeric", month: "short" }); };
   return (
     <div className="relative">
       <svg viewBox={`0 0 ${W} ${H}`} className="block h-auto w-full" role="img" aria-label="Views per day over the last 14 days, Shorts and full videos"
-        onMouseLeave={() => setHover(null)} onMouseMove={(e) => { const b = (e.currentTarget as SVGSVGElement).getBoundingClientRect(); const x = ((e.clientX - b.left) / b.width) * W; setHover(Math.max(0, Math.min(days.length - 1, Math.round(((x - pl) / iw) * (days.length - 1))))); }}>
+        onMouseLeave={() => setHover(null)} onMouseMove={(e) => { const b = (e.currentTarget as SVGSVGElement).getBoundingClientRect(); const x = ((e.clientX - b.left) / b.width) * W; setHover(hoverIndex(x, days.length, pl, iw)); }}>
         <defs><linearGradient id={`${id}a`} x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="var(--accent)" stopOpacity="0.28" /><stop offset="1" stopColor="var(--accent)" stopOpacity="0" /></linearGradient></defs>
         {ticks.map((t) => <g key={t}><line x1={pl} x2={W - pr} y1={Y(t)} y2={Y(t)} stroke="var(--line)" /><text x={pl - 10} y={Y(t) + 4} textAnchor="end" fontSize="11" fill="var(--muted)" fontFamily="var(--font-mono)">{fmtCompact(t)}</text></g>)}
-        {days.map((d, i) => (i % 2 === 1 || i === days.length - 1) && i !== days.length - 2 ? <text key={d.date} x={X(i)} y={H - 8} textAnchor={i === days.length - 1 ? "end" : "middle"} fontSize="11" fill="var(--muted)" fontFamily="var(--font-mono)">{label(d.date)}</text> : null)}
-        <path d={`${smooth(sp)} L ${X(days.length - 1)} ${pt + ih} L ${pl} ${pt + ih} Z`} fill={`url(#${id}a)`} />
-        <path d={smooth(sp)} fill="none" stroke="var(--accent)" strokeWidth={2.5} strokeLinecap="round" />
-        <path d={smooth(lp)} fill="none" stroke="var(--text)" strokeWidth={1.5} strokeLinecap="round" />
+        {days.map((d, i) => (i % 2 === 1 || i === days.length - 1) && i !== days.length - 2 ? <text key={d.date} x={X(i)} y={H - 8} textAnchor={i === days.length - 1 && days.length > 1 ? "end" : "middle"} fontSize="11" fill="var(--muted)" fontFamily="var(--font-mono)">{label(d.date)}</text> : null)}
+        {days.length > 1 ? <>
+          <path d={`${smooth(sp)} L ${X(days.length - 1)} ${pt + ih} L ${pl} ${pt + ih} Z`} fill={`url(#${id}a)`} />
+          <path d={smooth(sp)} fill="none" stroke="var(--accent)" strokeWidth={2.5} strokeLinecap="round" />
+          <path d={smooth(lp)} fill="none" stroke="var(--text)" strokeWidth={1.5} strokeLinecap="round" />
+        </> : days.length === 1 ? <>
+          {/* one day has no line to draw: its two values are shown as points */}
+          <circle cx={X(0)} cy={Y(days[0]!.shorts)} r={5} fill="var(--accent)" />
+          <circle cx={X(0)} cy={Y(days[0]!.long)} r={4.5} fill="var(--text)" />
+        </> : null}
         {hover != null && <g><line x1={X(hover)} x2={X(hover)} y1={pt} y2={pt + ih} stroke="var(--line-2)" /><circle cx={X(hover)} cy={Y(days[hover].shorts)} r={4.5} fill="var(--accent)" stroke="var(--card)" strokeWidth={1.5} /><circle cx={X(hover)} cy={Y(days[hover].long)} r={4} fill="var(--text)" stroke="var(--card)" strokeWidth={1.5} /></g>}
       </svg>
       {hover != null && (

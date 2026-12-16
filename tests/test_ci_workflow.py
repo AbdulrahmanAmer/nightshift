@@ -820,3 +820,12 @@ def test_the_ci_concurrency_group_cannot_cancel_another_workflow(ci: dict[str, A
     for other in ("release.yml", "build-qwentts.yml"):
         group = str(load(other)["concurrency"]["group"])
         assert not group.startswith("ci-"), (other, group)
+
+
+def test_the_ui_build_job_runs_the_page_tests_the_shards_must_skip():
+    """The shards have no node_modules: without this step no CI run would ever execute them."""
+    text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    job = text.split("\n  ui-build:", 1)[1].split("\n  # ", 1)[0]
+    assert 'NS_REQUIRE_UI_TESTS: "1"' in job
+    assert "pytest -q tests/test_dashboard_pages_logic.py" in job
+    assert job.index("npm ci") < job.index("test_dashboard_pages_logic.py")
