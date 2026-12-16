@@ -165,3 +165,9 @@ def test_the_pages_follow_the_switch():
     assert "ChannelSwitch" in shell and "choiceOptions(" in shell
     app = (SRC / "lib" / "app.tsx").read_text(encoding="utf-8")
     assert "effectiveChoice(" in app and "loadChoice(" in app
+
+
+def test_the_queue_heading_names_a_channel_only_when_one_is_shown():
+    """With All channels the heading named the first active channel, as if that one were chosen."""
+    queue = (SRC / "pages" / "Queue.tsx").read_text(encoding="utf-8")
+    assert "const owner = chans.length === 1 ? chans[0]!.display_name : undefined;" in queue

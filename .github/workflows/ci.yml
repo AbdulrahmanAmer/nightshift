@@ -396,7 +396,7 @@ jobs:
           NS_REQUIRE_UI_TESTS: "1"
         run: |
           python -m pip install -e ".[dev]"
-          python -m pytest -q tests/test_dashboard_pages_logic.py
+          python -m pytest -q tests/test_dashboard_pages_logic.py tests/test_dashboard_channel_switch.py
       - name: Committed build equals the sources
         if: needs.changes.outputs.docs_only != 'true'
         shell: bash

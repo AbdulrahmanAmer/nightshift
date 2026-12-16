@@ -76,7 +76,7 @@ export default function Queue() {
   const backToAll = channel ? <Button variant="soft" onClick={() => setChannel("")}>Show all channels</Button> : undefined;
   const newest = items.reduce<string | null>((m, x) => (!m || x.created_at > m ? x.created_at : m), null);
   const pending = counts?.pending ?? (tab === "ready" ? items.length : 0);
-  const owner = chans.find((c) => c.status === "active")?.display_name || chans[0]?.display_name;
+  const owner = chans.length === 1 ? chans[0]!.display_name : undefined;  // several shown: the heading names none of them
   // only an enabled nightly task has a next run (Automatic runs on); off shows no countdown and no time
   const scheduled = nightComes(status);
   const nextRun = scheduled ? new Date(status!.next_run!) : null;

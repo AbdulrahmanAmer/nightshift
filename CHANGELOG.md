@@ -8,6 +8,8 @@ All notable changes to Nightshift are recorded here. The format follows
 ## [Unreleased]
 
 ### Added
+- The top bar has a channel switch: all channels, one of them, or a new one. Queue, Library, Create, Results, Channels
+  and the Assistant follow it, and the choice is kept.
 - `dev/bench.py`: a real GPU bench. It runs a checkout on an install's real models and card, on a data folder and
   ports of its own, and `prove` says whether every engine took its turn (docs/DEV_MODE.md).
 - The dashboard's header names what is not real: fake engines, a fake voice, placeholder footage or a test copy.
