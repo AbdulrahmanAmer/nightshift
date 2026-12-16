@@ -48,7 +48,7 @@ trap {
     Exit-NsWithPause ('Nightshift Code stopped: ' + $failure + ' (The step it stopped at is in the newest code-*.log in the logs folder of the Nightshift home.)')
 }
 
-Write-NsLaunchLog 'launcher' ('started: ' + $PSCommandPath + ', pid ' + $PID + ', session ' + (Get-NsOwnSessionId) + ', PowerShell ' + $PSVersionTable.PSVersion)
+Write-NsLaunchLog 'launcher' ('started: ' + $PSCommandPath + ', pid ' + $PID + ', session ' + (Get-NsOwnSessionId) + ', PowerShell ' + $PSVersionTable.PSVersion + ' ' + (Get-NsTimingWords))
 
 $opencode = Join-Path (Get-NsHome) 'bin\opencode\opencode.exe'
 if (-not (Test-Path -LiteralPath $opencode)) {

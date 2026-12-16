@@ -15,7 +15,7 @@ trap {
     Exit-NsWithPause ('The Nightshift launcher stopped: ' + $failure + ' (The step it stopped at is in the newest launch-*.log in the logs folder of the Nightshift home.)')
 }
 
-Write-NsLaunchLog 'launcher' ('started: ' + $PSCommandPath + ', session ' + (Get-NsOwnSessionId) + ', PowerShell ' + $PSVersionTable.PSVersion)
+Write-NsLaunchLog 'launcher' ('started: ' + $PSCommandPath + ', session ' + (Get-NsOwnSessionId) + ', PowerShell ' + $PSVersionTable.PSVersion + ' ' + (Get-NsTimingWords))
 
 # Neither this launcher nor the window host it starts may hold the app folder as its working directory, or
 # `ns update` cannot swap the folder while the dashboard window is open.
@@ -77,7 +77,7 @@ if ((Test-Path -LiteralPath $hostScript) -and ($env:NS_DASHBOARD_NO_HOST -ne '1'
     }
     # Only a clean 0 means the window runs (or an open one was raised). 3 = WebView2 unavailable, anything else
     # is a failure of the host: both fall through to the browser app window.
-    Write-NsLaunchLog 'window' ('the window host ended its start with code ' + $hostCode)
+    Write-NsLaunchLog 'window' ('the window host ended its start with code ' + $hostCode + ' ' + (Get-NsTimingWords))
     if ($hostCode -eq 0) { return }
     if ($hostCode -ne 3) { Write-Host "The Nightshift window stopped with exit code $hostCode; opening the browser app window instead." }
 }

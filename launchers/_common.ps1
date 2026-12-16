@@ -206,6 +206,18 @@ function Get-NsVenvExe {
     return (Join-Path (Get-NsHome) ('venvs\' + $Venv + '\Scripts\' + $Name))
 }
 
+function Get-NsTimingWords {
+    # 08a-09: how long this PowerShell had run when the line was written. A shortcut start that took minutes
+    # (F55: no engine within 120 s, the second start worked) left no line before the launcher's first step, so
+    # nothing said whether the time went before the launcher (PowerShell and its scan, the start script in the
+    # home) or in a step of it. Never throws.
+    try {
+        $age = ((Get-Date) - [System.Diagnostics.Process]::GetCurrentProcess().StartTime).TotalSeconds
+        return '(this PowerShell began ' + ([math]::Max([double]0, [double]$age)).ToString('0.0', [System.Globalization.CultureInfo]::InvariantCulture) + ' s before this line)'
+    }
+    catch { return '(how long this PowerShell has run is unknown)' }
+}
+
 function Write-NsLaunchLog {
     # G-52: one line per launch step, at the end of the day's <home>\logs\launch-<yyyymmdd>.log (plain text, UTF-8
     # without a BOM): local time, this process's id, the level, the launcher script, the step and what it found.
@@ -378,6 +390,7 @@ function Assert-NsVenvsFinished {
     $noHost = $env:NS_DASHBOARD_NO_HOST
     Remove-Item Env:NS_DASHBOARD_NO_HOST -ErrorAction SilentlyContinue
     $ErrorActionPreference = 'Continue'
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()      # 08a-09: a slow check shows in the log
     try {
         $said = @(& $Python -I -S -c $gate (Get-NsAppPath) (Get-NsHome) 2>&1 | ForEach-Object { [string]$_ })
         $gateCode = $LASTEXITCODE
@@ -386,7 +399,7 @@ function Assert-NsVenvsFinished {
         $ErrorActionPreference = $eap
         if ($null -ne $noHost) { $env:NS_DASHBOARD_NO_HOST = $noHost }
     }
-    Write-NsLaunchLog 'gate' ('start check of the Python environments: exit ' + $gateCode + ' ' + (($said -join ' ').Trim()))
+    Write-NsLaunchLog 'gate' ('start check of the Python environments: exit ' + $gateCode + ', took ' + $watch.Elapsed.TotalSeconds.ToString('0.0', [System.Globalization.CultureInfo]::InvariantCulture) + ' s ' + (($said -join ' ').Trim()))
     if ($gateCode -eq 4) { Exit-NsWithPause (($said -join ' ').Trim()) 1 }
 }
 
@@ -417,7 +430,7 @@ function Start-NsSupervisor {
         # the wait ended (an engine that exits at once leaves no window: its console closes with it)
         $script:NsEngineProcess = Start-Process -FilePath $py -ArgumentList $argList -WindowStyle $style -WorkingDirectory (Get-NsHome) -PassThru
         $null = $script:NsEngineProcess.Handle      # without it Windows PowerShell 5.1 cannot read ExitCode later
-        Write-NsLaunchLog 'engine' ('process started: pid ' + $script:NsEngineProcess.Id)
+        Write-NsLaunchLog 'engine' ('process started: pid ' + $script:NsEngineProcess.Id + ' ' + (Get-NsTimingWords))
     }
     finally {
         if ($null -ne $noHost) { $env:NS_DASHBOARD_NO_HOST = $noHost }
@@ -457,7 +470,7 @@ function Wait-NsSupervisor {
     $deadline = $began.AddSeconds($TimeoutSec)
     while ((Get-Date) -lt $deadline) {
         if (Test-NsSupervisor) {
-            Write-NsLaunchLog 'engine' ('answers after ' + [int]((Get-Date) - $began).TotalSeconds + ' s')
+            Write-NsLaunchLog 'engine' ('answers after ' + ((Get-Date) - $began).TotalSeconds.ToString('0.0', [System.Globalization.CultureInfo]::InvariantCulture) + ' s ' + (Get-NsTimingWords))
             return $true
         }
         Start-Sleep -Milliseconds 500
@@ -492,11 +505,14 @@ function Start-NsDashboardService {
     # Ask a running engine to start the dashboard service. An engine left by `ns verify` or the nightly
     # task runs headless and never starts it on its own, so this is needed even when Test-NsSupervisor is true.
     param([int]$TimeoutSec = 120)
+    $began = Get-Date
     try {
         Invoke-NsPost -Path '/warmup' -Body @{ service = 'dashboard' } -TimeoutSec $TimeoutSec | Out-Null
+        Write-NsLaunchLog 'dashboard' ('the engine answered the dashboard start after ' + ((Get-Date) - $began).TotalSeconds.ToString('0.0', [System.Globalization.CultureInfo]::InvariantCulture) + ' s')
         return $true
     }
     catch {
+        Write-NsLaunchLog 'dashboard' ('the engine did not start the dashboard service after ' + ((Get-Date) - $began).TotalSeconds.ToString('0.0', [System.Globalization.CultureInfo]::InvariantCulture) + ' s: ' + $_.Exception.Message) 'ERROR'
         Write-Host ('The engine could not start the dashboard service: ' + $_.Exception.Message)
         return $false
     }
@@ -504,11 +520,12 @@ function Start-NsDashboardService {
 
 function Wait-NsPort {
     param([string]$Url, [int]$TimeoutSec = 60)
-    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    $began = Get-Date
+    $deadline = $began.AddSeconds($TimeoutSec)
     while ((Get-Date) -lt $deadline) {
         try {
             Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec 2 | Out-Null
-            Write-NsLaunchLog 'page' ($Url + ' answers')
+            Write-NsLaunchLog 'page' ($Url + ' answers after ' + ((Get-Date) - $began).TotalSeconds.ToString('0.0', [System.Globalization.CultureInfo]::InvariantCulture) + ' s ' + (Get-NsTimingWords))
             return $true
         }
         catch {
