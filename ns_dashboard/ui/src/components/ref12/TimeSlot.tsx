@@ -1,7 +1,8 @@
 import { AgendaItem, type AgendaEvent } from "./AgendaItem";
 import { DottedRule } from "./DottedRule";
 
-export interface AgendaSlot { time: string; events: AgendaEvent[] }
+/** `id` tells two slots with the same time apart (two channels with one posting window). */
+export interface AgendaSlot { id?: string; time: string; events: AgendaEvent[] }
 
 /** TimeSlot (Planify): md/600 time range followed by a DottedRule to the edge, then its AgendaItems 12 px below. */
 export function TimeSlot({ slot, moreLabel, onMore }: { slot: AgendaSlot; moreLabel: string; onMore?: (id: string) => void }) {

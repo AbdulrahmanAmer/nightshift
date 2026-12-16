@@ -390,3 +390,42 @@ def test_the_server_limits_in_limits_ts_are_the_servers():
     server = (UI.parent / "server.py").read_text(encoding="utf-8")
     for needle in ('query_int(request, "limit", 50)', 'query_int(request, "limit", 100)', 'query_int(request, "limit", 60)'):
         assert needle in server, needle
+
+
+# ---------------------------------------------------------------- 09-21 the posting calendar uses publish_after
+
+def test_a_video_is_placed_on_the_day_it_may_be_published_and_unknown_is_said(tmp_path: Path):
+    got = run_ts(tmp_path, 'import { placement } from "@/lib/calendar";' + """
+const today = new Date(2026, 11, 16, 10, 0, 0);
+console.log(JSON.stringify({
+  later: placement("2026-12-18T21:30:00", today),
+  sameDay: placement("2026-12-16T18:00:00", today),
+  past: placement("2026-12-10T09:00:00", today),
+  anytime: placement(null, today),
+  blank: placement("", today),
+  unknown: placement(undefined, today),
+  junk: placement("not a date", today),
+}));
+""")
+    assert got["later"] == {"day": "2026-12-18", "known": True, "time": "21:30"}
+    assert got["sameDay"] == {"day": "2026-12-16", "known": True, "time": "18:00"}
+    assert got["past"] == {"day": "2026-12-16", "known": True, "time": None}, "a time that has passed is today, with no time to show"
+    assert got["anytime"] == {"day": "2026-12-16", "known": True, "time": None} and got["blank"] == got["anytime"]
+    assert got["unknown"] == {"day": "2026-12-16", "known": False, "time": None}, "what the list did not say is not made into 'any time'"
+    assert got["junk"]["known"] is False
+
+
+def test_two_channels_with_the_same_posting_window_get_different_keys(tmp_path: Path):
+    got = run_ts(tmp_path, 'import { slotKey } from "@/lib/calendar";' + """
+const slots = [{ id: "night-desk", time: "18:00 – 21:00" }, { id: "true-crime", time: "18:00 – 21:00" }, { time: "09:00" }];
+const keys = slots.map((s, i) => slotKey(s, i));
+console.log(JSON.stringify({ keys, unique: new Set(keys).size === keys.length }));
+""")
+    assert got["unique"] is True
+
+
+def test_the_calendar_uses_the_slot_key_and_the_known_publish_time():
+    cal = (SRC / "components" / "ref12" / "CalendarCard.tsx").read_text(encoding="utf-8")
+    queue = (SRC / "pages" / "Queue.tsx").read_text(encoding="utf-8")
+    assert "key={s.time}" not in cal and "slotKey(" in cal
+    assert "placement(" in queue

@@ -12,6 +12,7 @@ import { dayInline, doneWords, MAKES_VIDEO, fmtClock, fmtDay, fmtDur, fmtWhen, k
 import type { ChannelSummary, InterruptedJob, Job, LeftForTime, MorningNote, Output, OutputDetail, Run } from "../lib/types";
 import { cx } from "../ui/kit";
 import { jobNow, jobTitle, ownerWords, visibleEvents } from "../lib/jobWords";
+import { placement } from "../lib/calendar";
 import { capList, moreWords } from "../lib/limits";
 import { queueHash, tabFromQuery } from "../lib/route";
 import { JobError } from "../ui/JobError";
@@ -59,6 +60,8 @@ export default function Queue() {
   // Job history for the events and render cards: loaded again whenever the engine changes state or the running job moves on
   // (its progress or stage), so the bars follow the job instead of freezing at the value read when it started.
   const jobs = useLoad<Job[]>(() => api.get("/jobs"), [status?.engine?.state, status?.job?.job_id, status?.job?.progress, status?.job?.message, status?.queue?.queued], []);
+  // The publish time of the videos opened here (GET /outputs/{id}): the list does not carry it yet, so the calendar knows it only for these.
+  const [publishAt, setPublishAt] = useState<Record<string, string | null>>({});
   const items = tab === "ready" ? list.data.filter(needsOwner) : list.data;
   const o = pickOutput(items, current);
   const counts = status?.outbox;
@@ -93,7 +96,7 @@ export default function Queue() {
 
         {list.error && items.length > 0 && <LoadFailure what="the videos" load={list} kept className={SPAN["6/4"]} />}
         {tab === "ready" && o && !list.loading ? (
-          <Review key={o.output_id} o={o} items={items} tab={tab} onTab={pick} onPick={setCurrent} onChanged={async (next) => { await refresh(); list.reload(); setCurrent(next); }} channelName={channelName} />
+          <Review key={o.output_id} o={o} items={items} tab={tab} onPublishAt={(id, at) => setPublishAt((p) => (id in p && p[id] === at ? p : { ...p, [id]: at }))} onTab={pick} onPick={setCurrent} onChanged={async (next) => { await refresh(); list.reload(); setCurrent(next); }} channelName={channelName} />
         ) : (
           <Card as="section" aria-labelledby="q-list" className={SPAN["6/4"]}>
             <CardHeader id="q-list" title={tab === "ready" ? "Ready to review" : tab === "posted" ? "Approved and posted" : "Rejected"} actions={<QueueTabs tab={tab} onTab={pick} />} />
@@ -107,7 +110,7 @@ export default function Queue() {
         <LastNight className={SPAN["6/4"]} pending={pending} onReview={() => pick("ready")} channelName={channelName} />
         <JobEvents jobs={jobs.data} load={jobs} channelName={channelName} className={SPAN["2/2"]} onReview={() => pick("ready")} />
         <TonightPlan chans={chans} status={status} className={SPAN["2/2"]} />
-        <PostingCalendar chans={chans} ready={tab === "ready" ? items : []} className={SPAN["2/2"]} onOpen={(id) => show("ready", id)} />
+        <PostingCalendar chans={chans} ready={tab === "ready" ? items : []} publishAt={publishAt} className={SPAN["2/2"]} onOpen={(id) => show("ready", id)} />
         <MachineMeters className={cx("self-stretch @min-[1020px]:order-last", SPAN["2/2"])} />
         <RenderJobs jobs={jobs.data} load={jobs} chans={chans} channelName={channelName} className={cx("self-stretch", SPAN["3/2"])} />
         <PromoCard className={cx("self-stretch", SPAN["1/2"])} illustration={<VoiceIllustration />} title="Train a voice" description="Design a narrator from a few words, or clone one from a short sample" ctaLabel="Open Voices" onCta={() => go("#/library?tab=voices")} />
@@ -149,10 +152,11 @@ function ListView({ items, tab, onResume, channelName }: { items: Output[]; tab:
 }
 
 type Prog = Record<string, boolean>;
-function Review({ o, items, tab, onTab, onPick, onChanged, channelName }: { o: Output; items: Output[]; tab: Tab; onTab: (t: Tab) => void; onPick: (id: string) => void; onChanged: (nextId: string | null) => Promise<void>; channelName: (s?: string | null) => string }) {
+function Review({ o, items, tab, onPublishAt, onTab, onPick, onChanged, channelName }: { o: Output; items: Output[]; tab: Tab; onPublishAt: (id: string, at: string | null) => void; onTab: (t: Tab) => void; onPick: (id: string) => void; onChanged: (nextId: string | null) => Promise<void>; channelName: (s?: string | null) => string }) {
   const { toast, confirm, ask, demo } = useApp();
   const detail = useLoad<OutputDetail | null>(() => api.get(`/outputs/${api.enc(o.output_id)}`), [o.output_id], null);
   const d = detail.data;
+  useEffect(() => { if (d) onPublishAt(o.output_id, d.publish_after ?? null); }, [d]); // eslint-disable-line react-hooks/exhaustive-deps
   const [prog, setProg] = useState<Prog>(() => store.get<Prog>("ns-post-" + o.output_id, {}));
   const [url, setUrl] = useState("");
   const [open, setOpen] = useState(false);
@@ -408,7 +412,7 @@ function TonightPlan({ chans, status, className }: { chans: ChannelSummary[]; st
 
 const isoDay = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
-function PostingCalendar({ chans, ready, className, onOpen }: { chans: ChannelSummary[]; ready: Output[]; className?: string; onOpen: (id: string) => void }) {
+function PostingCalendar({ chans, ready, publishAt, className, onOpen }: { chans: ChannelSummary[]; ready: Output[]; publishAt: Record<string, string | null>; className?: string; onOpen: (id: string) => void }) {
   const { go, ask } = useApp();
   const [offset, setOffset] = useState(0);
   const today = new Date(); today.setHours(12, 0, 0, 0);
@@ -418,14 +422,16 @@ function PostingCalendar({ chans, ready, className, onOpen }: { chans: ChannelSu
   });
   const [sel, setSel] = useState(isoDay(today));
   const selected = days.find((d) => d.iso === sel) ? sel : days[0]!.iso;
-  const isToday = selected === isoDay(today);
   const month = new Date(selected + "T12:00:00").toLocaleDateString("en-GB", { month: "long", year: "numeric" });
   const slots: AgendaSlot[] = chans.filter((c) => c.status === "active" && c.publish_window).map((c) => {
-    const mine = isToday ? ready.filter((o) => o.channel === c.slug) : [];
+    // a video sits on the day its publish_after allows; one whose time this page has not read yet sits on today and says so
+    const place = (o: Output) => placement(o.publish_after !== undefined ? o.publish_after : publishAt[o.output_id], today);
+    const mine = ready.filter((o) => o.channel === c.slug && place(o).day === selected);
     return {
+      id: c.slug,
       time: (c.publish_window || "").replace("-", " – "),
       events: mine.length
-        ? mine.map((o) => ({ id: o.output_id, icon: kindIcon(o.kind), title: o.title, time: `${kindLabel(o.kind)} · ${fmtDur(o.duration_s)}${o.profile ? " · Test output, cannot be posted" : ""}`, tag: c.display_name, menu: [{ icon: "play" as const, label: "Open in the review card", onSelect: () => onOpen(o.output_id) }, { icon: "chat" as const, label: "Ask about it", onSelect: () => ask({ page: "queue", output_id: o.output_id }, `Tell me about "${o.title}"`) }] }))
+        ? mine.map((o) => ({ id: o.output_id, icon: kindIcon(o.kind), title: o.title, time: `${kindLabel(o.kind)} · ${fmtDur(o.duration_s)}${place(o).time ? ` · publish after ${place(o).time}` : place(o).known ? "" : " · open it to see when it may be posted"}${o.profile ? " · Test output, cannot be posted" : ""}`, tag: c.display_name, menu: [{ icon: "play" as const, label: "Open in the review card", onSelect: () => onOpen(o.output_id) }, { icon: "chat" as const, label: "Ask about it", onSelect: () => ask({ page: "queue", output_id: o.output_id }, `Tell me about "${o.title}"`) }] }))
         : [{ id: "window-" + c.slug, icon: "calendar" as IconName, title: "Posting window", time: `${c.masters_per_week ?? 1} full video${(c.masters_per_week ?? 1) === 1 ? "" : "s"} a week`, tag: c.display_name, tagTone: "success" as const, menu: [{ icon: "edit" as const, label: "Change the posting window", onSelect: () => go(`#/channels?edit=${encodeURIComponent(c.slug)}`) }] }],
     };
   });
