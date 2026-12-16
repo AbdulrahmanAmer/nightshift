@@ -234,8 +234,8 @@ def test_chapters_critic_revises_each_failing_chapter_once(tmp_home: Path, monke
     ctx = _master_ctx(monkeypatch, tmp_home, M.MASTER_STAGES[:3])
     run_job(ctx)
     text = _chapter_fixture(2)["text"]
-    ctx.services.llm = TextLlm(FIXTURES_LLM, text, overrides={"critic": [BAD_CRITIC, GOOD_CRITIC]})
-    REGISTRY["chapters_critic"].run(ctx)
+    ctx.services.llm = TextLlm(FIXTURES_LLM, text, overrides={"critic": [BAD_CRITIC, GOOD_CRITIC] * 5 + [GOOD_CRITIC]})
+    REGISTRY["chapters_critic"].run(ctx)  # the last answer is for the whole story
     rev = ctx.read_json("story_revised.json")
     assert rev["revisions"] == 5 and all(c["text"] == text.strip() for c in rev["chapters"])
     assert [c["revisions"] for c in ctx.read_json("critic.json")["chapters"]] == [1] * 5
@@ -244,10 +244,11 @@ def test_chapters_critic_revises_each_failing_chapter_once(tmp_home: Path, monke
 def test_chapters_critic_fails_with_e304(tmp_home: Path, monkeypatch: pytest.MonkeyPatch):
     ctx = _master_ctx(monkeypatch, tmp_home, M.MASTER_STAGES[:3])
     run_job(ctx)
-    ctx.services.llm = TextLlm(FIXTURES_LLM, "x", overrides={"critic": BAD_CRITIC})
+    same = _chapter_fixture(2)["text"]
+    ctx.services.llm = TextLlm(FIXTURES_LLM, same, overrides={"critic": BAD_CRITIC})
     with pytest.raises(NsError) as ei:
         REGISTRY["chapters_critic"].run(ctx)
-    assert ei.value.code == "NS-E304" and "chapter 1" in ei.value.detail
+    assert ei.value.code == "NS-E304" and "the whole story" in ei.value.detail
 
 
 def test_chapters_critic_validates_length_e303(tmp_home: Path, monkeypatch: pytest.MonkeyPatch):

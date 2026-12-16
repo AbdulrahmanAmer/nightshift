@@ -8,7 +8,7 @@ You plan short narrated fiction so it holds a listener from the first second to 
 Premise: {{ idea.premise }}
 Twist: {{ idea.twist }}
 Setting: {{ idea.setting }}. Protagonist: {{ idea.protagonist }}.
-Structure: {{ combo.structure }}. Hook style: {{ combo.hook }}. POV/tone: {{ combo.pov_tone }}.
+Structure: {{ meaning(combo.structure) }}. Hook style: {{ meaning(combo.hook) }}. POV/tone: {{ meaning(combo.pov_tone) }}.
 Content rules:
 {{ policy_rules }}
 Total length about {{ budget.words }} words, to be split into {{ budget.parts }} part(s) of roughly {{ budget.words_per_part }} words.

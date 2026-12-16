@@ -311,7 +311,7 @@ One job = **one story → one long-form master → 4–6 derived Shorts.** Write
 | M1 | Ideas (N=8), dedupe vs history (embedding similarity < 0.85); pick one with **chapter potential** | D | `llama` | `idea.json` |
 | M2 | Plan: 5–7 chapters, each with its own mini-arc and a cliff into the next; ad-break-safe transitions; word budget per chapter (§7.0) | D | `llama` | `plan.json` |
 | M3 | Draft **per chapter**, given plan + running summary of previous chapters | D | `llama` | `story.json` |
-| M4 | Critique → revise per chapter (≤ 2 rounds), then a whole-story continuity pass (§16.2); 16 GB profile runs continuity on chapter pairs | D | `llama` | `story.json` |
+| M4 | Critique → revise per chapter (≤ 2 rounds), then the critic reads the whole story and decides, then a whole-story continuity pass (§16.2); 16 GB profile runs continuity on chapter pairs | D | `llama` | `story.json` |
 | M5 | Long-form SEO: title best-of-5 + judge, description, tags; chapter titles (timestamps filled at M13) | D | `llama` | `seo_long.json` |
 | M6 | Visual plan **per beat** (every 2–3 sentences; ≈ 7 s of narration): 3 literal keywords + mood (§7.4 clip budget) | D | `llama` | `visual_plan.json` |
 | M7 | **Shorts selection**: 4–6 self-contained moments identified as `{chapter, sentence_start, sentence_end}` (no timestamps yet), each sized to a length bucket by word count; for each, 5 standalone hooks + judge pick + a closing line pointing to the full story | D | `llama` | `shorts_plan.json` |
@@ -753,7 +753,8 @@ Every prompt file starts with YAML front-matter `{version: int, thinking: bool, 
 | `seo.md` / `long_seo.md` | Per §9.2 / §9.1 and §18.4 | off |
 | `visual_plan.md` | Per beat: 3 literal, filmable stock keywords + mood + whether vertical is needed | off |
 | `policy_check.md` | Classify against `unsafe_topics.yaml` (§18.3), JSON | on |
-| `long_plan.md` | 5–7 chapters with mini-arcs, cliffs, natural ad-break transitions, per-chapter word budgets | on |
+| `long_plan.md` | The story bible (people and what they want, places, facts that never change, plants and payoffs) and 5–7 chapters with a turn, a cliff, natural ad-break transitions and word budgets; every chapter's writer is shown all of it | on |
+| `plan_review.md` | A story editor's problems with that plan, before anything is written; any found are solved in one more planning | on |
 | `chapter_draft.md` | One chapter, given the plan + summaries of previous chapters + last 2 sentences verbatim | off |
 | `continuity.md` | Whole-story (or pairwise) pass: names, timeline, facts; returns fixes | on |
 | `scene_edit.md` | Rewrite one marked scene of a text to about N words: an event more, or the same event in fewer words. The text is held in numbered scenes in `working/*.json`; code counts, picks the scene and swaps it in | off |
@@ -762,7 +763,7 @@ Every prompt file starts with YAML front-matter `{version: int, thinking: bool, 
 
 ### 16.2 Critic rubric (1–10 each)
 Hook · Clarity (understood on one listen) · Pacing (no filler) · Payoff (earned + surprising) · Cliffhangers · Originality (no stock phrases, unlike the exemplars) · Voice fit.
-**Pass (default):** average ≥ 8 and no score < 6, **adjusted by calibration (§16.5)**. Max 2 revisions; otherwise discard and draw a new idea (max 3 ideas per job, else `NS-E304`).
+**Pass (default):** average ≥ 8 and no score < 6, **adjusted by calibration (§16.5)**. A long story passes or fails as a whole: a chapter is judged and rewritten too (its hook only in chapter 1), and goes on in its best version; when the whole story misses the bar, its weakest chapter is rewritten once more. Max 2 revisions; otherwise discard and draw a new idea (max 3 ideas per job, else `NS-E304`).
 
 ### 16.3 Hard validators (code)
 Words per part/chapter within budget ±20 % · banned phrases · no opening line with embedding similarity ≥ 0.9 to the channel's last 50 openings (the story's first line: chapter 1 of a master, the story of a Short-only job; the check is skipped in dev mode, D35) · SEO limits (§9) · reading level grade 5–8 (Flesch-Kincaid via `textstats.py`, configurable) · no sentence > 35 words (spoken rhythm) · no two consecutive chapters ending on the same cliff device. Only a wrong length fails a story. The other rules are matters of style: the text gets one rewrite for them, kept when it still meets the critic's bar, and what remains is a `style_note` in the log.

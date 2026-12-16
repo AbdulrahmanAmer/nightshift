@@ -17,6 +17,11 @@ All notable changes to Nightshift are recorded here. The format follows
 - The dashboard's header names what is not real: fake engines, a fake voice, placeholder footage or a test copy.
 
 ### Changed
+- A long story is planned with its people, places, fixed facts and planted details, and every chapter's writer is
+  shown the whole plan and a good example. An editor reads the plan before anything is written, and its problems are
+  solved in one more planning.
+- The critic decides on the whole story: one weak middle chapter no longer ends the job.
+- The story model is told what a channel's labels mean ("slow burn", "reverse reveal").
 - The card's needs are measured while an engine works, and two models stay on the card together only when their
   measured needs fit; an estimate never counts.
 - A clip job writes its titles beside the selection, so the story model is loaded once.

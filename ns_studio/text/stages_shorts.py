@@ -155,10 +155,11 @@ def now_iso() -> str:
     return datetime.now(UTC).isoformat()
 
 
-def critic_numbers(critique: dict[str, Any]) -> tuple[float, float]:
-    """Average and minimum of the seven rubric scores of a critic answer."""
+def critic_numbers(critique: dict[str, Any], *, leave_out: tuple[str, ...] = ()) -> tuple[float, float]:
+    """Average and minimum of the seven rubric scores of a critic answer; `leave_out` names scores that do not
+    belong to the text (a middle chapter has no hook to judge)."""
     try:
-        scores = [float(critique["scores"][k]) for k in RUBRIC_KEYS]
+        scores = [float(critique["scores"][k]) for k in RUBRIC_KEYS if k not in leave_out]
     except (KeyError, TypeError, ValueError) as e:
         raise NsError("NS-E302", f"critic answer lacks rubric scores: {e}") from e
     return sum(scores) / len(scores), min(scores)

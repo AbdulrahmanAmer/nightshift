@@ -28,6 +28,16 @@
           "minimum": 1,
           "title": "Word Budget",
           "type": "integer"
+        },
+        "when": {
+          "default": "",
+          "title": "When",
+          "type": "string"
+        },
+        "turn": {
+          "default": "",
+          "title": "Turn",
+          "type": "string"
         }
       },
       "required": [
@@ -38,6 +48,103 @@
         "word_budget"
       ],
       "title": "PlanChapter",
+      "type": "object"
+    },
+    "StoryBible": {
+      "additionalProperties": false,
+      "properties": {
+        "cast": {
+          "items": {
+            "$ref": "#/$defs/StoryPerson"
+          },
+          "maxItems": 6,
+          "minItems": 1,
+          "title": "Cast",
+          "type": "array"
+        },
+        "places": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 6,
+          "minItems": 1,
+          "title": "Places",
+          "type": "array"
+        },
+        "rules": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 6,
+          "title": "Rules",
+          "type": "array"
+        },
+        "plants": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/StoryPlant"
+          },
+          "maxItems": 6,
+          "title": "Plants",
+          "type": "array"
+        }
+      },
+      "required": [
+        "cast",
+        "places"
+      ],
+      "title": "StoryBible",
+      "type": "object"
+    },
+    "StoryPerson": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "who": {
+          "title": "Who",
+          "type": "string"
+        },
+        "wants": {
+          "title": "Wants",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "who",
+        "wants"
+      ],
+      "title": "StoryPerson",
+      "type": "object"
+    },
+    "StoryPlant": {
+      "additionalProperties": false,
+      "properties": {
+        "what": {
+          "title": "What",
+          "type": "string"
+        },
+        "planted_in": {
+          "minimum": 1,
+          "title": "Planted In",
+          "type": "integer"
+        },
+        "pays_off_in": {
+          "minimum": 1,
+          "title": "Pays Off In",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "what",
+        "planted_in",
+        "pays_off_in"
+      ],
+      "title": "StoryPlant",
       "type": "object"
     }
   },
@@ -61,6 +168,17 @@
       "minItems": 5,
       "title": "Chapters",
       "type": "array"
+    },
+    "bible": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/StoryBible"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     }
   },
   "required": [

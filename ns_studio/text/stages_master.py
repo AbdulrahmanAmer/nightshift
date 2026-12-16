@@ -22,6 +22,7 @@ from ns_common.models import (
     SeoLong,
     ShortsPlanItem,
     Story,
+    StoryBible,
     StoryChapter,
     VisualBeat,
 )
@@ -30,6 +31,7 @@ from ns_studio.context import JobContext
 from ns_studio.stages import Tenant, register
 from ns_studio.text.budget import (
     SHORT_TOLERANCE,
+    Budget,
     chapter_budget,
     distribute_words,
     moment_limits,
@@ -96,6 +98,23 @@ DEFAULT_CLOSINGS = (
 )
 
 
+NOTE_ALIKE = 0.75  # a last sentence sharing this much with the planner's note is the note, not the story
+
+
+def without_note(text: str, note: str) -> str:
+    """`text` without its last sentence when that sentence is the planner's cliff note in all but a few words
+    (P-05: the writer is told never to copy it and sometimes does)."""
+    sentences = split_sentences(text)
+    if len(sentences) < 2 or not note.strip():
+        return text
+    last = sentences[-1]
+    alike = SequenceMatcher(None, last.lower().split(), note.lower().split(), autojunk=False).ratio()
+    body = text.rstrip()
+    if alike < NOTE_ALIKE or not body.endswith(last):
+        return text
+    return body[: -len(last)].rstrip()
+
+
 def _wpm(ctx: JobContext) -> int:
     return job_wpm(ctx)  # the voice's measured pace when a job has measured it, else the pacing table
 
@@ -136,8 +155,17 @@ def _past_openings(ctx: JobContext) -> list[str]:
     return [r["opening_line"] for r in rows]
 
 
+def plan_text(out: dict[str, Any]) -> str:
+    """A plan answer as the editor and the second planning read it."""
+    keep = ("n", "title", "when", "beats", "turn", "cliff")
+    return json.dumps(
+        {"bible": out.get("bible"), "chapters": [{k: c[k] for k in keep if k in c} for c in out["chapters"]]},
+        ensure_ascii=False, indent=1,
+    )  # fmt: skip
+
+
 class LongPlanStage:
-    """M2: chapters with mini-arcs, cliffs and word budgets."""
+    """M2: the story's bible and its chapters with turns, cliffs and word budgets, read by an editor once."""
 
     name: str = "long_plan"
     tenant: Tenant = "llama"
@@ -147,7 +175,13 @@ class LongPlanStage:
     def run(self, ctx: JobContext) -> None:
         """Write `plan.json` (a `Plan`) and `plan_meta.json` (working title, wpm, planning floor)."""
         mb = job_master_budget(ctx)
-        out = call_json(ctx, "long_plan", idea=ctx.read_json("idea.json"), budget=mb)
+        idea = ctx.read_json("idea.json")
+        out = call_json(ctx, "long_plan", idea=idea, budget=mb)
+        problems = self.review(ctx, idea, out)
+        if problems:
+            # one more planning with the editor's notes; its answer stands (P-03)
+            first = plan_text(out)
+            out = call_json(ctx, "long_plan", idea=idea, budget=mb, previous=first, problems=problems)
         raw = out["chapters"]
         if not 5 <= len(raw) <= 7:
             raise NsError("NS-E302", f"long_plan returned {len(raw)} chapters, expected 5-7")
@@ -161,17 +195,36 @@ class LongPlanStage:
                     "beats": c.get("beats"),
                     "cliff": c.get("cliff"),
                     "word_budget": budgets[i - 1],
+                    "when": c.get("when") or "",
+                    "turn": c.get("turn") or "",
                 },
                 f"long_plan chapter {i}",
             )
             for i, c in enumerate(raw, start=1)
         ]
-        plan = Plan(target_minutes=mb.target_minutes, target_words=mb.target_words, chapters=chapters)
+        bible = parse_model(StoryBible, out["bible"], "long_plan bible") if out.get("bible") else None
+        plan = Plan(
+            target_minutes=mb.target_minutes, target_words=mb.target_words, chapters=chapters, bible=bible
+        )
         ctx.write_json("plan.json", plan.model_dump())
         ctx.write_json(
             "plan_meta.json",
-            {"working_title": str(out["working_title"]).strip(), "wpm": mb.wpm, "min_words": mb.min_words},
-        )
+            {"working_title": str(out["working_title"]).strip(), "wpm": mb.wpm, "min_words": mb.min_words,
+             "review": problems},
+        )  # fmt: skip
+
+    def review(self, ctx: JobContext, idea: dict[str, Any], out: dict[str, Any]) -> list[dict[str, Any]]:
+        """What the story editor finds wrong with the plan. An answer that cannot be read is no reason to
+        stop: the plan then goes on as it is."""
+        try:
+            problems = list(call_json(ctx, "plan_review", idea=idea, plan=plan_text(out))["problems"])
+        except NsError as e:
+            if e.code != "NS-E302":
+                raise
+            ctx.log.warn("plan_review_unreadable", e.detail, code=e.code, job_id=ctx.job_id)
+            return []
+        ctx.log.info("plan_review", problems=[p["problem"] for p in problems], job_id=ctx.job_id)
+        return problems
 
 
 class ChaptersDraftStage:
@@ -226,6 +279,8 @@ class ChaptersDraftStage:
                     ),
                 )
             text = draft.text.strip()
+            if ch.n != plan.chapters[-1].n:
+                text = without_note(text, ch.cliff)
             summaries.append({"n": ch.n, "title": ch.title, "summary": draft.summary.strip()})
             chapters.append({"n": ch.n, "title": ch.title, "text": text, "summary": draft.summary.strip()})
             previous = text
@@ -242,7 +297,11 @@ class ChaptersCriticStage:
     outputs: tuple[str, ...] = ("story_revised.json", "critic.json")
 
     def run(self, ctx: JobContext) -> None:
-        """Write `story_revised.json` and `critic.json`; NS-E304 when a chapter misses the bar twice over.
+        """Write `story_revised.json` and `critic.json`; NS-E304 when the story as a whole misses the bar.
+
+        P-04: a chapter is judged as a chapter (only the first one has a hook to judge), and one that stays
+        under the bar after two rewrites goes on in its best version. Then the whole story is judged
+        (`judge_whole`), which is what a listener hears.
 
         Card story-robust S1, S2: every `revise` is told the chapter's window and its length now. A chapter
         that meets the bar but lies outside its window (after a rewrite, or its first draft) gets a length
@@ -261,16 +320,21 @@ class ChaptersCriticStage:
         profile = profile_of(ctx)
         past = _past_openings(ctx)
         total = len(draft["chapters"])
+        budget_of = {
+            c["n"]: chapter_budget(budgets.get(c["n"], plan.target_words // total), wpm, profile)
+            for c in draft["chapters"]
+        }
         revised: list[dict[str, Any]] = []
         report: list[dict[str, Any]] = []
         revisions_total = 0
         for ch in draft["chapters"]:
             text: str = ch["text"]
-            budget = chapter_budget(budgets.get(ch["n"], plan.target_words // total), wpm, profile)
+            budget = budget_of[ch["n"]]
             revisions = repairs = attempt = 0
             critique: dict[str, Any] = {}
             best: Scored | None = None
             avg = low = 0.0
+            settled = False  # its best version is taken as it is: only its length is still repaired
             # Bounded: every pass breaks, raises, or spends a revision (at most 2) or a repair (at most 2).
             while True:
                 critique = call_json(
@@ -280,10 +344,10 @@ class ChaptersCriticStage:
                     banned=load_banned(),
                     scope=f"chapter {ch['n']} of {total} of a longer story",
                 )
-                avg, low = critic_numbers(critique)
+                avg, low = critic_numbers(critique, leave_out=() if ch["n"] == 1 else ("hook",))
                 ctx.log.info("critic", chapter=ch["n"], avg=avg, low=low, attempt=attempt, job_id=ctx.job_id)
                 attempt += 1
-                if avg >= bar and low >= 6:
+                if settled or (avg >= bar and low >= 6):
                     if in_window(text, budget):
                         break
                     if repairs >= MAX_LENGTH_REPAIRS:
@@ -293,6 +357,7 @@ class ChaptersCriticStage:
                         )  # fmt: skip
                         raise length_failure(text, budget, f"chapter {ch['n']} ", repairs, every)
                     repairs += 1
+                    settled = True  # it met the bar: changing its length does not send it back to rewriting
                     text = repair_length(
                         ctx, text, budget, attempt=repairs, chapter={"n": ch["n"], "title": ch["title"]},
                         beats=beats_of.get(ch["n"], []), log_fields={"chapter": ch["n"]},
@@ -303,8 +368,17 @@ class ChaptersCriticStage:
                     best = this
                 assert best is not None
                 if revisions >= 2:
-                    scores = f"critic avg {best.avg:.1f}, low {best.low:.0f}"
-                    raise NsError("NS-E304", f"chapter {ch['n']}: {scores}, {revisions} revisions")
+                    ctx.log.info("chapter_below_bar", chapter=ch["n"], avg=best.avg, low=best.low,
+                                 job_id=ctx.job_id)  # fmt: skip
+                    text, critique, avg, low, settled = best.text, best.critique, best.avg, best.low, True
+                    if in_window(text, budget):
+                        break
+                    repairs += 1
+                    text = repair_length(
+                        ctx, text, budget, attempt=repairs, chapter={"n": ch["n"], "title": ch["title"]},
+                        beats=beats_of.get(ch["n"], []), log_fields={"chapter": ch["n"]},
+                    )  # fmt: skip
+                    continue
                 # a rewrite that scored worse is dropped: the next one starts from the best version again
                 text = call_text(
                     ctx, "revise", story=best.text, fixes=best.critique["fixes"],
@@ -328,14 +402,52 @@ class ChaptersCriticStage:
             report.append(
                 {"n": ch["n"], "avg": avg, "low": low, "revisions": revisions, "critique": critique}
             )
-        ctx.write_json(
-            "critic.json",
-            {"critic_avg": sum(r["avg"] for r in report) / len(report), "chapters": report},
-        )
+        whole = self.judge_whole(ctx, revised, report, budget_of, beats_of)
+        ctx.write_json("critic.json", {"critic_avg": whole["avg"], "whole": whole, "chapters": report})
         ctx.write_json(
             "story_revised.json",
             {"working_title": draft["working_title"], "chapters": revised, "revisions": revisions_total},
         )
+
+    def judge_whole(
+        self, ctx: JobContext, chapters: list[dict[str, Any]], report: list[dict[str, Any]],
+        budget_of: dict[int, Budget], beats_of: dict[int, list[str]],
+    ) -> dict[str, Any]:  # fmt: skip
+        """The critic reads the whole story. Under the bar, the weakest chapter is rewritten once with what it
+        said (kept only when the whole story scores better with it); still under the bar is NS-E304."""
+        def judge(texts: list[str]) -> Scored:
+            whole = "\n\n".join(texts)
+            critique = call_json(
+                ctx, "critic", story=whole, banned=load_banned(),
+                scope=f"a whole story of {len(texts)} chapters", whole=True,
+            )  # fmt: skip
+            scored = Scored(whole, critique, *critic_numbers(critique))
+            ctx.log.info("critic_whole", avg=scored.avg, low=scored.low, job_id=ctx.job_id)
+            return scored
+
+        bar = ctx.channel.critic_bar
+        texts = [c["text"] for c in chapters]
+        best = judge(texts)
+        if not best.passes(bar):
+            at = min(range(len(report)), key=lambda i: (report[i]["avg"], report[i]["low"]))
+            n, budget = chapters[at]["n"], budget_of[chapters[at]["n"]]
+            text = call_text(
+                ctx, "revise", story=texts[at], fixes=best.critique["fixes"],
+                brief={**story_brief(ctx), "beats": beats_of.get(n, []), "ending": ""},
+                **window_vars(texts[at], budget),
+            ).strip()  # fmt: skip
+            if not in_window(text, budget):
+                text = repair_length(
+                    ctx, text, budget, attempt=1, chapter={"n": n, "title": chapters[at]["title"]},
+                    beats=beats_of.get(n, []), log_fields={"chapter": n},
+                )  # fmt: skip
+            if text != texts[at] and in_window(text, budget):
+                again = judge([*texts[:at], text, *texts[at + 1 :]])
+                if again.better_than(best):
+                    best, chapters[at] = again, {**chapters[at], "text": text}
+        if not best.passes(bar):
+            raise NsError("NS-E304", f"the whole story: critic avg {best.avg:.1f}, low {best.low:.0f}")
+        return {"avg": best.avg, "low": best.low, "critique": best.critique}
 
 
 FLOOR_MAX_EXPANSIONS = 3  # +120..200 words each, tried before the 9:00 floor fails the story
