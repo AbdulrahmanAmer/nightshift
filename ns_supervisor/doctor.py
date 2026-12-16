@@ -42,7 +42,7 @@ from ns_common.models import InstallState, Runtime
 from ns_common.paths import Paths, repo_root
 from ns_common.runtime_read import read_runtime
 from ns_common.uv import find_uv
-from ns_supervisor import launch_reach, modelswap, procs, schedule, schedule_cfg
+from ns_supervisor import launch_reach, modelswap, procs, schedule, schedule_cfg, updater_copy
 from ns_supervisor.childenv import child_env, window_flags
 from ns_supervisor.client import SupervisorClient
 from ns_supervisor.gpu import simulated_mark, smi_source
@@ -374,6 +374,7 @@ def diagnose(
     have_ffmpeg = ffmpeg.available()
     rows.append(("ffmpeg", have_ffmpeg, "on PATH" if have_ffmpeg else "ffmpeg/ffprobe not found"))
     rows.append(launch_reach.doctor_row(paths))
+    rows.append(updater_copy.doctor_row(paths))
     rows.append(task_limit_row(paths))
     rows.append(commands_row(paths))
     rows += stock_key_rows(paths)

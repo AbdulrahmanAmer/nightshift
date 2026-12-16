@@ -435,7 +435,7 @@ def cmd_update(
     if worker:
         def discard_copy() -> None:
             """After a successful relaunch: have a helper delete the venv copy this worker runs from."""
-            updater_copy.discard_own_copy(paths, spawn=update_job.spawn_detached)
+            updater_copy.discard_own_copy(paths, spawn=update_job.spawn_detached, log=log)
 
         code = update_job.run_worker(
             paths, lambda: _apply_update(paths, zip_path, rollback, github, git, channel), log=log,

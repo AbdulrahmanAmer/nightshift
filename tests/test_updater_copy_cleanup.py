@@ -163,4 +163,4 @@ def test_a_failing_cleanup_does_not_change_the_result(tmp_path: Path):
 def test_the_update_command_hands_the_worker_a_cleanup():
     src = (Path(__file__).resolve().parents[1] / "ns_supervisor" / "cli.py").read_text(encoding="utf-8")
     assert "cleanup=discard_copy" in src
-    assert "updater_copy.discard_own_copy(paths, spawn=update_job.spawn_detached)" in src
+    assert "updater_copy.discard_own_copy(paths, spawn=update_job.spawn_detached, log=log)" in src  # T15b
