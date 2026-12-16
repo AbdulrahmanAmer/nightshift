@@ -799,7 +799,8 @@ def copy_from_source(
 ) -> bool:
     """Copy ``dest.name`` from a pre-downloaded folder when its SHA256 matches. True when copied.
 
-    A file with no pinned hash matches on name alone, and on its size when that is known (``size``). A mismatching candidate is ignored (the caller then
+    A file with no pinned hash matches on name alone, and on its size when that is known (``size``). A
+    mismatching candidate is ignored (the caller then
     downloads the file), never copied. The copy itself is ``filesdir.copy_checked``: to ``<file>.copy``,
     hashed while it is written, renamed after the check, removed when Stop is pressed mid-copy.
     """
@@ -1335,7 +1336,8 @@ def run_plan(
                     tell("files_folder_taken", f"{item.name}: taken from {label(root, src)} (SHA256 checked)")
                     return True
             if models_source and (item.kind == "file" or pinned):
-                return copy_from_source(models_source, item.dest, item.sha256, progress=copy_progress, size=item.size)
+                return copy_from_source(
+                    models_source, item.dest, item.sha256, progress=copy_progress, size=item.size)
             return False
 
         try:

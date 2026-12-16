@@ -268,8 +268,8 @@ def test_the_dry_run_names_the_path_entry_and_changes_nothing(tmp_path: Path):
 
 
 def test_delete_data_keeps_the_stories_and_removes_the_internal_folders(tmp_path: Path):
-    """The first dev-mode uninstall left state and tmp under the install folder. Ticking "delete my data" never
-    deletes the owner's written stories (10b-08): both uninstall paths keep them, and the script says so."""
+    """The first dev-mode uninstall left state and tmp under the install folder. Ticking "delete my data"
+    never deletes the owner's written stories (10b-08): both uninstall paths keep them, and say so."""
     home = _make_home(tmp_path)
     proc = _run(home, "-SkipSystem", "-DeleteData")
     assert proc.returncode == 0, proc.stdout + proc.stderr
@@ -280,7 +280,7 @@ def test_delete_data_keeps_the_stories_and_removes_the_internal_folders(tmp_path
 
 
 def test_the_script_and_the_window_delete_the_same_data_folders(tmp_path: Path):
-    """10b-08: one list. The window's `DATA_DIRS` (its sizes, its result) is the script's `-DeleteData` list."""
+    """10b-08: one list. The window's `DATA_DIRS` is the script's `-DeleteData` list."""
     import re
 
     from installer.stage2.web import uninstall

@@ -92,7 +92,8 @@ def test_a_process_setup_did_not_start_is_left_alone(tree, tmp_path: Path):
 
 def test_a_normal_run_still_returns_its_output_and_exit_code():
     res = SubprocessRunner(stop=threading.Event()).run(
-        [sys.executable, "-c", "import sys; print('out'); print('err', file=sys.stderr); sys.exit(3)"], timeout=30)
+        [sys.executable, "-c", "import sys; print('out'); print('err', file=sys.stderr); sys.exit(3)"],
+        timeout=30)
     assert (res.returncode, res.stdout.strip(), res.stderr.strip()) == (3, "out", "err")
 
 

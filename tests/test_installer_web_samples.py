@@ -95,7 +95,7 @@ def test_a_failing_voice_command_ends_in_the_warning_ns_w403(tmp_path: Path):
         assert e.code == "NS-W403" and "voice sample" in e.detail and "test render" in e.detail
     else:
         raise AssertionError("expected NS-W403")
-    assert ctx.flag("samples") == "failed" and not step.check(ctx)     # a failed attempt is tried again (10a-05)
+    assert ctx.flag("samples") == "failed" and not step.check(ctx)     # tried again (10a-05)
 
 
 # ---- 10a-08: the sample video is named for what it proves
@@ -113,7 +113,8 @@ def test_the_sample_video_is_named_an_encoder_check_everywhere_the_owner_reads_i
     title, what = preflight.copy_for("NS-W403")
     assert "encoder check" in title.lower() and "story" not in title.lower()
     assert V01Samples.title == "Encoder check and voice sample"
-    copy = _json.loads((root / "installer" / "stage2" / "web" / "operator_copy.json").read_text(encoding="utf-8"))
+    operator = root / "installer" / "stage2" / "web" / "operator_copy.json"
+    copy = _json.loads(operator.read_text(encoding="utf-8"))
     assert "encoder" in copy["NS-W403"]["title"].lower()
 
 

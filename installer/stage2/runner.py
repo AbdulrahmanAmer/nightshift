@@ -21,7 +21,6 @@ from ns_common.avblock import blocked_hint, is_blocked_error
 from ns_common.testguard import refuse_machine_writes, refuse_task_scheduler
 from ns_supervisor.childenv import window_flags
 
-
 #: How often a running command is looked at for Stop and for its time limit.
 POLL_S = 0.25
 #: How long the output of a killed command is waited for (its pipes close when the tree is gone).
@@ -178,7 +177,7 @@ class SubprocessRunner:
 
     @staticmethod
     def _end(proc: subprocess.Popen[str]) -> tuple[str, str]:
-        """Kill the tree of ``proc`` and collect what it wrote; never waits on a pipe for more than DRAIN_S."""
+        """Kill the tree of ``proc`` and collect what it wrote; waits on a pipe for DRAIN_S at most."""
         kill_tree(proc)
         try:
             out, err = proc.communicate(timeout=DRAIN_S)

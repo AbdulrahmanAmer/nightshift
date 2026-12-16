@@ -115,16 +115,19 @@ class EngineProcess:
         """End the process now (the console is closing), and the tools it started (``ns tune``, ``ns verify``
         and the llama-server below them): Popen.kill alone leaves those running (10a-13). Only the tree of
         the wizard process this handle started."""
-        if sys.platform == "win32" and self._proc is not None:
+        proc = self._proc
+        if proc is None:
+            return
+        if sys.platform == "win32":
             try:
                 subprocess.run(
-                    ["taskkill", "/PID", str(self._proc.pid), "/T", "/F"], capture_output=True, timeout=20,
+                    ["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, timeout=20,
                     check=False, creationflags=subprocess.CREATE_NO_WINDOW,
                 )
             except (OSError, subprocess.SubprocessError, AttributeError):
                 pass
         try:
-            self._proc.kill()
+            proc.kill()
         except (OSError, AttributeError):
             pass
 

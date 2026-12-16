@@ -170,7 +170,8 @@ def test_a_listed_warning_is_shown_as_a_warning_and_the_step_stays_repeatable(tm
     """10a-05: the step ends with a warning: setup goes on, but the step is not "done" and runs again."""
     ui = StatusUi()
     ctx = make_test_context(tmp_path, ui=ui)
-    step = Probe("a", fail_times=1, error=make_error("NS-W106", "D: is a hard disk"), warning_codes=("NS-W106",))
+    error = make_error("NS-W106", "D: is a hard disk")
+    step = Probe("a", fail_times=1, error=error, warning_codes=("NS-W106",))
     assert Wizard(ctx, [step, Probe("b")]).run() == 0
     assert ("NS-W106", "D: is a hard disk") in ctx.warnings
     assert status(ctx) == {"a": "pending", "b": "done"}

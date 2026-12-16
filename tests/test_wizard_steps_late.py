@@ -412,8 +412,10 @@ def test_s08_a_failing_exit_with_no_failing_check_is_not_a_pass(tmp_path: Path):
 
 
 def test_s08_a_check_that_measured_nothing_is_not_called_ok(tmp_path: Path):
-    rows = [{"name": n, "passed": True, "value": "n/a" if n == names.VRAM_IDLE else 1} for n in names.QUICK_CHECKS]
-    runner = FakeRunner(tmp_path / "d", results={"ns verify --quick": RunResult(0, json.dumps({"checks": rows}))})
+    rows = [{"name": n, "passed": True, "value": "n/a" if n == names.VRAM_IDLE else 1}
+            for n in names.QUICK_CHECKS]
+    said = RunResult(0, json.dumps({"checks": rows}))
+    runner = FakeRunner(tmp_path / "d", results={"ns verify --quick": said})
     ctx = resolved(tmp_path / "c", runner=runner)
     S08Smoke().run(ctx)
     table = dict(map(tuple, ctx.ui.tables[0][1]))
@@ -627,7 +629,7 @@ def test_s09_a_scheduler_that_gave_no_answer_is_not_called_installed(tmp_path: P
     """10a-14: a repair that asked for nothing, and `ns schedule install` did not answer: not "installed"."""
     app = launcher_app(tmp_path, [])
     runner = FakeRunner(tmp_path / "desktop", results={
-        "ns schedule install --time 03:00 --setup again": RunResult(1, "", "the task service did not answer")})
+        "ns schedule install --time 03:00 --setup again": RunResult(1, "", "the service did not answer")})
     ctx = make_test_context(
         tmp_path, raw_answers=example_answers(), resolve=True, app_path=app, runner=runner
     )
@@ -635,7 +637,7 @@ def test_s09_a_scheduler_that_gave_no_answer_is_not_called_installed(tmp_path: P
     step = S09ShortcutsScheduler()
     step.run(ctx)
     assert ctx.flag("schedule") == "unchecked" and ctx.flag("schedule") != "installed"
-    assert "not checked (the task service did not answer)" in ctx.ui.text
+    assert "not checked (the service did not answer)" in ctx.ui.text
     step.verify(ctx)                                     # a state setup can stand on: no blocker
 
 

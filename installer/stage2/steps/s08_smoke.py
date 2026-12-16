@@ -183,7 +183,7 @@ HANDLED_PREFIXES = (names.LLAMA_PREFIX, names.EMBED_PREFIX, names.TTS_PREFIX, na
 
 
 def unhandled_failures(rows: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
-    """The failed checks no fallback of this step answers (``supervisor.status``, ``vram.idle``, any new one)."""
+    """The failed checks no fallback here answers (``supervisor.status``, ``vram.idle``, any new one)."""
     return [r for r in rows or [] if not r.get("passed")
             and not str(r.get("name", "")).lower().startswith(HANDLED_PREFIXES)]
 

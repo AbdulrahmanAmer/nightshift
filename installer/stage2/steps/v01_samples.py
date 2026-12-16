@@ -1,4 +1,4 @@
-"""v01_samples: a spoken sample and a short encoder check render for the setup window's Verify screen (component C1).
+"""v01_samples: a spoken sample and a short encoder check render for the setup window (component C1).
 
 The render is an ENCODER CHECK, and the window says so: it runs with stand-in story, voice and footage, so it
 proves that FFmpeg and the video encoder (NVENC or libx264) make a video, and nothing about the story model,
@@ -87,8 +87,8 @@ class V01Samples(Step):
     def _render(self, ctx: StepContext, out: Path) -> str | None:
         if ctx.simulate:
             return None                     # no encoder in CI; the window shows its "not made" note
-        ctx.ui.say("The sample video checks the video encoder only: its story, voice and footage are stand-ins, "
-                   "so it does not test the story model, the narrator or your footage.")
+        ctx.ui.say("The sample video checks the video encoder only: its story, voice and footage are "
+                   "stand-ins, so it does not test the story model, the narrator or your footage.")
         ans = ctx.ensure_answers()
         scratch = out / "home"
         shutil.rmtree(scratch, ignore_errors=True)

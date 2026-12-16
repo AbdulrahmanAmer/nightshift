@@ -18,7 +18,7 @@ def source(*parts: str) -> str:
     return SRC.joinpath(*parts).read_text(encoding="utf-8")
 
 
-# ---------------------------------------------------------------------------------- 10b-05: the fake installer
+# --------------------------------------------------------------------------------- 10b-05: the fake installer
 def test_a_reply_from_a_server_never_switches_the_window_to_the_fake_installer():
     hook = source("api", "useSetup.tsx")
     assert "loadDemoApi()" in hook                     # the demo is still there for ?demo / ?screen
@@ -63,7 +63,7 @@ def test_every_choice_the_server_refuses_after_setup_started_is_disabled_then():
         closing = page.rfind("</Frozen>", 0, at)
         line_start = page.rfind("\n", 0, at)
         on_the_line = page[line_start:page.index("\n", at)]
-        assert (opening > closing) or "disabled={locked}" in on_the_line, f"{needle} stays editable when locked"
+        assert (opening > closing) or "disabled={locked}" in on_the_line, f"{needle} is editable when locked"
     assert "function Frozen(" in page and "<fieldset disabled={locked}" in page
 
 
@@ -73,7 +73,7 @@ def test_a_key_that_could_not_be_checked_does_not_block_install():
     assert '"idle" | "checking" | "ok" | "bad" | "unchecked"' in page
     block = page[page.index("const keyBlocking"):page.index("const valid")]
     assert "keys[k].status === \"bad\"" in block and "unchecked" not in block.split("return")[1]
-    assert "keys[k].status !== \"ok\"" not in block, "any status but ok (including 'could not check') blocked Install"
+    assert "keys[k].status !== \"ok\"" not in block, "every status but ok blocked Install"
     catch = page[page.index("const checkKey"):page.index("const install")]
     assert 'status: "unchecked"' in catch and "Setup could not check the key\", checked: val" not in catch
     assert 'status: "bad", message: "Setup could not check the key"' not in catch

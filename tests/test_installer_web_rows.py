@@ -157,8 +157,9 @@ def test_the_overall_time_left_never_jumps_up_by_more_than_a_fifth_between_polls
 def test_the_whisper_and_pytorch_voice_rows_show_where_their_download_stands(tmp_path: Path):
     """10a-07: these files are written in a folder of their own (a model folder under models/whisper, the
     repository folder under models/tts/hf), which the resume rows did not look in."""
-    whisper = rows.make_row({"key": "whisper", "label": "Caption timing", "file": "faster-distil-whisper-large-v3",
-                             "group": "models", "via": "download", "bytes": None})
+    whisper = rows.make_row({
+        "key": "whisper", "label": "Caption timing", "file": "faster-distil-whisper-large-v3",
+        "group": "models", "via": "download", "bytes": None})
     assert rows.part_state(tmp_path, whisper) == (0, False)
     wdir = tmp_path / "models" / "whisper" / "distil-large-v3"
     wdir.mkdir(parents=True)

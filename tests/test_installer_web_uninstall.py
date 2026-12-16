@@ -287,7 +287,7 @@ def test_the_window_names_the_stories_it_keeps_and_does_not_count_them_as_data(t
     (home / "stories" / "tale.md").write_bytes(b"x" * 9000)
     app = uninstall.UninstallApp(APP, home, popen=lambda argv, **kw: FakeProc(""), env_var=lambda name: None,
                                  deferred=lambda h: True)
-    assert app.view()["data"]["bytes"] == 730                         # the outbox and the data folder, not the stories
+    assert app.view()["data"]["bytes"] == 730                         # outbox and data, not the stories
     assert any("stories" in line for line in uninstall.stays_on_pc(home))
 
     def popen(argv, **kw):
@@ -302,5 +302,6 @@ def test_the_window_names_the_stories_it_keeps_and_does_not_count_them_as_data(t
         time.sleep(0.02)
     kept = app.view()["result"]["kept"]
     assert {"label": "Your written stories", "path": str(home / "stories")} in kept
-    copy = (Path(__file__).resolve().parents[1] / "installer" / "ui" / "src" / "copy.ts").read_text(encoding="utf-8")
+    copy_ts = Path(__file__).resolve().parents[1] / "installer" / "ui" / "src" / "copy.ts"
+    copy = copy_ts.read_text(encoding="utf-8")
     assert "stories" in copy.split("deleteDataHint:")[1].split("\n")[0]

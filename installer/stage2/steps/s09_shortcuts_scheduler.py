@@ -224,7 +224,7 @@ class S09ShortcutsScheduler(Step):
         if ctx.flag("schedule") not in SCHEDULE_FLAGS or ctx.flag("aumid") is None:
             return False
         if ctx.flag("schedule") == "unchecked":
-            return False            # Windows was not asked, or did not answer: the next run asks again (10a-14)
+            return False            # Windows did not answer: the next run asks again (10a-14)
         # INSTALL.cmd over an older install copies the program to <home>\app: the shortcuts and the task
         # still point at the folder the zip was extracted to (which the owner may delete) until s09 re-runs.
         if ctx.flag("shortcuts_app") != str(ctx.app_path):
@@ -517,8 +517,8 @@ class S09ShortcutsScheduler(Step):
             # what is known is said: a first install's yes was not carried out (NS-W206); in every other case
             # nothing was asked of Windows, so what it had is unchanged, whatever that is.
             wanted = first and nightly is True
-            # "installed" is only said of an answer that was read (10a-14): without one the state is "unchecked"
-            # (nothing was asked of Windows, so what it had is unchanged) and the line is said as a warning
+            # "installed" is only said of an answer that was read (10a-14): without one the state is
+            # "unchecked" (nothing was asked of Windows, so what it had is unchanged); the line is a warning
             ctx.set_flag("schedule", "failed" if wanted else "unchecked")
             ctx.log.warn("schedule_failed", f"exit {res.returncode}: {res.text[-300:]}")
             detail = res.text.strip()[-200:] or "ns schedule install gave no answer"

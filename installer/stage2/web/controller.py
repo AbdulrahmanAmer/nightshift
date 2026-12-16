@@ -250,7 +250,7 @@ class ActionFailed(Exception):
 
 
 def dashboard_answers(url: str = "http://127.0.0.1:8100") -> bool:
-    """True when the Nightshift dashboard answers on its port: ``GET /api/health`` says 200 and ``{"ok": true}``.
+    """True when the Nightshift dashboard answers on its port: ``GET /api/health`` says 200, ``{"ok": true}``.
 
     Any other program on the port (a 404, a page that answers 200 to every path) is not the dashboard
     (10a-16): the Done screen's "Opening the dashboard" is only true of this answer.
@@ -2238,8 +2238,8 @@ class SetupController:
         sizes = {g["id"]: g for g in state["plan"]["groups"]}
         llm = next((i for i in sizes["models"]["items"] if i["label"].startswith("Story model")), None)
 
-        # What the Done screen says is installed is what arrived (10a-10): a model row counts when its file was
-        # verified or downloaded (status "done", the bytes it has), not when it was planned.
+        # What the Done screen says is installed is what arrived (10a-10): a model row counts when its file
+        # was verified or downloaded (status "done", the bytes it has), not when it was planned.
         arrived = {r["key"]: r for r in state["downloads"]["items"] if r["status"] == "done"}
 
         def gb(n: float | None) -> str:
@@ -2258,7 +2258,8 @@ class SetupController:
 
         items = sizes["models"]["items"]
         voices = [i for i in items if i["label"].startswith("Voice")]
-        rest = [i for i in items if i["label"] in ("Story memory", "Caption timing", "Face finder for Clipper")]
+        small = ("Story memory", "Caption timing", "Face finder for Clipper")
+        rest = [i for i in items if i["label"] in small]
         code_step = next((st["status"] for st in state["steps"] if st["id"] == "s05_opencode_prewarm"), None)
         wants_code = bool(answers.get("installCode", True))
         installed = [

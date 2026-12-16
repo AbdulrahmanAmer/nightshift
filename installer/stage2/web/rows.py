@@ -177,7 +177,8 @@ def part_state(home: Path, row: dict[str, Any]) -> tuple[int, bool]:
     name = row.get("file")
     if not name or row["via"] not in ("download", "copy"):
         return 0, False
-    name = FOLDER_ROWS.get(row.get("key"), name)
+    key = str(row.get("key"))
+    leaf = FOLDER_ROWS.get(key) or str(name)
     bases = [home / rel for rel in DEST_DIRS]
     for rel in NESTED_DIRS:
         top = home / rel
@@ -185,11 +186,11 @@ def part_state(home: Path, row: dict[str, Any]) -> tuple[int, bool]:
             bases += [d for d in sorted(top.rglob("*")) if d.is_dir()]
     for base in bases:
         # a marker counts only while the file it vouches for is still there with the size and mtime it had
-        if (base / f"{name}.ok").is_file() and marker_matches(base / name):
-            siblings = FOLDER_SIBLINGS.get(row.get("key"), ())
+        if (base / f"{leaf}.ok").is_file() and marker_matches(base / leaf):
+            siblings = FOLDER_SIBLINGS.get(key, ())
             whole = all(marker_matches(base / other) for other in siblings)
-            return (base / name).stat().st_size, whole
-        part = base / f"{name}.part"
+            return (base / leaf).stat().st_size, whole
+        part = base / f"{leaf}.part"
         if part.is_file():
             return part.stat().st_size, False
     return 0, False

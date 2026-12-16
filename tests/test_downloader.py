@@ -251,8 +251,8 @@ def test_the_item_with_a_size_carries_it_to_the_copy(tmp_path: Path):
     src = tmp_path / "usb"
     src.mkdir()
     (src / "custom.gguf").write_bytes(b"wrong size")
-    item = dl.DownloadItem(name="custom", url="https://x.test/custom.gguf", dest=tmp_path / "h" / "custom.gguf",
-                           size=len(DATA))
+    item = dl.DownloadItem(
+        name="custom", url="https://x.test/custom.gguf", dest=tmp_path / "h" / "custom.gguf", size=len(DATA))
     res = dl.run_plan([item], client=make_client(), models_source=src)
     assert res.copied == [] and res.downloaded == ["custom"]
     assert (tmp_path / "h" / "custom.gguf").read_bytes() == DATA
