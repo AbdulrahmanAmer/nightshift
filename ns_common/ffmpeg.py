@@ -178,7 +178,7 @@ def run(
     return proc
 
 
-#: Longest one `ffprobe` of a file may take. It reads headers; a call that takes minutes is a stuck disk or share.
+#: Longest one `ffprobe` of a file may take. It reads headers: minutes means a stuck disk or share.
 PROBE_TIMEOUT_S = 120
 
 

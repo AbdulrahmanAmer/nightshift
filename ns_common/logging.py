@@ -59,8 +59,8 @@ class NsLogger:
 
     def _append(self, target: Path, line: str) -> None:
         """Add a line to the day's file. A file that cannot be written (another program holds it, the disk is
-        full) loses this line and does not stop the caller: a log line is never a reason for a job to fail. The
-        first failure is said on stderr, once, until a write works again."""
+        full) loses this line and does not stop the caller: a log line is never a reason for a job to fail.
+        The first failure is said on stderr, once, until a write works again."""
         try:
             with target.open("a", encoding="utf-8") as fh:
                 fh.write(line + "\n")

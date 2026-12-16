@@ -32,7 +32,8 @@ def _tracked() -> list[str]:
     done = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=False)
     if done.returncode != 0:
         pytest.skip("not a git checkout")
-    return [p for p in done.stdout.splitlines() if not p.endswith((".lock", ".png", ".ico", ".woff2", ".zip"))]
+    skipped = (".lock", ".png", ".ico", ".woff2", ".zip")
+    return [p for p in done.stdout.splitlines() if not p.endswith(skipped)]
 
 
 def _hits(word: str, allowed: tuple[str, ...]) -> list[str]:

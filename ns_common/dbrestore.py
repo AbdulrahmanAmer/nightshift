@@ -1294,9 +1294,10 @@ def insert_videos(db: Any, rows: list[tuple[Any, ...]]) -> list[str]:
 
 def find_videos(paths: Paths, db: Any, since: float | None) -> dict[str, Any]:
     """D8, reading only: each job folder whose `outbox/manifest.json` is newer than `since` (every one when
-    None) gives its items as `outputs` rows (`rows`, status `pending`, from the item's sheet `.json`, the hash from the originality index) when
-    the database has no row of that id. An item whose sheet cannot be read is counted (`unreadable`); one
-    whose video is no longer where the manifest says (rejected, moved) is counted (`gone`)."""
+    None) gives its items as `outputs` rows (`rows`, status `pending`, from the item's sheet `.json`; the hash
+    from the originality index) when the database has no row of that id. An item whose sheet cannot be read
+    is counted (`unreadable`); one whose video is no longer where the manifest says (rejected, moved) is
+    counted (`gone`)."""
     from ns_common.models import Metadata
 
     rows: list[tuple[Any, ...]] = []

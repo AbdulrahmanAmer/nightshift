@@ -1862,7 +1862,7 @@ def test_the_smaller_diagnostics_zip_hides_this_pcs_names_and_keys_in_the_logs(t
         assert private not in every, (private, every)
     assert '"user": "<user>"' in text and '"host": "<pc>"' in text, text
     assert "<profile>" in text and "<home>" in text and "***" in text, text
-    # ordinary words stay readable: the user's name in a sentence, a longer word that starts with the PC's name
+    # ordinary words stay readable: the user's name in a sentence, a word that starts with the PC's name
     assert "Quill7 wrote a story about a QUILL-DESKTOP clock." in text, text
     assert "redact" in notes.lower() or "hidden" in notes.lower(), notes
     assert not list((home / "run").glob("diagnostics-*")), "the staging folder was left"
