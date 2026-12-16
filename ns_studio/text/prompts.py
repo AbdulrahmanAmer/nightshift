@@ -12,7 +12,7 @@ import yaml
 from pydantic import BaseModel, ValidationError
 
 from ns_common.errors import NsError
-from ns_common.models import ClipPlanItem, Idea, Part, PolicyCheckResult, Seo, VisualBeat
+from ns_common.models import ClipPlanItem, Idea, PolicyCheckResult, Seo, VisualBeat
 from ns_common.paths import Paths, contracts_dir, repo_root
 from ns_studio.context import JobContext
 from ns_studio.text.exemplars import load_exemplars
@@ -80,9 +80,20 @@ PROMPT_SCHEMAS: dict[str, dict[str, Any]] = {
         "properties": {"scores": SCORES, "fixes": _arr({"type": "string"}), "verdict": {"type": "string"}},
         "required": ["scores", "fixes"],
     },
+    # What the model is asked for: the code works out the number, hook, word count and seconds of each part
+    # itself (`SplitStage`), so it is not asked for them (08b-08). `cliffhanger` is read by the voice stage.
     "split": {
         "type": "object",
-        "properties": {"parts": _arr(Part.model_json_schema(), minItems=1)},
+        "properties": {
+            "parts": _arr(
+                {
+                    "type": "object",
+                    "properties": {"text": {"type": "string"}, "cliffhanger": {"type": "boolean"}},
+                    "required": ["text", "cliffhanger"],
+                },
+                minItems=1,
+            )
+        },
         "required": ["parts"],
     },
     "hook": {

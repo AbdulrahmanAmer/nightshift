@@ -824,7 +824,7 @@ class SplitStage:
             part = Part(
                 n=i,
                 text=text,
-                hook=p.get("hook") or split_sentences(text)[0],
+                hook=split_sentences(text)[0],
                 word_count=max(1, word_count(text)),
                 est_seconds=max(0.01, est_seconds(text, budget.wpm)),
                 cliffhanger=bool(p.get("cliffhanger", False)),
