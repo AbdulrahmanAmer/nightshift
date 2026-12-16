@@ -66,7 +66,17 @@ def claim_dir(path_for: Callable[[str], Path]) -> Callable[[str], None]:
 # does not alter a database made by an older schema.sql, so `migrate()` adds what is missing.
 _ADDED_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
     "sources": (("rights_confirmed", "INTEGER NOT NULL DEFAULT 0"), ("title", "TEXT")),
-    "ideas": (("status", "TEXT NOT NULL DEFAULT 'new'"), ("title", "TEXT"), ("source", "TEXT")),
+    "ideas": (
+        ("status", "TEXT NOT NULL DEFAULT 'new'"),
+        ("title", "TEXT"),
+        ("source", "TEXT"),
+        # 08b-01: the fields the story needs (`Idea`); NULL in every row made before them
+        ("setting", "TEXT"),
+        ("protagonist", "TEXT"),
+        ("keywords", "TEXT"),
+        ("why_chapters", "TEXT"),
+        ("updated_at", "TEXT"),
+    ),
     "outputs": (("profile", "TEXT"),),  # H-8b: 'tiny_story' for a video made on an engine-test install
 }
 

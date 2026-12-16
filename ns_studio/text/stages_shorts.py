@@ -309,19 +309,17 @@ def set_idea_aside(ctx: JobContext, row: Any, why: str) -> dict[str, Any]:
     Returns the record (idea id, title, category, reason). The row is changed only while it is still
     `approved` (never claimed by this or another job), so a second call changes nothing.
     """
-    cols = set(row.keys())
-    title = str((row["title"] if "title" in cols else "") or "").strip() or str(row["premise"])[:80]
+    title = str(row["title"] or "").strip() or str(row["premise"])[:80]
     category, reason = _split_reason(why)
     aside = {"idea_id": row["idea_id"], "title": title, "category": category, "reason": reason}
     # The record first: a kill between the two leaves the idea `approved` (checked again on a Retry), never
     # `new` with no record, which would let a Retry of a hand-started job write a story of its own instead.
     kept = _set_aside(ctx)
     ctx.write_json(SET_ASIDE_FILE, [*[a for a in kept if a.get("idea_id") != row["idea_id"]], aside])
-    sets, params = "status='new', used=0, job_id=NULL", []
-    if "updated_at" in cols:
-        sets, params = sets + ", updated_at=?", [now_iso()]
     ctx.db.execute(
-        f"update ideas set {sets} where idea_id=? and status='approved'", (*params, row["idea_id"])
+        "update ideas set status='new', used=0, job_id=NULL, updated_at=?"
+        " where idea_id=? and status='approved'",
+        (now_iso(), row["idea_id"]),
     )
     ctx.log.warn(
         "idea_set_aside",
@@ -365,21 +363,18 @@ def draw_banked_idea(ctx: JobContext, row: Any = None) -> dict[str, Any] | None:
     """Claim the oldest owner-approved idea of the channel (idea bank, spec 20.2) or return None.
 
     `row` is that idea's row when the caller has already read it (and checked it). The row becomes
-    `status='used'`, `used=1` and carries this job id. Columns the shared schema does not have yet
-    (`setting`, `protagonist`, `keywords`, `updated_at`; CR-C9-6) are read and written only when the
-    database has them. A row claimed by another run in the meantime counts as not found.
+    `status='used'`, `used=1` and carries this job id. A row claimed by another run in the meantime counts as
+    not found.
     """
     row = row if row is not None else _banked_row(ctx)
     if row is None:
         return None
     idea = banked_idea(ctx, row)
     blob = row["embedding"] or to_blob(ctx.services.embed.embed([idea["premise"]])[0])
-    cols = set(row.keys())
-    sets, params = "status='used', used=1, job_id=?, embedding=?", [ctx.job_id, blob]
-    if "updated_at" in cols:
-        sets, params = sets + ", updated_at=?", [*params, now_iso()]
     claimed = ctx.db.execute(
-        f"update ideas set {sets} where idea_id=? and status='approved'", (*params, row["idea_id"])
+        "update ideas set status='used', used=1, job_id=?, embedding=?, updated_at=?"
+        " where idea_id=? and status='approved'",
+        (ctx.job_id, blob, now_iso(), row["idea_id"]),
     )
     if claimed.rowcount != 1:
         return None
@@ -388,11 +383,14 @@ def draw_banked_idea(ctx: JobContext, row: Any = None) -> dict[str, Any] | None:
 
 
 def banked_idea(ctx: JobContext, row: Any) -> dict[str, Any]:
-    """The `Idea` of an `ideas` row of the bank (the keywords fall back to the channel's seed keywords)."""
-    cols = set(row.keys())
+    """The `Idea` of an `ideas` row of the bank (the keywords fall back to the channel's seed keywords).
+
+    A row made before the story fields existed has NULL in them: empty setting and protagonist, the channel's
+    keywords, as before.
+    """
 
     def text(name: str) -> str:
-        return str(row[name] or "").strip() if name in cols else ""
+        return str(row[name] or "").strip()
 
     keywords: list[str] = []
     if text("keywords"):
@@ -412,6 +410,7 @@ def banked_idea(ctx: JobContext, row: Any) -> dict[str, Any]:
             "setting": text("setting"),
             "protagonist": text("protagonist"),
             "keywords": keywords,
+            "why_chapters": text("why_chapters"),
         },
         "approved idea",
     ).model_dump()
