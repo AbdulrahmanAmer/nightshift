@@ -15,6 +15,7 @@ from ns_studio.context import JobContext, owner_script_of
 from ns_studio.media.job_formats import prepare_job_formats
 from ns_studio.nightclock import job_line
 from ns_studio.pause import require_not_paused
+from ns_studio.retry import Tries
 from ns_studio.stages import REGISTRY, Stage, StageState, Tenant, inputs_hash, needs_embed, run_stage
 from ns_studio.text.story_profile import note_job
 
@@ -293,38 +294,57 @@ def run_job(ctx: JobContext, *, resume: bool = True, dry_run: bool = False) -> l
         for tenant, group in groupby(stages, key=_tenant_of):
             group_list = list(group)
             held = False
+
+            def let_go(service: Tenant = tenant) -> None:
+                if service == "whisper":  # free the weights before the lock goes to the next tenant
+                    ctx.services.transcriber.unload()
+                ctx.services.acquirer.release(service, owner)  # type: ignore[arg-type]
+
             try:
                 for i, st in enumerate(group_list):
                     # A stage a resume skips needs no service (card footage-robust F4, C3: a redo from `clips`
                     # loaded the story model for 21 s and started the voice service for nothing). The tenant
                     # is acquired before the first stage of the group that will really run, and only then.
                     runs = not will_skip(ctx, st, force=not resume)
-                    if tenant is not None and runs and not held:
-                        # Before the graphics card is asked for: a job paused between two groups must not make
-                        # the engine swap tenants and load a model it will not use (the check before every
-                        # stage, below, stays: the wait for the card can take hours, and a pause may come).
-                        not_paused(st.name)
-                        rest = [s.name for s in group_list[i:]]
-                        wait = _wait_cap(ctx, [s.name for s in stages], rest, tenant)
-                        with _timed(ctx, tenant, st.name, wait):
-                            alias = "story" if tenant == "llama" else None
-                            ctx.services.acquirer.acquire(tenant, owner, model_alias=alias, **wait)  # type: ignore[arg-type]
-                        held = True
-                    if needs_embed(st) and runs:
-                        not_paused(st.name)  # likewise before the embed service is started for this stage
-                    with embed_lease(ctx, st, owner) if runs else nullcontext():
-                        # The check no route gets past: immediately before EVERY stage, after any wait for the
-                        # GPU or the embed lease (up to hours); a pause waits for the stage under way only.
-                        # Raising here releases the tenant in the `finally` below, so a held job keeps no
-                        # lease. (The night's time check is inside `run_stage`, once it knows the stage runs.)
-                        not_paused(st.name)
-                        run_stage(ctx, st, force=not resume)
+                    tries = Tries(ctx, st.name)
+                    while True:
+                        try:
+                            if tenant is not None and runs and not held:
+                                # Before the graphics card is asked for: a job paused between two groups must
+                                # not make the engine swap tenants and load a model it will not use (the check
+                                # before every stage, below, stays: the wait for the card can take hours, and
+                                # a pause may come).
+                                not_paused(st.name)
+                                rest = [s.name for s in group_list[i:]]
+                                wait = _wait_cap(ctx, [s.name for s in stages], rest, tenant)
+                                with _timed(ctx, tenant, st.name, wait):
+                                    alias = "story" if tenant == "llama" else None
+                                    ctx.services.acquirer.acquire(tenant, owner, model_alias=alias, **wait)  # type: ignore[arg-type]
+                                held = True
+                            if needs_embed(st) and runs:
+                                not_paused(st.name)  # likewise before the embed service is started for it
+                            with embed_lease(ctx, st, owner) if runs else nullcontext():
+                                # The check no route gets past: immediately before EVERY stage, after any wait
+                                # for the GPU or the embed lease (up to hours); a pause waits for the stage
+                                # under way only. Raising here releases the tenant in the `finally` below, so
+                                # a held job keeps no lease. (The night's time check is inside `run_stage`,
+                                # once it knows the stage runs.)
+                                not_paused(st.name)
+                                run_stage(ctx, st, force=not resume)
+                            break
+                        except NsError as e:
+                            # A passing cause (the network, an engine that restarts): the same stage is tried
+                            # again after a pause and goes on from what it saved. The card is free meanwhile,
+                            # and asking for it again is what starts a model that died.
+                            if held and tries.worth(e):
+                                let_go()
+                                held = False
+                            if not tries.again(e):
+                                raise
                     ran.append(st.name)
             finally:
-                if tenant == "whisper" and held:  # free the weights before the lock goes to the next tenant
-                    ctx.services.transcriber.unload()
                 if held:
-                    ctx.services.acquirer.release(tenant, owner)  # type: ignore[arg-type]
+                    let_go()
     return ran
 
 
