@@ -15,6 +15,8 @@ from typing import Any
 TEST_SWITCHES = ("dev_mode", "fake_footage", "tiny_story", "fake_gpu")
 #: Top-level keys the page does not edit as engine flags.
 HIDDEN = ("profile", "supervisor_port", *TEST_SWITCHES)
+#: Dotted keys that are no setting: what manifest.json says of the model in use, copied by setup and updates.
+MODEL_FACTS = ("llama.model", "llama.projector_path")
 
 
 def flatten(data: dict[str, Any], prefix: str = "") -> dict[str, Any]:
@@ -24,6 +26,8 @@ def flatten(data: dict[str, Any], prefix: str = "") -> dict[str, Any]:
         if not prefix and key in HIDDEN:
             continue
         name = f"{prefix}{key}"
+        if name in MODEL_FACTS:
+            continue
         if isinstance(value, dict):
             out.update(flatten(value, f"{name}."))
         elif isinstance(value, str | int | float | bool):

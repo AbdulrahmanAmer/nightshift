@@ -512,3 +512,82 @@ def test_the_nights_estimates_forget_the_former_models_times(tmp_path: Path, onl
     ship(inst, entry(NORTH))
     modelswap.adopt(inst.paths, inst.app, lambda s: None)
     assert counted() == ([900, 5000], [50, 60], [80])
+
+
+# --------------------------------------------------------------------- what the owner and the partner read
+def test_the_install_reports_name_the_model_and_its_flags(tmp_path: Path) -> None:
+    """10a-15: file, size and flags; never the folder (it may hold the owner's name)."""
+    from installer.stage2.diagzip import write_console_install_report
+    from installer.stage2.web.report import llm_row
+
+    inst = north_install(tmp_path)
+    runtime = json.loads(inst.paths.runtime_file.read_text(encoding="utf-8"))
+    row = llm_row(runtime)
+    assert row is not None and (row["file"], row["bytes"], row["flags"]["ctx"]) == (NORTH["file"], SIZE, 8192)
+    assert llm_row({}) is None
+    out = write_console_install_report(inst.paths, outcome="done", version="0.1.0")
+    assert out is not None and json.loads(out.read_text(encoding="utf-8"))["llm"] == row
+
+
+def test_the_dashboard_names_the_size_of_the_installed_model_and_offers_the_new_one(tmp_home: Path) -> None:
+    """07-04: "9 GB" was written in the code; `language` could not be asked for."""
+    from ns_dashboard import runtime_flags
+    from tests.test_dashboard_review_fixes import make
+
+    dash, state = make(tmp_home)
+    rt = Runtime.default("gpu")
+    use_model(rt, manifest_model(SOUTH), state.paths.models_llm)
+    save_runtime(state.paths, rt)
+    assert dash.engine._label("llama") == "the language model"      # the file is not there: no size is said
+    state.paths.models_llm.mkdir(parents=True, exist_ok=True)
+    (state.paths.models_llm / SOUTH["file"]).write_bytes(content(SOUTH["file"]))
+    assert dash.engine._label("llama") == "the language model (2.0 KB)"
+    flags = runtime_flags.flatten(rt.model_dump(mode="json"))
+    assert "llama.flags.ctx" in flags and not [k for k in flags if k.startswith("llama.model.")]
+
+    assert "language" not in dash.library.models_state()
+    state.adapters.update.owed_model = "another model"  # type: ignore[attr-defined]
+    assert dash.library.models_state()["language"] == {"state": "owed", "message": "another model"}
+
+
+def test_stage_1_reads_the_memory_and_the_card_from_the_manifest(tmp_path: Path) -> None:
+    """10b-03: 15 GB, 15000 MB and 31 GB were constants of the script."""
+    from tests import test_installer_stage1 as s1
+
+    if s1.PS is None:
+        pytest.skip("PowerShell not available")
+    man = json.loads((repo_root() / "manifest.json").read_text(encoding="utf-8"))
+    gpu = man["profiles"]["gpu"]
+    gpu["llm"]["model"] = {"min_ram_gb": 8, "min_vram_mb": 7500}
+    gpu["llm_balanced"]["model"] = {"min_ram_gb": 24}
+    app = tmp_path / "app"
+    app.mkdir()
+    (app / "manifest.json").write_text(json.dumps(man), encoding="utf-8")
+
+    def rows(root: Path, ram: int, vram: int) -> tuple[dict[str, Any], dict[str, Any]]:
+        probe = s1._probe(tmp_path, ram_gb=ram, vram_mb=vram)
+        s = s1._summary(s1._run("-FakeProbe", str(probe), app=root))
+        return s1._row(s, "ram"), s1._row(s, "gpu")
+
+    ram, card = rows(app, 23, 8000)
+    assert (ram["status"], card["status"]) == ("ok", "ok")
+    assert "8 GB" in json.dumps(ram) and "Balanced model available" in json.dumps(ram)
+    assert "NVIDIA RTX GPU, 8 GB" in json.dumps(card)
+    ram, card = rows(repo_root(), 30, 14999)      # the present manifest: as before
+    assert card["status"] == "warn" and "NVIDIA RTX GPU, 16 GB" in json.dumps(card)
+    assert ram["status"] == "ok" and "Small model tier only" in json.dumps(ram)
+    ram, card = rows(repo_root(), 31, 15000)
+    assert card["status"] == "ok" and "Balanced and Best models available" in json.dumps(ram)
+    assert "Memory, 16 GB minimum" in json.dumps(ram)
+
+
+def test_every_model_of_the_manifest_leaves_room_for_the_longest_request() -> None:
+    """The Code program's first request needs `MIN_CODE_CONTEXT` (10b-14): a model set below it would leave
+    the launcher refusing to start."""
+    from installer.stage2.steps.s07_configs import MIN_CODE_CONTEXT
+
+    man = load_manifest(repo_root() / "manifest.json")
+    for tier in story_model.TIERS:
+        facts = story_model.entry(man.profiles["gpu"], "gpu", tier).model
+        flags = facts.flags or Runtime.default("gpu").llama.flags
+        assert min(flags.ctx, facts.fit_ctx or flags.ctx) >= MIN_CODE_CONTEXT, tier

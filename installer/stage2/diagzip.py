@@ -16,6 +16,7 @@ import zipfile
 from functools import partial
 from pathlib import Path
 
+from installer.stage2.web.report import llm_row
 from ns_common.atomic import (
     copy_atomic,
     read_text_retry,
@@ -52,6 +53,14 @@ def _step_row(st: object) -> dict[str, object]:
     if done and text:
         out["note"] = text
     return out
+
+
+def _runtime_settings(paths: Paths) -> dict[str, object]:
+    try:
+        raw = json.loads(read_text_retry(paths.runtime_file, "utf-8-sig"))
+    except (OSError, ValueError):
+        return {}
+    return raw if isinstance(raw, dict) else {}
 
 
 def write_console_install_report(
@@ -93,6 +102,7 @@ def write_console_install_report(
         "last_error": last_error,
         # designed or cloned voices that did not speak in the setup test (s08): the voice, why, the way out
         "voice_warnings": _voice_warnings(paths),
+        "llm": llm_row(_runtime_settings(paths)),
         "answers": answers,
     }
     try:

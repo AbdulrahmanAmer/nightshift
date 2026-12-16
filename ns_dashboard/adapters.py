@@ -178,6 +178,10 @@ class UpdateAdapter(Protocol):
         """Why this install cannot get the model `name` (the detail of NS-E122), or None when it can."""
         ...
 
+    def model_owed(self) -> str:
+        """What to say while this install still uses the former version's language model, else ""."""
+        ...
+
     def get_model(self, name: str, on_line: Callable[[str], None] = ...) -> tuple[int, str]:
         """Download the model `name` (blocks); progress lines go to `on_line`. Returns (code, last line)."""
         ...

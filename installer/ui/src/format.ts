@@ -83,8 +83,8 @@ export function estimateFor(bytes: number): { downloadMin: number; installMin: n
   return { downloadMin, installMin, label };
 }
 
-/** Video memory a 16 GB card has left for context: 16 GB minus the file minus 0.6 GB of runtime (the same rule as plan.vram_left_gb). */
-export const vramLeftGb = (bytes: number): number => Math.round((16 - bytes / 1e9 - 0.6) * 10) / 10;
+/** Video memory the card has left for context: its size in whole GB (16 when it was not read) minus the file minus 0.6 GB of runtime (the same rule as plan.vram_left_gb). */
+export const vramLeftGb = (bytes: number, vramMb?: number | null): number => Math.round(((vramMb ? Math.round(vramMb / 1024) : 16) - bytes / 1e9 - 0.6) * 10) / 10;
 
 export const MAX_HOME_LEN = 120;
 const RESERVED_NAMES = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;

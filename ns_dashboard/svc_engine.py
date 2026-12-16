@@ -17,7 +17,7 @@ from ns_common.commandline import render
 from ns_common.config import load_install_state, load_runtime
 from ns_common.errors import NsError
 from ns_common.models import GpuStatus, StatusGpuWait
-from ns_common.sizes import gb_value
+from ns_common.sizes import gb_value, size_text
 from ns_dashboard.errors import ApiError, SupervisorUnavailable
 from ns_dashboard.events import iter_sse
 from ns_dashboard.state import (
@@ -33,7 +33,7 @@ from ns_studio import ownership
 #: GPU owner names that are Nightshift's own (a foreign holder such as `opencode` has none of these prefixes).
 NIGHTSHIFT_OWNERS = ("studio:", "dashboard:", "workshop:")
 SERVICE_LABELS = {
-    "llama": "the language model (LLM, 9 GB)",
+    "llama": "the language model",
     "tts": "the voice engine",
     "whisper": "speech recognition",
     "embed": "the search model",
@@ -139,7 +139,7 @@ class EngineService:
         elif starting:
             loading_service = starting[0]
             state = "loading"
-            detail = f"Loading {SERVICE_LABELS.get(loading_service, loading_service)}..."
+            detail = f"Loading {self._label(loading_service)}..."
             elapsed = int(now - self.s.loading_since[loading_service])
         elif running is not None:
             state, detail = "working", running.message or "Working"
@@ -343,6 +343,16 @@ class EngineService:
                 hint="Press Mark all read again; if it keeps failing, make a help file in Settings.",
             ) from e
         return {"ok": True, "removed": removed, "left": len(notify.read_notes(self.s.paths))}
+
+    def _label(self, service: str) -> str:
+        """The service in words, the language model with the size of the file this install loads (07-04)."""
+        words = SERVICE_LABELS.get(service, service)
+        if service != "llama":
+            return words
+        try:
+            return f"{words} ({size_text(Path(load_runtime(self.s.paths).llama.model_path).stat().st_size)})"
+        except (NsError, OSError, ValueError):      # no such file, or runtime.json cannot be read
+            return words
 
     # --- commands ---
     def check_warmup(self, service: str | None) -> str:

@@ -142,7 +142,7 @@ export default function Settings() {
     catch (e: any) { toast(e instanceof ApiError && e.code === "models_unavailable" ? `Getting the ${label} from here is not available yet. Run the installer's model step again with it ticked` : e.message, e instanceof ApiError && e.code === "models_unavailable" ? "warn" : "bad"); }
   };
   const [warming, setWarming] = useState(false);
-  const warmUp = async () => { setWarming(true); try { await api.post("/engine/warmup", { service: "llama" }); toast("The language model is starting. It is ready in about a minute", "ok"); } catch (e: any) { toast(e.message, "bad"); } setWarming(false); };
+  const warmUp = async () => { setWarming(true); try { await api.post("/engine/warmup", { service: "llama" }); toast("The language model is starting. The Engine card shows when it is ready", "ok"); } catch (e: any) { toast(e.message, "bad"); } setWarming(false); };
   const stopAll = async () => {
     const ok = await confirm({ title: "Stop everything?", body: "This stops the models and cancels the job that is running. Videos already finished stay in the Queue", ok: "Stop all", danger: true });
     if (!ok) return; try { await api.post("/engine/stop_all"); toast("Everything is stopped", "ok"); } catch (e: any) { toast(e.message, "bad"); }
@@ -285,13 +285,14 @@ export default function Settings() {
               ))}
             </div>
             <div className="mt-3 flex flex-wrap items-center gap-2">
-              {([["voicedesign", "voice design model"], ["story_llm", "story model"]] as const).map(([name, label]) => (
+              {([["voicedesign", "voice design model"], ["story_llm", "story model"], ...(models.data.language ? [["language", "new language model"] as const] : [])] as const).map(([name, label]) => (
                 <Button key={name} size="sm" variant="soft" leadingIcon="download" disabled={models.data[name]?.state === "running"} onClick={() => getModel(name, label)}>
                   {models.data[name]?.state === "running" ? `Getting the ${label}` : `Get ${label}`}
                 </Button>
               ))}
-              {Object.entries(models.data).filter(([, m]) => m.state !== "running").map(([k, m]) => <span key={k} className={cx("text-ds-2xs", m.state === "failed" ? "text-ds-danger" : "text-ds-success-ink")}>{k}: {m.state === "done" ? "ready" : m.message || "failed"}</span>)}
+              {Object.entries(models.data).filter(([, m]) => m.state !== "running" && m.state !== "owed").map(([k, m]) => <span key={k} className={cx("text-ds-2xs", m.state === "failed" ? "text-ds-danger" : "text-ds-success-ink")}>{k}: {m.state === "done" ? "ready" : m.message || "failed"}</span>)}
             </div>
+            {models.data.language?.state === "owed" && <p className="mt-2 text-ds-sm text-ds-text-2">{models.data.language.message}</p>}
             {unlocked && <div className="pt-4"><Button onClick={async () => { const f = Object.fromEntries(Object.entries(flags).map(([k, v]) => [k, v !== "" && !isNaN(Number(v)) ? Number(v) : v])); if (await put({ flags: f, unlock: true }, "Engine settings saved")) setUnlocked(false); }}>Save engine settings</Button></div>}
             <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
               <h3 className="text-ds-md font-semibold">Recent log</h3>
