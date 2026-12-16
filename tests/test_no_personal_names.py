@@ -6,6 +6,7 @@ are listed by name below: a new file that spells it fails here instead of copyin
 
 from __future__ import annotations
 
+import re
 import subprocess
 from pathlib import Path
 
@@ -45,7 +46,7 @@ def _hits(word: str, allowed: tuple[str, ...]) -> list[str]:
             text = (ROOT / name).read_text(encoding="utf-8", errors="ignore")
         except OSError:
             continue
-        if word.lower() in text.lower():
+        if re.search(rf"\b{re.escape(word)}\b", text, re.IGNORECASE):  # a whole word: "abdomen" is none
             found.append(name)
     return found
 

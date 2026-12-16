@@ -7,7 +7,8 @@
 #
 # What it does, in this order, and what is true when it stops at each point:
 #   1. checks (nothing changed when one fails): ns_common\release_keys.py pins no key yet; the backup folder
-#      exists, is not inside this checkout and holds no backup key file yet; Python and gh are there; gh is signed in and names the repository (gh repo view)
+#      exists, is not inside this checkout and holds no backup key file yet; Python and gh are there; gh is signed in
+#      and names the repository (gh repo view)
 #   2. makes two Ed25519 private keys in memory (32 random bytes each) and asks dev\sign_release.py
 #      --public-key for their public halves (the private key goes to it on stdin, never as an argument)
 #   3. gives the PRIMARY private key to `gh secret set NS_RELEASE_SIGNING_KEY` on stdin: it is never written
