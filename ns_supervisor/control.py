@@ -6,6 +6,7 @@ import json
 import subprocess
 import time
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -108,6 +109,14 @@ def wait_gone(
     return left
 
 
+@dataclass
+class StopReport:
+    """What `stop_report` did: the lines for the console and what is still running (empty: it worked)."""
+
+    lines: list[str] = field(default_factory=list)
+    failed: list[str] = field(default_factory=list)
+
+
 def stop(
     paths: Paths,
     client: SupervisorClient,
@@ -119,7 +128,25 @@ def stop(
     holders: Callable[[], list[Any]] | None = None,
     say: Callable[[str], None] | None = None,
 ) -> list[str]:
-    """Stop the engine; returns report lines for the console.
+    """Stop the engine; returns report lines for the console (`stop_report` also says whether it worked)."""
+    return stop_report(
+        paths, client, kill=kill, identify=identify, wait_s=wait_s, exit_wait_s=exit_wait_s, holders=holders,
+        say=say,
+    ).lines
+
+
+def stop_report(
+    paths: Paths,
+    client: SupervisorClient,
+    *,
+    kill: Callable[[int], None] = procs.kill_tree,
+    identify: Callable[[int], str | None] = image_name,
+    wait_s: float = 45,
+    exit_wait_s: float = ENGINE_EXIT_WAIT_S,
+    holders: Callable[[], list[Any]] | None = None,
+    say: Callable[[str], None] | None = None,
+) -> StopReport:
+    """Stop the engine; the report lines for the console and what is still running afterwards.
 
     D-46: when the engine answers, or does not answer but its own processes still run (one that closed its
     port and never exited holds `run/supervisor.lock`), this is `stopping.stop_nightshift`: what is ours is
@@ -130,20 +157,23 @@ def stop(
     """
     if client.is_up() or stopping.engine_lives(paths):
         done = stopping.stop_nightshift(paths, client, holders=holders, say=say)
-        lines = list(done.lines)
+        report = StopReport(list(done.lines), list(done.not_ended))
         if done.not_ended:
-            lines.append("Still running, and could not be ended: " + "; ".join(done.not_ended) + ".")
-        return lines
+            report.lines.append("Still running, and could not be ended: " + "; ".join(done.not_ended) + ".")
+        elif client.is_up():     # every process of ours is gone, yet something still answers: not stopped
+            report.failed.append("the engine (it still answers)")
+            report.lines.append("Still running, and could not be ended: the engine (it still answers).")
+        return report
     state_file = paths.home / "run" / "supervisor.json"
     if not state_file.exists():
-        return ["The engine is not running."]
+        return StopReport(["The engine is not running."])
     try:
         data = json.loads(read_text_retry(state_file))
         sup_pid = int(data["pid"])
         children = {str(k): int(v) for k, v in dict(data.get("children", {})).items()}
     except (OSError, ValueError, KeyError, TypeError):
         state_file.unlink(missing_ok=True)
-        return ["Removed an unreadable engine state file; nothing to stop."]
+        return StopReport(["Removed an unreadable engine state file; nothing to stop."])
     lines: list[str] = []
     for name, pid in children.items():
         if identify(pid) is None:
@@ -157,4 +187,4 @@ def stop(
     else:
         lines.append(f"Supervisor pid {sup_pid} is not running (stale state file).")
     state_file.unlink(missing_ok=True)
-    return lines
+    return StopReport(lines)
