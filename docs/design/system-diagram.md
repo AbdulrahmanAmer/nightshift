@@ -622,8 +622,8 @@ flowchart LR
     V1["own video file (rights confirmed)"] --> C1
     V2["YouTube link · yt-dlp (4)"] --> C1
     C1["clip_import + clip_audio (4)"] --> C2["clip_analyze: scenes, loudness, faces (4)"] --> C3["clip_transcribe (3)"]:::fake
-    C3 --> C4["clip_select: LLM picks, judge per clip (1 5)"]:::fake --> C5["clip_layout: model-chosen (1 4)"]
-    C5 --> C6["clip_captions (3)"] --> C7["clip_render NVENC 1080×1920 (4)"]:::fake --> C8["clip_seo + clip_qc (5)"]:::fake
+    C3 --> C4["clip_select + clip_seo: LLM picks, judges, titles (1 5)"]:::fake --> C5["clip_layout: model-chosen (1 4)"]
+    C5 --> C6["clip_captions (3)"] --> C7["clip_render NVENC 1080×1920 (4)"]:::fake --> C8["clip_qc (5)"]
     C8 --> C9["outbox\<ch>\clips\<source>\ (6)"]
   end
   subgraph SW["Series Workshop (stories\<slug>\)"]
