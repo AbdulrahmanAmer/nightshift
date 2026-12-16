@@ -1,5 +1,6 @@
 """These channels tell fiction: invented names are allowed, and a channel's keyword is offered to a
-title, never forced on one (2026-11-12: "Haunted House: ..." on a story set on a ferry, then refused as dishonest)."""
+title, never forced on one (2026-11-12: "Haunted House: ..." on a story set
+on a ferry, then refused as dishonest)."""
 
 from __future__ import annotations
 

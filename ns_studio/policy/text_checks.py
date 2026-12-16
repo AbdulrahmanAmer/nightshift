@@ -92,8 +92,8 @@ def place_entities(paths: Paths, text: str) -> list[Entity]:
 def entity_problems(
     entities: list[Entity], text: str, block: tuple[str, ...]
 ) -> list[str]:
-    """The names of the block list among the recognised entities or in `text` (spec 18.8). Any other name is an
-    invented one and allowed: the stories are fiction."""
+    """The names of the block list among the recognised entities or in `text` (spec 18.8). Any other name is
+    an invented one and allowed: the stories are fiction."""
     problems: list[str] = []
     lowered = text.lower()
     for phrase in block:
