@@ -176,7 +176,7 @@ def desktop(ctx: StepContext) -> Path:
 
 #: What the flag `schedule` holds once this step decided: `other` is a dev install that found the PC's
 #: nightly task running another Nightshift folder and left it.
-SCHEDULE_FLAGS = ("installed", "unavailable", "failed", "other")
+SCHEDULE_FLAGS = ("installed", "unavailable", "failed", "other", "unchecked")
 _DEV_LEFT = re.compile(re.escape(schedule.DEV_LEFT) + r"([^;\r\n]+);")
 
 
@@ -223,6 +223,8 @@ class S09ShortcutsScheduler(Step):
         them (or another install's, as it recorded), and the task decision is recorded."""
         if ctx.flag("schedule") not in SCHEDULE_FLAGS or ctx.flag("aumid") is None:
             return False
+        if ctx.flag("schedule") == "unchecked":
+            return False            # Windows was not asked, or did not answer: the next run asks again (10a-14)
         # INSTALL.cmd over an older install copies the program to <home>\app: the shortcuts and the task
         # still point at the folder the zip was extracted to (which the owner may delete) until s09 re-runs.
         if ctx.flag("shortcuts_app") != str(ctx.app_path):
@@ -515,7 +517,9 @@ class S09ShortcutsScheduler(Step):
             # what is known is said: a first install's yes was not carried out (NS-W206); in every other case
             # nothing was asked of Windows, so what it had is unchanged, whatever that is.
             wanted = first and nightly is True
-            ctx.set_flag("schedule", "failed" if wanted else "installed")
+            # "installed" is only said of an answer that was read (10a-14): without one the state is "unchecked"
+            # (nothing was asked of Windows, so what it had is unchanged) and the line is said as a warning
+            ctx.set_flag("schedule", "failed" if wanted else "unchecked")
             ctx.log.warn("schedule_failed", f"exit {res.returncode}: {res.text[-300:]}")
             detail = res.text.strip()[-200:] or "ns schedule install gave no answer"
             if wanted:
@@ -551,7 +555,7 @@ class S09ShortcutsScheduler(Step):
         ctx.set_flag("nightly_time", (out or {}).get("run_time"))
         if answer["nightly"] is not None:   # which answer was acted on, and the state that made
             ctx.set_flag("nightly_done", {**answer, "state": nightly_view.state_word(ctx.paths.home)})
-        ctx.ui.say(render(line, ctx.paths.home))
+        ctx.ui.say(render(line, ctx.paths.home), "yellow" if ctx.flag("schedule") == "unchecked" else None)
 
     @staticmethod
     def _register_toast_identity(ctx: StepContext, lnk: Path, icon: Path | None, *, keep_other: bool) -> None:

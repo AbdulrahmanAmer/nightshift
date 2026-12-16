@@ -623,6 +623,22 @@ def test_s09_a_refused_scheduler_never_blocks_the_install(tmp_path: Path):
     assert saved["run_time"] == "03:00"                  # the chosen time stays a preference
 
 
+def test_s09_a_scheduler_that_gave_no_answer_is_not_called_installed(tmp_path: Path):
+    """10a-14: a repair that asked for nothing, and `ns schedule install` did not answer: not "installed"."""
+    app = launcher_app(tmp_path, [])
+    runner = FakeRunner(tmp_path / "desktop", results={
+        "ns schedule install --time 03:00 --setup again": RunResult(1, "", "the task service did not answer")})
+    ctx = make_test_context(
+        tmp_path, raw_answers=example_answers(), resolve=True, app_path=app, runner=runner
+    )
+    ctx.set_flag("first_install", False)
+    step = S09ShortcutsScheduler()
+    step.run(ctx)
+    assert ctx.flag("schedule") == "unchecked" and ctx.flag("schedule") != "installed"
+    assert "not checked (the task service did not answer)" in ctx.ui.text
+    step.verify(ctx)                                     # a state setup can stand on: no blocker
+
+
 def test_s09_an_interactive_only_task_is_registered_and_the_owner_is_told(tmp_path: Path):
     app = launcher_app(tmp_path, [])
     answer = {"case": "first", "on": True, "run_time": "03:00", "signed_in_only": True}
