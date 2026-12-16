@@ -151,7 +151,10 @@ def registered(tmp_home: Path, status: str, name: str = "src-0123456789") -> tup
     video = source.clipper_dir(paths, name) / "source.mp4"
     video.parent.mkdir(parents=True)
     video.write_bytes(b"x")
-    (video.parent / "source.json").write_text("{}", encoding="utf-8")
+    origin = tmp_home / f"{name}.mp4"
+    origin.write_bytes(b"x")
+    facts = {"origin": str(origin), "sha256": source.sha256_file(video)}
+    (video.parent / "source.json").write_text(json.dumps(facts), encoding="utf-8")
     old = time.time() - WEEK - 60
     os.utime(video.parent / "source.json", (old, old))
     db.execute("INSERT INTO sources(source_id, path, imported_at, status) VALUES (?,?,'2026-01-01',?)",
@@ -172,6 +175,20 @@ def test_the_video_of_a_failed_job_and_a_file_elsewhere_are_never_deleted(
     db.close()
     assert source.release_old_sources(paths) == []
     assert failed.exists() and mine.exists() and elsewhere.exists()
+
+
+@pytest.mark.parametrize("origin", ["gone.mp4", "https://example.com/v", "changed", "itself", None])
+def test_the_only_copy_of_a_video_is_never_deleted(tmp_home: Path, origin: str | None) -> None:
+    """An upload, a link, and a file that was moved or changed since: no other copy of the video exists."""
+    paths, video = registered(tmp_home, "done")
+    other = tmp_home / "other.mp4"
+    other.write_bytes(b"y")
+    named = {"changed": str(other), "itself": str(video)}.get(str(origin), origin)
+    facts = video.parent / "source.json"
+    was = facts.stat().st_mtime
+    facts.write_text(json.dumps({"origin": named, "sha256": source.sha256_file(video)}), encoding="utf-8")
+    os.utime(facts, (was, was))
+    assert source.release_old_sources(paths) == [] and video.exists()
 
 
 def test_a_job_that_starts_on_the_video_during_the_clean_up_keeps_it(

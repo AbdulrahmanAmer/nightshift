@@ -173,10 +173,19 @@ def mark_used(paths: Paths, source_id: str) -> None:
         os.utime(clipper_dir(paths, source_id) / "source.json")
 
 
+def has_original(paths: Paths, video: Path, info: dict[str, Any]) -> bool:
+    """True when the file `video` was copied from is still on this PC, outside the imports, and the same."""
+    origin = Path(str(info.get("origin") or ""))
+    if not origin.is_file() or origin.resolve().is_relative_to((paths.home / "imports" / "clipper").resolve()):
+        return False
+    return origin.stat().st_size == video.stat().st_size and sha256_file(origin) == info.get("sha256")
+
+
 def release_old_sources(paths: Paths, log: NsLogger | None = None) -> list[str]:
-    """Delete the home's copies of videos whose clips are made and that no job used for `KEEP_SOURCE_S`.
-    Returns the source ids. A video whose job failed keeps its copy, and so does everything outside
-    `imports/clipper`; the transcript and the facts beside the copy stay."""
+    """Delete the home's copies of videos whose clips are made and that no job used for `KEEP_SOURCE_S`, where
+    the same video still lies where it came from. Returns the source ids. An upload or a link has no other
+    copy here and stays; so does the video of a failed job and everything outside `imports/clipper`. The
+    transcript and the facts beside the copy stay too."""
     if not paths.db_path.exists():
         return []
     gone: list[str] = []
@@ -192,12 +201,17 @@ def release_old_sources(paths: Paths, log: NsLogger | None = None) -> list[str]:
         try:
             if video.parent != folder or not video.is_file():
                 continue
-            # asked right before the delete: a job that starts on the same video marks it first
-            if time.time() - (folder / "source.json").stat().st_mtime < KEEP_SOURCE_S:
+            facts = folder / "source.json"
+            if time.time() - facts.stat().st_mtime < KEEP_SOURCE_S:
+                continue
+            if not has_original(paths, video, json.loads(facts.read_text(encoding="utf-8"))):
+                continue
+            # asked again right before the delete: a job that starts on the same video marks it first
+            if time.time() - facts.stat().st_mtime < KEEP_SOURCE_S:
                 continue
             size = video.stat().st_size
             video.unlink()
-        except OSError as e:
+        except (OSError, ValueError) as e:
             if log is not None:
                 log.warn("clip_source_kept", str(e)[:200], source_id=row["source_id"])
             continue
