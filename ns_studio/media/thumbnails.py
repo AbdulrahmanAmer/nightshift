@@ -186,7 +186,10 @@ class ThumbnailsStage:
 
     name: str = "thumbnails"
     tenant: Tenant = None
-    inputs: tuple[str, ...] = ("long/master.mp4", "seo_long.json")
+    # The master itself is not an input: `inputs_hash` reads a file whole (over a gigabyte for 15 minutes).
+    # The render report says which master was made (length, chapters, shots) and the footage picks say what
+    # is in it; either changes when the master is rendered again.
+    inputs: tuple[str, ...] = ("render/long.json", "clips/shots.json", "seo_long.json")
     outputs: tuple[str, ...] = ("long/thumb_1.jpg", "long/thumb_2.jpg", "long/thumb_3.jpg")
 
     def run(self, ctx: JobContext) -> None:

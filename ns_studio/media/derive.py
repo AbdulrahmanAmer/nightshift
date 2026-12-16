@@ -26,9 +26,9 @@ from ns_studio.media.clips import (
     blocked_for_job,
     clip_seed,
     fallback_beat,
+    job_probe,
     make_lemmatizer,
     record_footage_cost,
-    treatment_probe,
 )
 from ns_studio.media.footage_fit import FitScorer
 from ns_studio.media.formats import footage_orientation, shot_range, style_for_format
@@ -141,7 +141,7 @@ def derive_short(
     })
 
     treatment = visual_treatment(spec.visual_treatment or ctx.combo.visual_treatment)
-    beats = short_beats(plan, spec, fallback_beat(ctx))
+    beats = short_beats(plan, spec, fallback_beat(ctx, words))
     spans = beat_spans(beats, words, total)
     slots = plan_slots(spans, shot_range(treatment.cut_range_s, fmt))
     seed = clip_seed(ctx, item)
@@ -150,7 +150,7 @@ def derive_short(
     shots = assign_clips(
         beats=beats, slots=slots, searcher=searcher, cache=cache, blocked=blocked, seed=seed,
         wanted=footage_orientation(fmt), used=used, extra_keywords=ctx.channel.seed_keywords,
-        probe=treatment_probe(treatment, canvas) if ff.available() else None, label=item,
+        probe=job_probe(ctx, treatment, canvas), label=item,
         scorer=FitScorer(ctx.services.embed, ctx.db, ctx.log), words=words,
     )
     luma = fit_caption_contrast(

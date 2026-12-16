@@ -38,7 +38,7 @@ from ns_studio.media.footage import (
     norm_path,
     pick_best,
 )
-from ns_studio.media.footage_fit import FitScorer
+from ns_studio.media.footage_fit import FitScorer, narration_keywords
 from ns_studio.media.formats import footage_orientation, shot_range
 from ns_studio.media.job_formats import job_format
 from ns_studio.media.presets import VisualTreatment, visual_treatment
@@ -902,6 +902,16 @@ def treatment_probe(treatment: VisualTreatment, size: tuple[int, int]) -> BlackP
     return probe
 
 
+def job_probe(ctx: JobContext, treatment: VisualTreatment, size: tuple[int, int]) -> BlackProbe | None:
+    """The job's black check, or None when FFmpeg is not there: the footage then goes unchecked, and the log
+    says so (03-08: it was dropped without a word)."""
+    if ff.available():
+        return treatment_probe(treatment, size)
+    ctx.log.warn("clip_black_check_off", "FFmpeg was not found: the footage is not checked for black frames "
+                 "before the render (QC still checks the video)", job_id=ctx.job_id)
+    return None
+
+
 def clear_in_point(
     probe: BlackProbe, path: Path, length: float, ss: float, rng: random.Random,
     avoid: Sequence[tuple[float, float]] = (),
@@ -1071,10 +1081,23 @@ def assign_clips(
     return shots
 
 
-def fallback_beat(ctx: JobContext) -> dict[str, Any]:
-    """A single beat built from the channel keywords, used when a part has no visual plan."""
-    kws = ctx.channel.seed_keywords[:3] or ctx.channel.niche.split()[:3] or ["night"]
-    return {"sentence_start": 0, "sentence_end": 0, "keywords": kws, "mood": "eerie"}
+def channel_mood(ctx: JobContext) -> str:
+    """The first word of the channel's niche or seed keywords that names a mood the search knows ("horror"
+    for a horror channel), else "" (no mood search: a cooking channel is not searched for "eerie")."""
+    for text in (ctx.channel.niche, *ctx.channel.seed_keywords):
+        for w in re.findall(r"[a-z]+", text.lower()):
+            if w in MOOD_ALTERNATES or w in DARK_MOODS:
+                return w
+    return ""
+
+
+def fallback_beat(ctx: JobContext, words: Sequence[Word] = ()) -> dict[str, Any]:
+    """A single beat for a part or chapter with no visual plan (03-09): the words the narration says most,
+    else the channel's keywords, with the channel's own mood, over every sentence of `words`."""
+    kws = (narration_keywords(words) or ctx.channel.seed_keywords[:3] or ctx.channel.niche.split()[:3]
+           or ["night"])
+    last = max((w.sentence_idx for w in words), default=0)
+    return {"sentence_start": 0, "sentence_end": max(0, last), "keywords": kws, "mood": channel_mood(ctx)}
 
 
 class ClipsStage:
@@ -1104,14 +1127,14 @@ class ClipsStage:
         cache.tidy()
         searcher = Searcher(ctx.services.clip_sources, log=ctx.log, lemma=make_lemmatizer(ctx.paths))
         blocked = blocked_for_job(ctx, ("clips/shots.json",))
-        probe = treatment_probe(treatment, (fmt.canvas.w, fmt.canvas.h)) if ff.available() else None
+        probe = job_probe(ctx, treatment, (fmt.canvas.w, fmt.canvas.h))
         scorer = FitScorer(ctx.services.embed, ctx.db, ctx.log)
         planned: list[tuple[int, list[dict[str, Any]], list[ShotSlot], float, list[Word]]] = []
         for p in parts:
             n = p["n"]
             timeline = ctx.read_json(f"captions/s{n}.json")
             words = [Word.from_json(w) for w in timeline["words"]]
-            beats = [b for b in plan if b.get("part") in (n, None)] or [fallback_beat(ctx)]
+            beats = [b for b in plan if b.get("part") in (n, None)] or [fallback_beat(ctx, words)]
             total_s = float(timeline["audio_s"])
             spans = beat_spans(beats, words, total_s)
             slots = plan_slots(spans, shot_range(treatment.cut_range_s, fmt))

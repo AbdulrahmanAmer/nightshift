@@ -29,9 +29,9 @@ from ns_studio.media.clips import (
     blocked_for_job,
     clip_seed,
     fallback_beat,
+    job_probe,
     make_lemmatizer,
     record_footage_cost,
-    treatment_probe,
 )
 from ns_studio.media.diskfull import run_ffmpeg
 from ns_studio.media.footage_fit import FitScorer
@@ -155,14 +155,14 @@ def run_clips_master(ctx: JobContext) -> None:
     searcher = Searcher(ctx.services.clip_sources, log=ctx.log, lemma=make_lemmatizer(ctx.paths))
     blocked = blocked_for_job(ctx, ("clips/shots.json",))
     # the Short path's black check and redo rules, on the master's own canvas (rc8 WP5, review f8)
-    probe = treatment_probe(treatment, LANDSCAPE) if ff.available() else None
+    probe = job_probe(ctx, treatment, LANDSCAPE)
     used: set[tuple[str, str]] = set()
     shots: list[Shot] = []
     scorer = FitScorer(ctx.services.embed, ctx.db, ctx.log)
     planned = []
     for ch, t in zip(chapters, timeline, strict=True):
-        beats = [b for b in plan if b.get("chapter") == ch.n] or [fallback_beat(ctx)]
         words = load_words(ctx, f"c{ch.n}")
+        beats = [b for b in plan if b.get("chapter") == ch.n] or [fallback_beat(ctx, words)]
         spans = beat_spans(beats, words, t.end - t.audio_start)
         planned.append((ch, t, beats, plan_slots(spans, treatment.long_cut_range_s), words))
     cache.total = sum(len(slots) for _ch, _t, _b, slots, _w in planned)

@@ -41,6 +41,28 @@ def words_of(text: str) -> set[str]:
     return out
 
 
+#: Words that say nothing about a picture, left out when keywords are taken from the narration.
+_COMMON = frozenset({
+    "have", "were", "they", "their", "there", "what", "when", "then", "them", "would", "could", "about",
+    "never", "again", "just", "said", "like", "know", "back", "some", "even", "only", "nobody",
+    "something", "nothing", "because", "after", "before", "been", "being", "than", "your", "will",
+    "didn", "wasn", "don", "heard", "felt", "went", "came", "made", "make",
+})
+
+
+def narration_keywords(words: Sequence[Word], n: int = 3) -> list[str]:
+    """The `n` most often said picture words of the narration (4 letters or more), in order of first use."""
+    seen: dict[str, int] = {}
+    for w in words:
+        if w.sentence_idx < 0:  # the hook and the closing line are not the part's story
+            continue
+        for t in re.findall(r"[^\W\d_]+", w.w.lower()):
+            if len(t) >= 4 and t not in _FILLER and t not in _COMMON:
+                seen[t] = seen.get(t, 0) + 1
+    order = sorted(seen, key=lambda t: -seen[t])  # stable: first use breaks a tie
+    return order[:n]
+
+
 def clip_text(c: ClipCandidate) -> str:
     """What the site says the clip shows: its tags, else its title."""
     return ", ".join(c.tags) if c.tags else c.title
