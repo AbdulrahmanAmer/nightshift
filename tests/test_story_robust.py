@@ -229,7 +229,7 @@ def test_t6_the_revise_prompt_names_the_window_and_the_length_now(tmp_home: Path
 
 # ---------------------------------------------------------------- S3: the owner's idea
 def _pc(**kw: Any) -> dict[str, Any]:
-    base = {"unsafe_categories": [], "hook_honest": True, "title_honest": True, "standalone": None,
+    base = {"unsafe_categories": [], "standalone": None,
             "notes": "", "intensity": "low", "real_setting": False}  # fmt: skip
     return base | kw
 
@@ -534,7 +534,7 @@ def test_a_stopped_short_goes_on_from_its_saved_drafts(tmp_home: Path):
     ctx.services.llm = Stops({"story_draft": drafts[1:]}, overrides={"critic": BAD})
     with pytest.raises(NsError):
         REGISTRY["critic_revise"].run(ctx)
-    assert [d["text"] for d in ctx.read_json("working/drafts.json")] == drafts
+    assert [d["text"] for d in ctx.read_json("working/drafts.json")["drafts"]] == drafts
     ctx.services.llm = ScriptedLlm({"story_draft": ["never asked"]}, overrides={"critic": GOOD})
     REGISTRY["critic_revise"].run(ctx)
     assert _calls(ctx, "story_draft") == [] and len(_calls(ctx, "critic")) == 1  # only the unscored third

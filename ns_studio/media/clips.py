@@ -12,7 +12,8 @@ import random
 import re
 import time
 import zlib
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
@@ -20,11 +21,25 @@ from typing import Any
 
 from ns_common import ffmpeg as ff
 from ns_common.db import Db
+from ns_common.embed_client import to_blob
 from ns_common.errors import NsError
 from ns_common.logging import NsLogger
 from ns_common.paths import Paths
 from ns_studio.context import JobContext
 from ns_studio.media.clip_sources import ClipCandidate, ClipSource, Orientation, give_log
+from ns_studio.media.footage import (
+    MB,
+    FootageLimits,
+    PickPolicy,
+    Sections,
+    clip_in_point,
+    files_of_unfinished_jobs,
+    load_limits,
+    mb,
+    norm_path,
+    pick_best,
+)
+from ns_studio.media.footage_fit import FitScorer, narration_keywords
 from ns_studio.media.formats import footage_orientation, shot_range
 from ns_studio.media.job_formats import job_format
 from ns_studio.media.presets import VisualTreatment, visual_treatment
@@ -141,9 +156,26 @@ class ClipCache:
         now: Callable[[], datetime] = utcnow,
         log: NsLogger | None = None,
         clock: Callable[[], float] = time.monotonic,
+        limits: FootageLimits | None = None,
+        budget_bytes: int | None = None,
+        spent_before: int = 0,
     ) -> None:
         self.db = db
         self.paths = paths
+        #: The data limit of the job (`budget_bytes`, None: no limit) and what its earlier runs already cost
+        #: (`spent_before`); `limits` also says how clips are shared and ranked (`footage.py`).
+        self.limits = limits or FootageLimits()
+        self.budget_bytes = budget_bytes
+        self.spent_before = spent_before
+        #: Times a shot took a clip the job already had because the data limit was reached (`note_limit`).
+        self.limit_reuses = 0
+        self.over_budget = 0
+        self._limit_said: set[str] = set()
+        self._disk: set[tuple[str, str]] | None = None
+        #: Files this run of the stage took from the cache or added to it: never evicted while it runs.
+        self.touched: set[Path] = set()
+        #: Vectors of the words of clips (`FitScorer`), by clip: written to the table with a download.
+        self.vectors: dict[tuple[str, str], list[float]] = {}
         self.sources = {s.name: s for s in sources}
         self.now = now
         self.log = log
@@ -168,10 +200,86 @@ class ClipCache:
                 src.progress = self._got_bytes  # type: ignore[attr-defined]
                 self._hooked.add(src.name)
 
+    @classmethod
+    def for_job(cls, ctx: JobContext, *, long: bool = False) -> ClipCache:
+        """The cache of one job's clips stage, with the data limit its kind has (`footage_limits.yaml`) and
+        what the job's earlier runs cost (`clips/footage.json`)."""
+        limits, problem = load_limits(ctx.paths)
+        if problem:
+            ctx.log.warn("footage_limits_unusable", f"{problem}; the shipped limits apply")
+        return cls(
+            ctx.db, ctx.paths, ctx.services.clip_sources, log=ctx.log, limits=limits,
+            budget_bytes=limits.budget_bytes(long=long), spent_before=job_spent_bytes(ctx),
+        )
+
     @property
     def mb(self) -> float:
         """Megabytes received so far (Windows units, 1 MB = 1024 * 1024 bytes)."""
         return self.bytes / (1 << 20)
+
+    def budget_left(self) -> int | None:
+        """Bytes the job may still download, None when it has no limit."""
+        if self.budget_bytes is None:
+            return None
+        return max(0, self.budget_bytes - self.spent_before - self.bytes)
+
+    def on_disk(self, cand: ClipCandidate) -> bool:
+        """True when the clip's file is already in the cache (using it downloads nothing)."""
+        if self._disk is None:
+            rows = self.db.query("select source, clip_id, local_path from clips where local_path is not null")
+            self._disk = {(r["source"], r["clip_id"]) for r in rows if Path(r["local_path"]).exists()}
+        return (cand.source, cand.id) in self._disk
+
+    def cached_candidates(self, orientation: Orientation) -> list[ClipCandidate]:
+        """Clips in the cache as candidates, newest first: what a job at its data limit may still use."""
+        out: list[ClipCandidate] = []
+        rows = self.db.query(
+            "select source, clip_id, url, license, width, height, duration, local_path, keywords, title, tags"
+            " from clips where local_path is not null order by fetched_at desc"
+        )
+        for r in rows:
+            if not r["width"] or not r["height"] or not Path(r["local_path"]).exists():
+                continue
+            # what the site said when it is stored, else the words that fetched the clip
+            words = tuple(json.loads(r["tags"] or r["keywords"] or "[]"))
+            c = ClipCandidate(r["source"], r["clip_id"], r["url"], "", int(r["width"]), int(r["height"]),
+                              float(r["duration"] or 0.0), words, r["title"] or ", ".join(words),
+                              r["license"],
+                              size=Path(r["local_path"]).stat().st_size)
+            if c.orientation == orientation:
+                out.append(c)
+        return out
+
+    def note_limit(self, kind: str, **data: Any) -> None:
+        """Say once per kind in the log that the data limit changed what the job does, count every time."""
+        if kind == "footage_budget_exceeded":
+            self.over_budget += 1
+        else:
+            self.limit_reuses += 1
+        if self.log and kind not in self._limit_said:
+            self._limit_said.add(kind)
+            left = self.budget_left()
+            texts = {
+                "footage_budget_reached": "the job's data limit is reached; clips it already has are reused",
+                "footage_budget_exceeded": "the data limit is reached and no clip it has fits; one more is "
+                                           "downloaded rather than lose the video",
+            }
+            self.log.warn(kind, texts.get(kind, kind), downloaded_mb=mb(self.spent_before + self.bytes),
+                          limit_mb=mb(self.budget_bytes or 0), left_mb=mb(left or 0), **data)
+
+    def policy(
+        self, *, fit: Callable[[ClipCandidate], float] | None, seed: int, sections: Sections,
+        prepare: Callable[[Sequence[ClipCandidate]], None] | None = None,
+    ) -> PickPolicy:
+        """What `pick_for_slots` needs to share clips between shots and keep to the data limit."""
+        policy = PickPolicy(
+            limits=self.limits, sections=sections, max_uses=max(1, self.limits.max_uses_per_clip), fit=fit,
+            on_disk=self.on_disk, budget_bytes=self.budget_left(), seed=seed,
+            cached=self.cached_candidates, note=self.note_limit,
+        )
+        if prepare is not None:
+            policy.prepare = prepare
+        return policy
 
     def _got_bytes(self, n: int) -> None:
         self.bytes += n
@@ -210,16 +318,24 @@ class ClipCache:
             kws = list(dict.fromkeys([*json.loads(row["keywords"] or "[]"), *kws]))
             fresh = datetime.fromisoformat(row["fetched_at"]) > self.now() - timedelta(days=CACHE_DAYS)
             if fresh and row["local_path"] and Path(row["local_path"]).exists():
+                # a hit refreshes what the cache knows: the use (its order), and what the site says the clip
+                # shows when a row made before 08b-05 lacks it
                 self.db.execute(
-                    "update clips set keywords=? where source=? and clip_id=?",
-                    (json.dumps(kws), cand.source, cand.id),
+                    "update clips set keywords=?, last_used_at=?, title=coalesce(title, ?),"
+                    " tags=coalesce(tags, ?), size_bytes=coalesce(size_bytes, ?)"
+                    " where source=? and clip_id=?",
+                    (json.dumps(kws), self.now().isoformat(), cand.title, json.dumps(list(cand.tags)),
+                     Path(row["local_path"]).stat().st_size, cand.source, cand.id),
                 )
+                self.touched.add(Path(row["local_path"]))
                 return Path(row["local_path"])
         src = self.sources.get(cand.source)
         if src is None:
             raise NsError("NS-E402", f"no clip source named {cand.source!r} to download {cand.id}")
         src.download(cand, dest)
         self.fetched += 1
+        if self._disk is not None:
+            self._disk.add((cand.source, cand.id))
         if cand.source not in self._hooked:
             self.bytes += dest.stat().st_size if dest.exists() else 0
         self.record(cand, dest, kws)
@@ -228,28 +344,95 @@ class ClipCache:
 
     def record(self, cand: ClipCandidate, dest: Path, keywords: Sequence[str]) -> None:
         """Write (or replace) the `clips` row of a downloaded candidate."""
+        now = self.now().isoformat()
         self.db.execute(
             "insert or replace into clips(source, clip_id, url, license, width, height, duration, local_path,"
-            " fetched_at, keywords) values (?,?,?,?,?,?,?,?,?,?)",
+            " fetched_at, keywords, title, tags, size_bytes, last_used_at, embedding)"
+            " values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (cand.source, cand.id, cand.page_url, cand.license, cand.width, cand.height, cand.duration,
-             str(dest), self.now().isoformat(), json.dumps(list(keywords))),
+             str(dest), now, json.dumps(list(keywords)), cand.title, json.dumps(list(cand.tags)),
+             dest.stat().st_size if dest.exists() else None, now,
+             to_blob(vec) if (vec := self.vectors.get((cand.source, cand.id))) else None),
         )
+        self.touched.add(dest)
         if self.log:
             self.log.info("clip_cached", source=cand.source, clip_id=cand.id)
 
-    def purge_expired(self) -> int:
-        """Delete cached files older than 90 days (rows stay, `local_path` cleared, for usage history)."""
+    def purge_expired(self, protect: Collection[str] = ()) -> int:
+        """Delete cached files older than 90 days (rows stay, `local_path` cleared, for usage history).
+
+        A file in `protect` (`norm_path` strings) is kept: a job that is not finished still uses it."""
         cutoff = (self.now() - timedelta(days=CACHE_DAYS)).isoformat()
         rows = self.db.query(
             "select source, clip_id, local_path from clips where fetched_at < ? and local_path is not null",
             (cutoff,),
         )
+        gone = 0
         for r in rows:
-            Path(r["local_path"]).unlink(missing_ok=True)
-            self.db.execute(
-                "update clips set local_path=NULL where source=? and clip_id=?", (r["source"], r["clip_id"])
-            )
-        return len(rows)
+            if norm_path(r["local_path"]) in protect:
+                continue
+            self._drop(r["source"], r["clip_id"], r["local_path"])
+            gone += 1
+        return gone
+
+    def _drop(self, source: str, clip_id: str, local_path: str) -> None:
+        Path(local_path).unlink(missing_ok=True)
+        self.db.execute("update clips set local_path=NULL where source=? and clip_id=?", (source, clip_id))
+        if self._disk is not None:
+            self._disk.discard((source, clip_id))
+
+    def protected(self) -> set[str]:
+        """Files no eviction may delete: what this run took from the cache and what an unfinished job uses."""
+        return {norm_path(p) for p in self.touched} | files_of_unfinished_jobs(self.paths)
+
+    def evict_to_cap(self, protect: Collection[str] | None = None) -> int:
+        """Delete the least recently used files until the cache is within `cache_cap_mb`; the number deleted.
+
+        Never a file in `protect` (default: `protected()`), and never one used within `evict_grace_hours`
+        (another job may be using it). When only such files are left the cache stays over its cap and the log
+        says so (`clip_cache_over_cap`).
+        """
+        protect = self.protected() if protect is None else protect
+        cap = int(self.limits.cache_cap_mb * MB)
+        rows = self.db.query(
+            "select source, clip_id, local_path, coalesce(last_used_at, fetched_at) used from clips"
+            " where local_path is not null order by used"
+        )
+        held: list[tuple[Any, int]] = []
+        for r in rows:
+            try:
+                held.append((r, Path(r["local_path"]).stat().st_size))
+            except OSError:  # the file is gone: forget its path
+                self._drop(r["source"], r["clip_id"], r["local_path"])
+        total = sum(n for _r, n in held)
+        if total <= cap:
+            return 0
+        recent = (self.now() - timedelta(hours=self.limits.evict_grace_hours)).isoformat()
+        gone = freed = 0
+        for r, n in held:
+            if total <= cap:
+                break
+            if norm_path(r["local_path"]) in protect or str(r["used"]) >= recent:
+                continue
+            self._drop(r["source"], r["clip_id"], r["local_path"])
+            total -= n
+            freed += n
+            gone += 1
+        if self.log:
+            if gone:
+                self.log.info("clip_cache_evicted", f"{gone} clip files deleted to keep the cache within its "
+                              "cap", files=gone, freed_mb=mb(freed), cache_mb=mb(total), cap_mb=mb(cap))
+            if total > cap:
+                self.log.warn("clip_cache_over_cap", "the clip cache is over its cap: the rest is in use "
+                              "or was used within the grace hours", cache_mb=mb(total), cap_mb=mb(cap))
+        return gone
+
+    def tidy(self) -> int:
+        """What a footage stage does before it downloads: expire old files, then keep to the cache's cap.
+
+        Returns the number of files deleted."""
+        protect = self.protected()
+        return self.purge_expired(protect) + self.evict_to_cap(protect)
 
 
 def blocked_clips(db: Db, channel: str, job_id: str, now: datetime) -> set[tuple[str, str]]:
@@ -472,8 +655,12 @@ def pick_for_slots(
     dark: bool,
     wanted: Orientation = "portrait",
     exclude: set[tuple[str, str]] | frozenset[tuple[str, str]] = frozenset(),
+    policy: PickPolicy | None = None,
 ) -> list[ClipCandidate] | None:
     """One distinct candidate per slot, or None when the pool cannot fill them all.
+
+    With a `policy` (footage.py) a clip may fill several slots, each with its own part of the file, and the
+    choice weighs how well a clip fits, what it costs in bytes and what is left of the data limit.
 
     Order of preference: >= 1080p, wanted orientation, pool order (keyword priority). Footage with a
     watermark, logo or text overlay in its title or tags is never picked. A clip should outlast its slot by
@@ -483,6 +670,11 @@ def pick_for_slots(
     """
     if exclude:
         pool = [c for c in pool if (c.source, c.id) not in exclude]
+    if policy is not None:
+        return pick_best(
+            pool, slots, used=used, blocked=blocked, wanted=wanted, policy=policy,
+            skip=lambda c: (dark and has_face_hint(c)) or has_watermark_hint(c),
+        )
     ranked = sorted(
         enumerate(pool),
         key=lambda ic: (
@@ -529,8 +721,13 @@ def select_for_beat(
     extra_keywords: Sequence[str] = (),
     relaxed: set[tuple[str, str]] | None = None,
     exclude: set[tuple[str, str]] | frozenset[tuple[str, str]] = frozenset(),
+    policy: PickPolicy | None = None,
 ) -> list[tuple[ClipCandidate, str]]:
     """Fill a beat's slots; widen the search in steps and finally fall back to the mood (spec §7.4).
+
+    With a `policy` a clip may fill several slots and the job keeps to its data limit: when the limit stops a
+    pick, the clips the job already has fill the slots (`_within_limit`), and only when none can does one more
+    clip come over the limit, so the limit never ends a video.
 
     Steps: keywords in the wanted orientation, then the other orientation, then the mood word in both, then
     more words (the beat's keyword parts, `extra_keywords`, moods that read alike) in both. Only when all of
@@ -558,9 +755,11 @@ def select_for_beat(
                 if (c.source, c.id) not in seen:
                     seen.add((c.source, c.id))
                     pool.append((c, kw))
+        if policy is not None:
+            policy.prepare([c for c, _k in pool])
         picks = pick_for_slots(
             [c for c, _k in pool], slots, used=used, blocked=blocked, dark=dark, wanted=wanted,
-            exclude=exclude,
+            exclude=exclude, policy=policy,
         )
         if picks is not None:
             kw_of = {(c.source, c.id): k for c, k in pool}
@@ -576,15 +775,23 @@ def select_for_beat(
         # the writing and the voice (the first dev-mode nightly run died here: NS-E402 "24 candidates for 2
         # slots"). Clips are still never repeated inside this video (`used`) unless even that cannot be met.
         candidates = [c for c, _k in pool if (c.source, c.id) not in exclude]
-        relaxed_picks = pick_for_slots(candidates, slots, used=used, blocked=set(), dark=dark, wanted=wanted)
+        relaxed_picks = pick_for_slots(
+            candidates, slots, used=used, blocked=set(), dark=dark, wanted=wanted, policy=policy
+        )
         how = "earlier footage is reused"
         if relaxed_picks is None:
             # the pool is smaller than the video (a master plus its Shorts on a niche with few clips): a clip
             # may appear twice in the video rather than lose it
             relaxed_picks = pick_for_slots(
-                candidates, slots, used=set(), blocked=set(), dark=dark, wanted=wanted
+                candidates, slots, used=set(), blocked=set(), dark=dark, wanted=wanted, policy=policy
             )
             how = "footage from this video is repeated"
+        if relaxed_picks is None and policy is not None and policy.budget_bytes is not None:
+            relaxed_picks = _within_limit(
+                candidates, slots, used=used, blocked=blocked, dark=dark, wanted=wanted, exclude=exclude,
+                policy=policy, other=other if allow_other else None,
+            )
+            how = "the job's data limit is reached; clips it has are reused"
         if relaxed_picks is not None:
             if searcher.log:
                 searcher.log.warn("footage_reused", code="NS-W405", keywords=list(kws), mood=mood,
@@ -592,8 +799,63 @@ def select_for_beat(
             if relaxed is not None:
                 relaxed.update((c.source, c.id) for c in relaxed_picks)
             kw_of = {(c.source, c.id): k for c, k in pool}
-            return [(c, kw_of[(c.source, c.id)]) for c in relaxed_picks]
+            # a clip from the cache (data limit) was not found by a keyword of this search: it takes the first
+            return [(c, kw_of.get((c.source, c.id), kws[0] if kws else "")) for c in relaxed_picks]
+    if policy is not None and policy.budget_bytes is not None:
+        picks = _within_limit(
+            [], slots, used=used, blocked=blocked, dark=dark, wanted=wanted, exclude=exclude, policy=policy,
+            other=other if allow_other else None,
+        )
+        if picks is not None:
+            # a clip the reuse rules block, or one this video already shows, is a relaxed pick here too
+            again = {(c.source, c.id) for c in picks} & (blocked | used)
+            if again and relaxed is not None:
+                relaxed.update(again)
+            return [(c, kws[0] if kws else "") for c in picks]
     raise NsError("NS-E402", f"keywords {kws} mood {mood!r}: {len(pool)} candidates for {len(slots)} slots")
+
+
+def _within_limit(
+    candidates: Sequence[ClipCandidate],
+    slots: Sequence[ShotSlot],
+    *,
+    used: set[tuple[str, str]],
+    blocked: set[tuple[str, str]],
+    dark: bool,
+    wanted: Orientation,
+    exclude: set[tuple[str, str]] | frozenset[tuple[str, str]],
+    policy: PickPolicy,
+    other: Orientation | None,
+) -> list[ClipCandidate] | None:
+    """Slots for a job that cannot download what the beat wants (data limit, F-03-01).
+
+    In this order: the clips the job already has (the search hits that are on disk, then the whole cache),
+    first without and then with the clips an earlier attempt's gate rejected and the clips used earlier in
+    this video; last, the cheapest clip even over the limit. None only when there is no clip at all.
+    """
+    cached = policy.cached(wanted) + (policy.cached(other) if other is not None else [])
+    have = [c for c in [*candidates, *cached] if policy.on_disk(c)]
+    have = list({(c.source, c.id): c for c in have}.values())
+    policy.prepare(have)
+    free = replace(policy, budget_bytes=0)
+    # last tier: every clip may be shown again over its own parts (no room left is not a reason to download)
+    again = replace(free, max_uses=1_000_000, sections=Sections(policy.limits.section_gap_s))
+    for skip_blocked, skip_used, rules in ((blocked, used, free), (set(), used, free), (set(), set(), free),
+                                           (set(), set(), again)):
+        picks = pick_for_slots(have, slots, used=skip_used, blocked=skip_blocked, dark=dark, wanted=wanted,
+                               exclude=exclude, policy=rules)
+        if picks is not None:
+            policy.note("footage_budget_reached", slots=len(slots))
+            return picks
+    policy.prepare(cached)
+    over = pick_for_slots([*candidates, *cached], slots, used=used, blocked=blocked, dark=dark, wanted=wanted,
+                          exclude=exclude, policy=replace(policy, budget_bytes=None))
+    if over is None:
+        over = pick_for_slots([*candidates, *cached], slots, used=set(), blocked=set(), dark=dark,
+                              wanted=wanted, exclude=exclude, policy=replace(policy, budget_bytes=None))
+    if over is not None:
+        policy.note("footage_budget_exceeded", slots=len(slots))
+    return over
 
 
 #: A whole clip that still could not be fetched after its own retries (F1) of these codes says the site or the
@@ -673,12 +935,23 @@ def treatment_probe(treatment: VisualTreatment, size: tuple[int, int]) -> BlackP
     return probe
 
 
+def job_probe(ctx: JobContext, treatment: VisualTreatment, size: tuple[int, int]) -> BlackProbe | None:
+    """The job's black check, or None when FFmpeg is not there: the footage then goes unchecked, and the log
+    says so (03-08: it was dropped without a word)."""
+    if ff.available():
+        return treatment_probe(treatment, size)
+    ctx.log.warn("clip_black_check_off", "FFmpeg was not found: the footage is not checked for black frames "
+                 "before the render (QC still checks the video)", job_id=ctx.job_id)
+    return None
+
+
 def clear_in_point(
-    probe: BlackProbe, path: Path, length: float, ss: float, rng: random.Random
+    probe: BlackProbe, path: Path, length: float, ss: float, rng: random.Random,
+    avoid: Sequence[tuple[float, float]] = (),
 ) -> float | None:
     """An in-point whose window of `length` s shows no black (F3): `ss` when its window is clear, else one
     drawn from the clip's clear stretches (one probe of the whole clip), else None (black or unreadable
-    throughout).
+    throughout). `avoid` are parts of the clip other shots already show: a new in-point stays off them.
     """
     first = probe(path, ss, length + 0.2)
     if first == []:
@@ -696,7 +969,7 @@ def clear_in_point(
         return None
     fits: list[tuple[float, float]] = []
     cursor = 0.0
-    for a, b in sorted(spans):
+    for a, b in sorted([*spans, *avoid]):
         if a - PROBE_GUARD_S - cursor >= length + 0.2:
             fits.append((cursor, a - PROBE_GUARD_S - length - 0.2))
         cursor = max(cursor, b + PROBE_GUARD_S)
@@ -727,8 +1000,13 @@ def assign_clips(
     extra_keywords: Sequence[str] = (),
     probe: BlackProbe | None = None,
     label: str = "",
+    scorer: FitScorer | None = None,
+    words: Sequence[Word] = (),
 ) -> list[Shot]:
-    """Choose, download and time-place one clip per slot; clips are never repeated within the video.
+    """Choose, download and time-place one clip per slot; a clip is shown in one part of the video only.
+
+    With `scorer` the clips whose tags and title fit the beat (and what `words` say there) win over those the
+    site listed first (03-03); a clip may fill several shots of the part, each with its own part of the file.
 
     `extra_keywords` (the channel's seed keywords) join the other beats' keywords as search words for a beat
     whose own pool runs dry. A shot picked by the NS-W405 relaxation carries `relaxed=True`.
@@ -741,11 +1019,16 @@ def assign_clips(
     """
     rng = random.Random(seed)
     used = used if used is not None else set()
+    before = set(used)  # clips of earlier parts of the video; this part shares its own clips between shots
+    sections = Sections(cache.limits.section_gap_s)
     shots: list[Shot] = []
     spares_left = spare_bound(len(slots))
     excluded = cache.excluded  # the stage's: a dead or black clip is not tried again
+    if scorer is not None:
+        scorer.vectors = cache.vectors  # one dict: what the scorer knows, the cache writes with the download
     for bi, beat in enumerate(beats):
         pending = [s for s in slots if s.beat == bi]
+        fit = scorer.for_beat(beat, words) if scorer is not None else None
         elsewhere = [k for j, b in enumerate(beats) if j != bi for k in b["keywords"]]
         relaxed: set[tuple[str, str]] = set()
         last_failure: NsError | None = None
@@ -753,8 +1036,10 @@ def assign_clips(
             try:
                 picks = select_for_beat(
                     searcher, beat["keywords"], str(beat.get("mood", "")), pending,
-                    used=used, blocked=blocked, wanted=wanted, allow_other=allow_other,
+                    used=before, blocked=blocked, wanted=wanted, allow_other=allow_other,
                     extra_keywords=[*elsewhere, *extra_keywords], relaxed=relaxed, exclude=excluded,
+                    policy=cache.policy(fit=fit, seed=seed, sections=sections,
+                                        prepare=scorer.prepare if scorer is not None else None),
                 )
             except NsError as e:
                 if last_failure is None or e.code != "NS-E402":
@@ -792,9 +1077,12 @@ def assign_clips(
                         cache.unreachable.add(key)
                     last_failure = e
                     break  # the rest of the beat's slots are chosen again, without this clip
-                ss = round(rng.uniform(0.0, max(0.0, cand.duration - slot.length - 0.2)), 2)
+                planned = clip_in_point(sections, key, cand.duration, slot.length, seed)
+                ss = planned if planned is not None else round(
+                    rng.uniform(0.0, max(0.0, cand.duration - slot.length - 0.2)), 2
+                )  # no room left on the clip (only after the last-resort repeat): an old part is shown again
                 if probe is not None:
-                    clear = clear_in_point(probe, path, slot.length, ss, rng)
+                    clear = clear_in_point(probe, path, slot.length, ss, rng, sections.intervals(key))
                     if clear is None:
                         excluded.add(key)
                         downloaded = cache.fetched > fetched_before
@@ -812,21 +1100,38 @@ def assign_clips(
                                 )
                         break
                     ss = clear
+                # footage seen twice (only the last-resort repeat does it) is a relaxed pick; another part of
+                # the same clip is not: the final gate (`ClipReuse`) compares the parts the same way
+                again = any(ss < b and a < ss + slot.length for a, b in sections.intervals(key))
                 used.add(key)
+                sections.add(key, ss, slot.length)
                 pending.remove(slot)
                 shots.append(
                     Shot(bi, slot.start, slot.end, cand.source, cand.id, str(path), ss, cand.width,
-                         cand.height, cand.page_url, cand.license, kw, key in relaxed)
+                         cand.height, cand.page_url, cand.license, kw, key in relaxed or again)
                 )
                 cache.shot_placed()
     shots.sort(key=lambda s: s.start)
     return shots
 
 
-def fallback_beat(ctx: JobContext) -> dict[str, Any]:
-    """A single beat built from the channel keywords, used when a part has no visual plan."""
-    kws = ctx.channel.seed_keywords[:3] or ctx.channel.niche.split()[:3] or ["night"]
-    return {"sentence_start": 0, "sentence_end": 0, "keywords": kws, "mood": "eerie"}
+def channel_mood(ctx: JobContext) -> str:
+    """The first word of the channel's niche or seed keywords that names a mood the search knows ("horror"
+    for a horror channel), else "" (no mood search: a cooking channel is not searched for "eerie")."""
+    for text in (ctx.channel.niche, *ctx.channel.seed_keywords):
+        for w in re.findall(r"[a-z]+", text.lower()):
+            if w in MOOD_ALTERNATES or w in DARK_MOODS:
+                return w
+    return ""
+
+
+def fallback_beat(ctx: JobContext, words: Sequence[Word] = ()) -> dict[str, Any]:
+    """A single beat for a part or chapter with no visual plan (03-09): the words the narration says most,
+    else the channel's keywords, with the channel's own mood, over every sentence of `words`."""
+    kws = (narration_keywords(words) or ctx.channel.seed_keywords[:3] or ctx.channel.niche.split()[:3]
+           or ["night"])
+    last = max((w.sentence_idx for w in words), default=0)
+    return {"sentence_start": 0, "sentence_end": max(0, last), "keywords": kws, "mood": channel_mood(ctx)}
 
 
 class ClipsStage:
@@ -837,6 +1142,7 @@ class ClipsStage:
 
     name: str = "clips"
     tenant: Tenant = None
+    uses_embed: bool = True  # matches footage to the narration with the embed service (leased)
     inputs: tuple[str, ...] = ("visual_plan.json", "captions/report.json", "story.json")
     optional_inputs: tuple[str, ...] = ("parts.json",)
     outputs: tuple[str, ...] = ("clips/shots.json",)
@@ -854,34 +1160,38 @@ class ClipsStage:
         plan = ctx.read_json("visual_plan.json")
         treatment = visual_treatment(ctx.combo.visual_treatment)
         fmt = job_format(ctx, "short")
-        cache = ClipCache(ctx.db, ctx.paths, ctx.services.clip_sources, log=ctx.log)
-        cache.purge_expired()
+        cache = ClipCache.for_job(ctx)
+        cache.tidy()
         searcher = Searcher(ctx.services.clip_sources, log=ctx.log, lemma=make_lemmatizer(ctx.paths))
         blocked = blocked_for_job(ctx, ("clips/shots.json",))
-        probe = treatment_probe(treatment, (fmt.canvas.w, fmt.canvas.h)) if ff.available() else None
-        planned: list[tuple[int, list[dict[str, Any]], list[ShotSlot], float]] = []
+        probe = job_probe(ctx, treatment, (fmt.canvas.w, fmt.canvas.h))
+        scorer = FitScorer(ctx.services.embed, ctx.db, ctx.log)
+        planned: list[tuple[int, list[dict[str, Any]], list[ShotSlot], float, list[Word]]] = []
         for p in parts:
             n = p["n"]
             timeline = ctx.read_json(f"captions/s{n}.json")
             words = [Word.from_json(w) for w in timeline["words"]]
-            beats = [b for b in plan if b.get("part") in (n, None)] or [fallback_beat(ctx)]
+            beats = [b for b in plan if b.get("part") in (n, None)] or [fallback_beat(ctx, words)]
             total_s = float(timeline["audio_s"])
             spans = beat_spans(beats, words, total_s)
-            planned.append((n, beats, plan_slots(spans, shot_range(treatment.cut_range_s, fmt)), total_s))
-        cache.total = sum(len(slots) for _n, _b, slots, _t in planned)
+            slots = plan_slots(spans, shot_range(treatment.cut_range_s, fmt))
+            planned.append((n, beats, slots, total_s, words))
+        cache.total = sum(len(slots) for _n, _b, slots, _t, _w in planned)
         cache.report(force=True)  # "0 of N clips": the owner sees the size of the job before the first file
         out: dict[str, Any] = {}
         kept = KeptFootage(ctx, cache)
         try:
-            for n, beats, slots, total_s in planned:
+            for n, beats, slots, total_s, words in planned:
                 seed, used = clip_seed(ctx, f"s{n}"), set[tuple[str, str]]()
                 choose = partial(
                     assign_clips,
                     beats=beats, slots=slots, searcher=searcher, cache=cache, blocked=blocked,
                     seed=seed, wanted=footage_orientation(fmt), used=used,
                     extra_keywords=ctx.channel.seed_keywords, probe=probe, label=f"s{n}",
+                    scorer=scorer, words=words,
                 )
-                shots = kept.part(f"s{n}", [seed, treatment.name, beats, slots], blocked, used, choose)
+                made_from = [seed, treatment.name, beats, slots, words]
+                shots = kept.part(f"s{n}", made_from, blocked, used, choose)
                 out[f"s{n}"] = {
                     "total_s": total_s,
                     "treatment": treatment.name,
@@ -891,6 +1201,15 @@ class ClipsStage:
         finally:  # what the footage cost, also when the stage failed half way (F5)
             record_footage_cost(ctx, cache)
         ctx.write_json("clips/shots.json", out)
+
+
+def job_spent_bytes(ctx: JobContext) -> int:
+    """Bytes the job's earlier runs of the footage stages downloaded (`clips/footage.json`), 0 if unknown."""
+    try:
+        data = json.loads(ctx.file("clips/footage.json").read_text(encoding="utf-8"))
+        return max(0, sum(int(r.get("bytes", 0)) for r in data.get("runs", []) if isinstance(r, dict)))
+    except (OSError, ValueError, AttributeError, TypeError):
+        return 0
 
 
 def record_footage_cost(ctx: JobContext, cache: ClipCache) -> None:
@@ -903,7 +1222,9 @@ def record_footage_cost(ctx: JobContext, cache: ClipCache) -> None:
         except (OSError, ValueError, AttributeError):
             runs = []
         runs.append({"attempt": ctx.attempt, "files_downloaded": cache.fetched, "bytes": cache.bytes,
-                     "mb": round(cache.mb, 1), "shots": cache.placed})
+                     "mb": round(cache.mb, 1), "shots": cache.placed,
+                     "limit_mb": None if cache.budget_bytes is None else mb(cache.budget_bytes),
+                     "reused_at_limit": cache.limit_reuses, "over_limit": cache.over_budget})
         total = sum(int(r.get("bytes", 0)) for r in runs if isinstance(r, dict))
         job_mb = round(total / (1 << 20), 1)
         ctx.write_json("clips/footage.json", {"runs": runs, "bytes": total, "mb": job_mb})

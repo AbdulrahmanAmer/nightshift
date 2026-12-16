@@ -132,8 +132,8 @@ def test_an_outage_longer_than_the_tries_leaves_the_job_to_the_next_night_and_th
 
     def down(ctx: Any) -> None:
         first[:] = first or [ctx.job_id]
-        # one search and some files of the first part arrive, then nothing for the rest of this job
-        night.line.cut = range(night.line.asked + 3, 10**6) if ctx.job_id == first[0] else range(0)
+        # one search and one file of the first part arrive, then nothing for the rest of this job
+        night.line.cut = range(night.line.asked + 2, 10**6) if ctx.job_id == first[0] else range(0)
 
     night.on_clips = down
     report = night.run()

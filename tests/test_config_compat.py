@@ -29,7 +29,7 @@ from ns_common.config import (
     save_runtime,
 )
 from ns_common.config_compat import NEW_FIELDS, NewField, disk_dict, disk_dict_of, for_version, version_key
-from ns_common.models import Answers, Channel, Format, InstallState, Runtime, StepState, Strict
+from ns_common.models import Answers, Channel, Format, InstallState, LlamaCfg, Runtime, StepState, Strict
 from ns_common.paths import Paths
 from tests import frozen_config_models_0_1_14 as old_cfg
 from tests import frozen_models_0_1_14 as old
@@ -90,6 +90,7 @@ def test_every_field_a_settings_model_gained_since_0_1_14_is_in_the_table() -> N
         ("Answers", "nightly"), ("InstallerAnswers", "nightly_seen"),  # setup's nightly question (used once)
         ("InstallerAnswers", "shortcuts_here"),  # the yes to moving another install's shortcuts (used once)
         ("Runtime", "fake_gpu"), ("InstallerAnswers", "fake_gpu"),  # H-10: the simulated graphics card
+        ("LlamaCfg", "model"), ("LlamaCfg", "projector_path"),  # T09: what the story model is
     }  # what 0.1.15 and 0.1.16 add
 
 
@@ -119,7 +120,7 @@ def test_each_entry_says_when_and_why() -> None:
 
 # ---------------------------------------------------------------------------------------- plain-dict writers
 #: Every class a NewField may name, by name (InstallerAnswers is not importable from ns_common).
-CLASSES: dict[str, type[BaseModel]] = {c.__name__: c for c, _ in PAIRS}
+CLASSES: dict[str, type[BaseModel]] = {c.__name__: c for c in (*(now for now, _ in PAIRS), LlamaCfg)}
 
 
 def nested_classes(cls: type[BaseModel]) -> set[str]:

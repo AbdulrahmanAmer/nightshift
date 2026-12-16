@@ -524,3 +524,34 @@ def test_a_stage_declares_the_files_it_reads(tmp_home: Path, stage: str, reads: 
         before = inputs_hash(ctx, one)
         ctx.write_json(name, {"v": 2})
         assert inputs_hash(ctx, one) != before, name
+
+
+# ---------------------------------------------------------------- kept footage and the footage rules (T12)
+def _two_shots_of_one_part() -> dict[str, Any]:
+    from ns_studio.media.shotplan import Shot
+
+    shots = [Shot(0, s, s + 2.0, "stub", "a", "x.mp4", 0.0, 1080, 1920, "u", "l", "kw", False).to_json()
+             for s in (0.0, 2.0)]  # fmt: skip
+    return {"total_s": 4.0, "treatment": "t", "shots": shots}
+
+
+def test_footage_seen_twice_in_a_short_that_was_left_out_does_not_fail_the_rest(tmp_home: Path):
+    from ns_studio.media.dropped import POLICY_DROPPED, write_dropped
+    from ns_studio.policy.final_checks import repeated_clips
+
+    ctx = make_ctx(tmp_home)
+    ctx.write_json("clips/shorts_shots.json", {"s2": _two_shots_of_one_part()})
+    assert repeated_clips(ctx) == {("stub", "a", "s2")}
+    write_dropped(ctx, POLICY_DROPPED, {"s2": "used twice"})
+    assert repeated_clips(ctx) == set()
+
+
+def test_the_cache_cleanup_keeps_the_clips_a_half_made_job_goes_on_with(tmp_home: Path):
+    """The shot file is written when every part has its footage: until then only progress.json names it."""
+    from ns_studio.media.footage import files_of_unfinished_jobs, norm_path
+    from ns_studio.media.footage_kept import PROGRESS
+
+    ctx = make_ctx(tmp_home)
+    ctx.write_json(PROGRESS, {"_excluded": {"key": "", "files": {}, "clips": [["stub", "b"]]},
+                              "c1": {"key": "k", "files": {}, **_two_shots_of_one_part()}})  # fmt: skip
+    assert files_of_unfinished_jobs(ctx.paths) == {norm_path("x.mp4")}

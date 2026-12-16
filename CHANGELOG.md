@@ -13,18 +13,33 @@ All notable changes to Nightshift are recorded here. The format follows
 - The dashboard's header names what is not real: fake engines, a fake voice, placeholder footage or a test copy.
 
 ### Changed
+- The story model is one entry of `manifest.json`: an update or setup moves an install to the new model, keeps the
+  former file, and can go back. Without internet or room the former model stays in use.
+- `ns models get language` fetches this version's story model for an install that stayed on the former one.
 - `studio run --fake-services=tts` (or any other single service) leaves the other engines real: they are started and
   swapped on the card as in a normal run.
 - `dev/prove.py` works on any PC without naming its tools and its lock.
+- Footage is chosen by what a clip shows and what it weighs, and one long clip fills several shots, each with its own
+  part. A Shorts job downloads at most 400 MB and a long job 1200 MB, unless no clip it has can fill a shot; the clip
+  cache stays near 20 GB. The numbers are in `footage_limits.yaml` and can be changed in the home's `config` folder.
 - The release key and its backup are made by the release preparation itself (`dev/release_keys.ps1 -Create -IfMissing`):
   no USB stick and no step of the owner. The backup is saved first, in a folder only that Windows account can read.
 
 ### Fixed
+- A short network or engine outage no longer ends a video: the step is tried again and goes on from what it saved.
+  Finished footage, chapters and Shorts are kept.
+- A job such an outage did stop is continued by the next night, on at most three nights, then it waits for Retry.
+- One Short that cannot be made or fails a check is left out; the full video and the other Shorts are kept.
+- `studio run` goes on with the other jobs after one fails, and still ends with an error.
+- A channel can no longer take the series compilation, which cannot be made yet and failed every night.
 - A story that is too long or too short is fixed one scene at a time in a saved working file, instead of being typed
   again as a whole; a short chapter gains an event, not filler.
 - A finished Short is kept when its length misses the one planned but is still sensible (half to twice of it).
 - A chapter changed for continuity is brought to its length instead of ending the job.
 - A stopped Short goes on from the drafts it had.
+- A game or browser that holds the graphics card's memory no longer undoes an update.
+- The night's time estimates forget the times of a former story model.
+- A part without a visual plan takes its footage from its own words and the channel's mood, not always "eerie".
 - The smaller diagnostics zip hides the PC's names, folders and anything shaped like a key.
 - A log file that cannot be written no longer stops a job, and an FFmpeg that hangs ends with a clear error.
 - Videos put back after a database restore keep their originality hash.
@@ -42,6 +57,11 @@ All notable changes to Nightshift are recorded here. The format follows
 - The channel's keyword is no longer forced into titles, tags and hashtags of stories it does not fit.
 - A new idea is compared with stories that became a video, not with every idea an unfinished job ever drew.
 - A title no longer shows an internal label such as "i_never".
+- Stories are judged as fiction: only accusations against real people, sexual content with minors, working
+  instructions for harm and hate stop one. Dark events, invented brands and a hook the judge finds bold do not.
+- An opinion about tags, or about a Short standing alone, is a note and no longer ends a finished story's job.
+- A long video with fewer good Short moments than planned keeps the ones it has, after asking once more.
+- A series part or the owner's own script is no longer refused for a worn phrase or a long sentence.
 
 ### Removed
 - `dev/run_services_dev.ps1`, which started the engines with other settings than the product does.

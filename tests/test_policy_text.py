@@ -49,7 +49,7 @@ def stub_judge(answer=None, calls=None):
 
 def test_codes_cover_spec_table():
     assert set(CODES.values()) == POLICY_CODES
-    assert {"NS-E601", "NS-E602", "NS-E603", "NS-E604", "NS-E605", "NS-E606", "NS-E607"} <= POLICY_CODES
+    assert {"NS-E601", "NS-E602", "NS-E603", "NS-E605", "NS-E606", "NS-E607"} <= POLICY_CODES
     assert {"NS-E611", "NS-E612", "NS-E613", "NS-E614"} <= POLICY_CODES
 
 
@@ -75,8 +75,10 @@ def test_misleading_claims(tmp_home: Path):
     assert not res.passed and "true story" in res.detail
     _job(ctx, _seo(tags=["horror", "real footage"]))
     assert not tc.MisleadingClaims().run(ctx).passed
-    _job(ctx, hook="Caught on camera tonight")
+    _job(ctx, hook="This really happened tonight")
     assert not tc.MisleadingClaims().run(ctx).passed
+    _job(ctx, hook="Caught on camera tonight")
+    assert tc.MisleadingClaims().run(ctx).passed  # a story may say it; only "this is real" is refused
 
 
 def test_real_entities_blocklist_and_fallback_ner(tmp_home: Path):
@@ -120,26 +122,13 @@ def test_unsafe_topics_flags_and_notes(tmp_home: Path):
     assert not res2.passed and "minors" in res2.detail
 
 
-def test_hook_title_honesty(tmp_home: Path):
-    ctx = make_ctx(tmp_home)
-    assert tc.HookTitleHonesty(stub_judge()).run(ctx).passed  # nothing to judge yet
-    _job(ctx)
-    calls: list = []
-    assert tc.HookTitleHonesty(stub_judge(calls=calls)).run(ctx).passed
-    expected = [{"item": "s1", "title": "The Porch Light", "hook": "Someone keeps knocking."}]
-    assert calls[0][1]["items"] == expected
-    bait = {"verdict": "fail", "failed_items": ["s1"], "reason": "bait"}
-    res = tc.HookTitleHonesty(stub_judge(bait)).run(ctx)
-    assert not res.passed and "s1" in res.detail
-
-
 def test_standalone_short(tmp_home: Path):
     ctx = make_ctx(tmp_home)
     assert tc.StandaloneShort(stub_judge()).run(ctx).passed
     ctx.write_json("shorts_plan.json", [{"text": "A moment.", "hook": "h"}])
     assert tc.StandaloneShort(stub_judge()).run(ctx).passed
     res = tc.StandaloneShort(stub_judge({"verdict": "fail", "failed_items": ["1"]})).run(ctx)
-    assert not res.passed and "1" in res.detail
+    assert res.passed and "note" in res.detail and "1" in res.detail  # an opinion is noted, it ends nothing
 
 
 def test_metadata_spam_limits_and_judge(tmp_home: Path):
@@ -159,7 +148,7 @@ def test_metadata_spam_limits_and_judge(tmp_home: Path):
     assert "#Shorts" in tc.MetadataSpam(stub_judge()).run(ctx).detail
     ctx.file("seo_long.json").unlink()
     res = tc.MetadataSpam(stub_judge({"verdict": "fail", "reason": "celebrity tags"})).run(ctx)
-    assert not res.passed and "celebrity" in res.detail
+    assert res.passed and "note" in res.detail and "celebrity" in res.detail
 
 
 def _insert_story(
@@ -209,7 +198,6 @@ def test_text_checks_order_and_names():
         "unsafe_topics",
         "real_entities",
         "misleading_claims",
-        "hook_title_honesty",
         "self_similarity",
         "metadata_spam",
         "standalone_short",

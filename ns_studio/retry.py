@@ -3,7 +3,7 @@
 The ONE place that tells a passing cause (the network, an engine that restarts, a card in use) from a lasting
 one (a wrong key, a story that breaks a rule, a bug), by its code in `contracts/errors.json`. Two readers:
 `orchestrator.run_job` tries the stage again after a pause (`Tries`), and the nightly leaves a job that still
-stopped on such a cause for the next night (`passes`, `daily._stopped_passing`). A stage tried again keeps
+stopped on such a cause for the next night (`passes`, `daily._keep_for_next_night`). A stage tried again keeps
 what it saved (drafts, voice files, footage, finished videos), so it goes on at the item that failed.
 """
 

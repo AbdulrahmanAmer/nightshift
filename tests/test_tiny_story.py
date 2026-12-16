@@ -498,18 +498,14 @@ def test_the_story_is_short_warning_is_at_the_profiles_share_of_the_target(
 
 
 @pytest.mark.parametrize("tiny", [False, True])
-def test_shorts_selection_needs_four_moments_normally_and_two_when_tiny(
+def test_shorts_selection_asks_again_below_four_moments_normally_and_below_two_when_tiny(
     tmp_home: Path, monkeypatch: pytest.MonkeyPatch, tiny: bool
 ):
     ctx = master_ctx(monkeypatch, tmp_home, tiny=tiny, picked=(1, 4))  # the model finds two usable moments
     ctx.write_json("story.json", fake_story().model_dump())
-    if tiny:
-        REGISTRY["shorts_select"].run(ctx)
-        assert [i["chapter"] for i in ctx.read_json("shorts_plan.json")] == [1, 4]
-    else:
-        with pytest.raises(NsError) as ei:
-            REGISTRY["shorts_select"].run(ctx)
-        assert ei.value.code == "NS-E303" and "yielded 2 usable moments, need 4" in ei.value.detail
+    REGISTRY["shorts_select"].run(ctx)
+    assert [i["chapter"] for i in ctx.read_json("shorts_plan.json")] == [1, 4]
+    assert len(logged(ctx, "shorts_too_few")) == (0 if tiny else 2)
 
 
 class ExpandLlm(FakeLlm):
@@ -772,12 +768,8 @@ def test_a_series_part_at_the_tiny_scale_is_written_when_tiny_and_refused_when_n
 
 
 @pytest.mark.parametrize("tiny", [False, True])
-def test_a_series_part_needs_four_standalone_shorts_normally_and_two_when_tiny(tmp_home: Path, tiny: bool):
+def test_a_series_part_asks_again_below_four_shorts_normally_and_below_two_when_tiny(tmp_home: Path, tiny: bool):
     two = json.loads((FIXTURES_LLM / "shorts_select.json").read_text(encoding="utf-8"))["moments"][:2]
     ws, slug = workshop_with(tmp_home, tiny=tiny, overrides={"shorts_select": {"moments": two}})
-    if tiny:
-        assert len(ws.write_part(slug, 1)["shorts"]) == 2
-    else:
-        with pytest.raises(NsError) as ei:
-            ws.write_part(slug, 1)
-        assert ei.value.code == "NS-E303" and "need 4" in ei.value.detail
+    assert len(ws.write_part(slug, 1)["shorts"]) == 2
+    assert len(calls_named(ws, "shorts_select")) == (1 if tiny else 2)

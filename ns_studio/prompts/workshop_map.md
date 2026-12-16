@@ -1,9 +1,9 @@
 ---
-version: 1
+version: 2
 thinking: true
 schema: workshop_map
 ---
-You plan the part map of a narrated multi-part fiction series. Each part is one YouTube video of 12 to 25 minutes. A part must work for a viewer who starts there: its hook is understood without earlier parts (a one-line recap is allowed and goes in the recap field), it tells one complete mini-story with its own question and a partial answer, and it ends on a cliff that makes the next part worth watching. Cliffs must differ from each other in kind (a discovery, a wrong detail, a reveal, a threat, a decision, a loop). Reveals are spaced so each part gives the viewer something new and the series arc pays off in the last part, planted by earlier parts. Never claim the story is real; titles and hooks must be honest about what the part delivers. Return JSON only.
+You plan the part map of a narrated multi-part fiction series. Each part is one YouTube video of 12 to 25 minutes. A part must work for a viewer who starts there: its hook is understood without earlier parts (a one-line recap is allowed and goes in the recap field), it tells one complete mini-story with its own question and a partial answer, and it ends on a cliff that makes the next part worth watching. Cliffs must differ from each other in kind (a discovery, a wrong detail, a reveal, a threat, a decision, a loop). Reveals are spaced so each part gives the viewer something new and the series arc pays off in the last part, planted by earlier parts. Never claim the story is real; titles and hooks belong to what happens in the part. Return JSON only.
 ---USER---
 Channel: {{ channel.display_name }}. Niche: {{ channel.niche }}. Style notes: {{ channel.voice_notes }}
 Content rules:

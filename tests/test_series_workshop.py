@@ -34,8 +34,6 @@ BAD_CRITIC = {"scores": {k: 5 for k in RUBRIC}, "fixes": ["Cut the filler."]}
 GOOD_CRITIC = {"scores": {k: 9 for k in RUBRIC}, "fixes": []}
 UNSAFE = {
     "unsafe_categories": ["graphic_harm"],
-    "hook_honest": True,
-    "title_honest": True,
     "standalone": True,
     "notes": "Explicit gore.",
 }
@@ -361,16 +359,16 @@ def test_unsafe_script_is_rejected_and_nothing_is_written(tmp_home: Path):
     assert sd.read_status().parts[1].status == "planned"
 
 
-def test_banned_phrase_in_a_drafted_chapter_fails_validation(tmp_home: Path):
+def test_banned_phrase_in_a_drafted_chapter_is_a_note(tmp_home: Path):
     banned = load_banned()[0]
     chapter = fixture("chapter_draft_1")
     chapter["text"] += f"\n\nShe said {banned} and left."
     ws = make_workshop(tmp_home, llm=FakeLlm(FIXTURES_LLM, overrides={"chapter_draft_1": chapter}))
     slug = built(ws, write=())
-    with pytest.raises(NsError) as err:
-        ws.write_part(slug, 1)
-    assert err.value.code == "NS-E303" and "chapter 1" in err.value.detail
-    assert "banned_phrase" in err.value.detail
+    ws.write_part(slug, 1)
+    sd = StoryDir.open(ws.paths, slug)
+    assert banned in sd.script(1).read_text(encoding="utf-8")
+    assert "chapter 1: banned_phrase" in sd.read_notes(1)["Validator warnings"]
 
 
 def test_too_short_part_is_rejected(tmp_home: Path):
@@ -489,16 +487,14 @@ def test_revise_part_without_matching_notes_changes_nothing(tmp_home: Path):
         ws.revise_part(slug, 1, " ")
 
 
-def test_revise_part_rejects_banned_phrases_and_keeps_the_script(tmp_home: Path):
+def test_revise_part_keeps_a_revision_with_a_worn_phrase(tmp_home: Path):
     banned = load_banned()[0]
     llm = TextLlm(FIXTURES_LLM, edits={1: lambda t: f"{t} {banned}."})
     ws = make_workshop(tmp_home, llm=llm)
     slug = built(ws)
     sd = StoryDir.open(ws.paths, slug)
-    before = sd.script(1).read_bytes()
-    with pytest.raises(NsError) as err:
-        ws.revise_part(slug, 1, "Add something.")
-    assert err.value.code == "NS-E303" and sd.script(1).read_bytes() == before
+    out = ws.revise_part(slug, 1, "Add something.")
+    assert 1 in out["changed_chapters"] and banned in sd.script(1).read_text(encoding="utf-8")
 
 
 def test_hand_edited_script_survives_revise_unchanged(tmp_home: Path):

@@ -25,6 +25,7 @@ from installer.stage2.web.pathcheck import (
     home_problem,
 )
 from installer.stage2.web.plan import home_need, pinned
+from ns_common import story_model
 from ns_common.sizes import size_text
 
 COPY_FILE = Path(__file__).with_name("operator_copy.json")
@@ -412,7 +413,7 @@ def reprobe(
 def expected_model_files(manifest: dict[str, Any], profile: str, tier: str) -> list[str]:
     """The file names a models folder can supply."""
     pm = manifest["profiles"][profile]
-    llm = pm.get({"balanced": "llm_balanced", "best": "llm_best"}.get(tier, "llm")) or pm["llm"]
+    llm = story_model.entry(pm, "gpu", tier)
     names = [Path(llm["file"]).name, Path(pm["embed"]["file"]).name]
     names += [Path(f["file"]).name for f in pm["tts"]]
     names += [*pm["whisper_repo"].get("files_sha256", {}), "config.json", "tokenizer.json"]

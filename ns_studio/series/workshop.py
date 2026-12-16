@@ -63,8 +63,6 @@ from ns_studio.text.budget import (
     PACING_WPM,
     chapter_budget,
     distribute_words,
-    moment_limits,
-    short_body_words,
 )
 from ns_studio.text.models_local import ChapterDraft
 from ns_studio.text.prompts import call_json, call_text, parse_model
@@ -73,7 +71,7 @@ from ns_studio.text.stages_master import (
     HOOK_CONSTRAINTS,
     pairwise_continuity,
     remap_index,
-    resolve_moments,
+    select_moments,
     sentence_index_map,
     span_text,
 )
@@ -195,11 +193,10 @@ def _violations(violations: list[Violation | None]) -> list[Violation]:
     return [v for v in violations if v is not None]
 
 
-def _fail_hard(n: int, text: str) -> None:
-    """NS-E303 when the chapter has a banned phrase or a sentence over 35 words."""
+def _style_notes(n: int, text: str) -> list[str]:
+    """What chapter `n` says in a worn phrase or a sentence over 35 words: notes, never a reason to refuse."""
     found = _violations([check_banned(text, load_banned()), check_sentence_length(text)])
-    if found:
-        raise NsError("NS-E303", f"chapter {n}: " + "; ".join(f"{v.rule}: {v.detail}" for v in found))
+    return [f"chapter {n}: {v.rule}: {v.detail}" for v in found]
 
 
 def _bar_met(avg: float, low: float, bar: float) -> bool:
@@ -465,37 +462,7 @@ class Workshop:
 
     def _select_shorts(self, ctx: JobContext, story: Any, wpm: int) -> list[dict[str, Any]]:
         """M7 for a part: moments, five hooks and a judge each, a closing line; distinct hooks."""
-        buckets = sorted(ctx.channel.length_buckets)
-        cmin, cmax = ctx.channel.shorts_per_master
-        cmin = profile_of(ctx).moments_min(cmin)
-        raw = call_json(
-            ctx,
-            "shorts_select",
-            count_min=cmin,
-            count_max=cmax,
-            buckets=[
-                {
-                    "seconds": b,
-                    "body_words": short_body_words(b, wpm),
-                    "min_words": moment_limits(short_body_words(b, wpm))[0],
-                    "max_words": moment_limits(short_body_words(b, wpm))[1],
-                }
-                for b in buckets
-            ],
-            chapters=[
-                {
-                    "n": c.n,
-                    "title": c.title,
-                    "sentences": [
-                        {"idx": s.idx, "text": s.text, "words": word_count(s.text)} for s in c.sentences
-                    ],
-                }
-                for c in story.chapters
-            ],
-        )
-        moments = resolve_moments(
-            raw["moments"], story, buckets=buckets, wpm=wpm, count_min=cmin, count_max=cmax
-        )
+        moments = select_moments(ctx, story, wpm)
         used: set[str] = set()
         out: list[dict[str, Any]] = []
         for k, m in enumerate(moments, start=1):
@@ -524,8 +491,8 @@ class Workshop:
                 self.log.warn("short_not_standalone", slug=ctx.job_id, k=k)
                 continue
             out.append({**m, "text": text, "hook": chosen, "hooks": hooks[:5], "closing": closing})
-        if len(out) < cmin:
-            raise NsError("NS-E607", f"only {len(out)} stand-alone Shorts found, need {cmin}")
+        if not out:
+            raise NsError("NS-E607", "no Short of this part makes sense without the rest of it")
         return out
 
     def write_part(self, slug: str, n: int) -> dict[str, Any]:
@@ -533,7 +500,7 @@ class Workshop:
 
         Steps: chapter outline at the part's runtime budget, chapter drafts with the C5 `chapter_draft`
         prompt, critic/revise (at most 2 revisions each), continuity pass, hard validators, the policy gate
-        on the script (NS-E601/E602/E604), then Shorts selection (M7/M8 pieces). Nothing is written when a
+        on the script (NS-E601/E602), then Shorts selection (M7/M8 pieces). Nothing is written when a
         step fails. Returns a summary dict.
         """
         sd, status, ch, series, entry = self._pre_write_part(slug, n)
@@ -713,10 +680,10 @@ class Workshop:
     def _check_part(
         self, drafted: list[dict[str, Any]], target: int, wpm: int, total: int, profile: StoryProfile = NORMAL
     ) -> list[str]:
-        """Hard validators raise NS-E303; soft ones (reading level, lengths) are returned as notes."""
+        """NS-E303 for a part far too short; style, reading level and lengths are returned as notes."""
         warnings: list[str] = []
         for c in drafted:
-            _fail_hard(c["n"], c["text"])
+            warnings += _style_notes(c["n"], c["text"])
             soft = _violations(
                 [
                     check_length(c["text"], chapter_budget(c["word_budget"], wpm, profile)),
@@ -804,7 +771,8 @@ class Workshop:
                 ).strip()
                 new_text = normalize_text(answer) if answer and not UNCHANGED.fullmatch(answer) else c.text
                 if new_text != c.text:
-                    _fail_hard(c.n, new_text)
+                    for note in _style_notes(c.n, new_text):
+                        self.log.info("style_note", note, slug=slug, part=n)
                     changed.append(c.n)
                 chapters.append(c.model_copy(update={"text": new_text}))
             if changed:

@@ -48,8 +48,11 @@ $script:MinFreeGbHard = 2
 # Used only to rank drives when picking the default home: the full Small install by the same sum
 # (tests/test_installer_stage1.py keeps it equal to the number stage 2 computes).
 $script:RoomyGb = 60
+# What the story models of this version need: Set-ModelNeeds reads it from manifest.json (the `model` facts of
+# profiles.gpu), so another model changes it there. These are the values when the manifest says nothing.
 $script:MinRamGb = 15
 $script:MinVramMb = 15000
+$script:TierRamGb = [ordered]@{ Balanced = 31; Best = 31 }
 # a dev install (docs/DEV_MODE.md) writes stub models, so it needs far less
 $script:DevMinFreeGb = 10
 $script:DevMinRamGb = 4
@@ -226,6 +229,23 @@ function Get-CudaFromDriver {
         if ($major -ge $row.Min) { return (New-Object System.Version -ArgumentList $row.Cuda) }
     }
     return $null
+}
+
+function Set-ModelNeeds {
+    <# The memory and the card this version's story models need (manifest.json; the same facts and the same one
+       GB of allowance as ns_common/story_model.py). The Small model is what a PC must be able to run. #>
+    param($Manifest)
+    $models = Get-Prop (Get-Prop $Manifest 'profiles' $null) 'gpu' $null
+    $small = Get-Prop (Get-Prop $models 'llm' $null) 'model' $null
+    if ($null -eq $small) { return }
+    $script:MinRamGb = [int](Get-Prop $small 'min_ram_gb' 16) - 1
+    $script:MinVramMb = [int](Get-Prop $small 'min_vram_mb' 0)
+    $script:TierRamGb = [ordered]@{}
+    foreach ($tier in @(@('Balanced', 'llm_balanced'), @('Best', 'llm_best'))) {
+        $entry = Get-Prop $models $tier[1] $null
+        if ($null -eq $entry) { continue }
+        $script:TierRamGb[$tier[0]] = [int](Get-Prop (Get-Prop $entry 'model' $null) 'min_ram_gb' 16) - 1
+    }
 }
 
 function Resolve-CudaVersion {
@@ -646,23 +666,26 @@ function Get-PreflightRows {
     $cuda = $cudaInfo.version
     $gpuMissing = -not $Probe.gpu_name
     $gpuFail = 'fail'
+    $gpuLabel = 'NVIDIA RTX GPU'
+    # as it is sold: the 15000 MB a 16 GB card has at least is said as 16 (plan.card_gb in stage 2)
+    if ($script:MinVramMb -gt 0) { $gpuLabel += ", $([int][Math]::Ceiling($script:MinVramMb / 2048) * 2) GB" }
     if ($AllowCpu) { $gpuFail = 'warn' }
     if ($DevMode) {
         $gpuNote = 'no NVIDIA graphics card'
         if (-not $gpuMissing) { $gpuNote = [string]$Probe.gpu_name }
-        $rows.Add((New-Row 'gpu' 'NVIDIA RTX GPU, 16 GB' 'ok' '' "$gpuNote (dev mode, not needed)"))
+        $rows.Add((New-Row 'gpu' $gpuLabel 'ok' '' "$gpuNote (dev mode, not needed)"))
     }
     elseif ($gpuMissing) {
-        $rows.Add((New-Row 'gpu' 'NVIDIA RTX GPU, 16 GB' $gpuFail 'NS-E102' 'nvidia-smi found no GPU'))
+        $rows.Add((New-Row 'gpu' $gpuLabel $gpuFail 'NS-E102' 'nvidia-smi found no GPU'))
     }
     elseif ($Probe.vram_mb -le 0) {
-        $rows.Add((New-Row 'gpu' 'NVIDIA RTX GPU, 16 GB' 'warn' '' "$($Probe.gpu_name), video memory size not read"))
+        $rows.Add((New-Row 'gpu' $gpuLabel 'warn' '' "$($Probe.gpu_name), video memory size not read"))
     }
     elseif ($Probe.vram_mb -lt $script:MinVramMb) {
-        $rows.Add((New-Row 'gpu' 'NVIDIA RTX GPU, 16 GB' 'warn' '' "$($Probe.gpu_name), only $($Probe.vram_mb) MB of video memory"))
+        $rows.Add((New-Row 'gpu' $gpuLabel 'warn' '' "$($Probe.gpu_name), only $($Probe.vram_mb) MB of video memory"))
     }
     else {
-        $rows.Add((New-Row 'gpu' 'NVIDIA RTX GPU, 16 GB' 'ok' '' "$($Probe.gpu_name), $($Probe.vram_mb) MB"))
+        $rows.Add((New-Row 'gpu' $gpuLabel 'ok' '' "$($Probe.gpu_name), $($Probe.vram_mb) MB"))
     }
 
     # The label, the code and the state are decided separately: a FAIL (NS-E103) needs a version that was actually
@@ -706,8 +729,11 @@ function Get-PreflightRows {
     }
 
     # ram
-    $ramNote = 'Balanced and Best models available'
-    if ($Probe.ram_gb -lt 31) { $ramNote = 'Small model tier only' }
+    $larger = @($script:TierRamGb.Keys | Where-Object { $Probe.ram_gb -ge $script:TierRamGb[$_] })
+    $ramNote = 'Small model tier only'
+    if ($larger.Count -eq 1) { $ramNote = "$($larger[0]) model available" }
+    elseif ($larger.Count -gt 1) { $ramNote = "$($larger -join ' and ') models available" }
+    $ramLabel = "Memory, $($script:MinRamGb + 1) GB minimum"
     if ($DevMode) {
         if ($Probe.ram_gb -ge $script:DevMinRamGb) {
             $rows.Add((New-Row 'ram' 'Memory, 4 GB for dev mode' 'ok' '' "$($Probe.ram_gb) GB (dev mode needs $($script:DevMinRamGb) GB)"))
@@ -717,10 +743,10 @@ function Get-PreflightRows {
         }
     }
     elseif ($Probe.ram_gb -ge $script:MinRamGb) {
-        $rows.Add((New-Row 'ram' 'Memory, 16 GB minimum' 'ok' '' "$($Probe.ram_gb) GB ($ramNote)"))
+        $rows.Add((New-Row 'ram' $ramLabel 'ok' '' "$($Probe.ram_gb) GB ($ramNote)"))
     }
     else {
-        $rows.Add((New-Row 'ram' 'Memory, 16 GB minimum' 'warn' '' "$($Probe.ram_gb) GB is below the 16 GB minimum"))
+        $rows.Add((New-Row 'ram' $ramLabel 'warn' '' "$($Probe.ram_gb) GB is below the $($script:MinRamGb + 1) GB minimum"))
     }
 
     # disk on the home drive
@@ -1521,6 +1547,7 @@ if (-not (Test-Path -LiteralPath $manifestPath)) {
     exit 11
 }
 $Manifest = Get-Content -Raw -LiteralPath $manifestPath | ConvertFrom-Json
+Set-ModelNeeds -Manifest $Manifest
 $errorsPath = Join-Path $App 'contracts\errors.json'
 if (Test-Path -LiteralPath $errorsPath) {
     try { $script:ErrorsJson = Get-Content -Raw -LiteralPath $errorsPath | ConvertFrom-Json }

@@ -1,4 +1,4 @@
-r"""C2 `ns models get voicedesign|story_llm`: the optional model downloads, after setup.
+r"""C2 `ns models get voicedesign|story_llm|language`: the model downloads after setup.
 
 Both files are pinned in `manifest.json` (repo, file, sha256, bytes). The installer's downloader does the work
 (Range resume, SHA256 check, atomic rename), so a download started here resumes if it is stopped and a wrong
@@ -10,7 +10,9 @@ file is never kept. The dashboard (Settings > Models) calls this command.
   that engine looks for them (plus the Base weights its design mode also loads, when they are missing).
   `--all` plans both sets, for a PC that may switch engines.
 * `story_llm`: the story model (`story_llm`), into `models\llm`; `runtime.json` gets `llama.story_model_path`
-  so two-model mode can use it.
+  so two-model mode can use it, and `llama.story_flags` when the manifest names this model's own flags.
+* `language`: this version's story model for an install that still uses the former one (an update that could
+  not download it): `ns_supervisor.modelswap.adopt`.
 """
 
 from __future__ import annotations
@@ -25,11 +27,12 @@ from ns_common.logging import NsLogger
 from ns_common.models import Manifest
 from ns_common.paths import Paths
 from ns_common.runtime_read import read_runtime
+from ns_supervisor import modelswap
 
 if TYPE_CHECKING:
     from installer.stage2.downloader import DownloadItem, PlanResult
 
-KINDS = ("voicedesign", "story_llm")
+KINDS = ("voicedesign", "story_llm", "language")
 #: The reference engine's design mode loads the VoiceDesign weights and the Base weights (`ns_tts.engine`).
 REFERENCE_VOICEDESIGN = "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign"
 REFERENCE_BASE = "Qwen/Qwen3-TTS-12Hz-1.7B-Base"
@@ -81,14 +84,16 @@ def unavailable(
     The one rule, read before any network call by `plan_items` and by the dashboard's Get button.
     `voicedesign` needs a talker in `manifest.profiles.<profile>.tts_optional` unless the voice `engine` is
     `reference` (or `everything` plans it too): the PyTorch weights come from Hugging Face on any profile.
-    `story_llm` needs the profile's `story_llm`. An unknown `kind` or `profile` is not decided here
-    (`plan_items` raises for them).
+    `story_llm` needs the profile's `story_llm`; every profile has a `language` model. An
+    unknown `kind` or `profile` is not decided here (`plan_items` raises for them).
     """
     pm = manifest.profiles.get(profile)
     if pm is None or kind not in KINDS:
         return None
     if kind == "voicedesign":
         offered = bool(pm.tts_optional) or engine == "reference" or everything
+    elif kind == "language":
+        offered = True
     else:
         offered = pm.story_llm is not None
     return None if offered else _not_offered(kind, profile)
@@ -123,8 +128,10 @@ def plan_items(
             items += [_hf_item(f, paths.models_tts) for f in pm.tts_optional]
         if engine == "reference" or everything:
             items += reference_items(paths, tree or hf_tree, manifest.tts_fallback_revisions)
-    else:
+    elif kind == "story_llm":
         items = [_hf_item(pm.story_llm, paths.models_llm)] if pm.story_llm is not None else []
+    else:
+        raise ValueError("the language model is planned from the install's answers (modelswap.adopt)")
     if not items:  # a listing that came back empty: still nothing to download, and nothing was written
         raise NsError("NS-E122", _not_offered(kind, profile))
     return items
@@ -184,6 +191,15 @@ def get_model(
     man = manifest or load_manifest(app / "manifest.json")
     rt = read_runtime(paths)   # D-35: a missing or unreadable runtime.json stops here; never "assume gpu"
     profile, engine = rt.profile, rt.tts.engine
+    if kind == "language":
+        swap = modelswap.adopt(paths, app, echo, run_plan=run_plan)
+        if swap.state == modelswap.OWED:
+            raise NsError(swap.code, swap.said)
+        echo(swap.said or "This install already uses this version's story model.")
+        if swap.state == modelswap.MOVED:
+            echo("The engine uses it from its next start: run Nightshift - Stop All, then open Nightshift.")
+        return {"ok": True, "model": kind, "engine": engine, "files": [load_runtime(paths).llama.model_path],
+                "downloaded": int(swap.state == modelswap.MOVED)}
     items = plan_items(kind, man, profile, paths, engine=engine, everything=everything, tree=tree)
     todo = [i for i in items if not downloader.is_done(i)]
     if todo:
@@ -195,6 +211,9 @@ def get_model(
     if kind == "story_llm":
         rt = load_runtime(paths)
         rt.llama.story_model_path = str(items[0].dest)
+        story = man.profiles[profile].story_llm
+        if story is not None and story.model.flags is not None:     # else the main model's (06-08)
+            rt.llama.story_flags = story.model.flags.model_copy(deep=True)
         save_runtime(paths, rt)
         echo("Two-model mode can now use the story model (runtime.json updated).")
     return {

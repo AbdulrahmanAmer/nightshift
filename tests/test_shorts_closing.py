@@ -308,17 +308,17 @@ def test_a_profile_with_its_own_band_takes_its_limits_from_the_target_not_from_t
     )
 
 
-def test_a_budget_without_the_closing_allowance_let_the_longest_short_fail_qc(tmp_home: Path, tmp_path: Path):
+def test_a_budget_without_the_closing_allowance_let_the_longest_short_miss_its_length(
+    tmp_home: Path, tmp_path: Path
+):
     """Before: closing_words=0, a body at the cap and a 12-word closing line gave 1.22 x the 50 s bucket."""
     ctx = make_ctx(tmp_home)
     old = short_budget(50, "standard", hook_words=S.HOOK_MAX_WORDS, wpm=155)
     now = S.ideas_budget(ctx)
     assert now.max_words < old.max_words
     too_long = _short_seconds(tmp_path, 155, old.max_words, S.HOOK_MAX_WORDS, 12)
-    assert not duration_check(too_long, "short", 50).passed
-    assert duration_check(
-        _short_seconds(tmp_path, 155, now.max_words, S.HOOK_MAX_WORDS, 12), "short", 50
-    ).passed
+    assert too_long > 50 * 1.15  # QC keeps it now (`SHORT_KEEP_SHARE`), but it is not the length asked for
+    assert _short_seconds(tmp_path, 155, now.max_words, S.HOOK_MAX_WORDS, 12) <= 50 * 1.15
 
 
 def test_a_long_closing_line_is_kept_when_the_body_leaves_room_for_it(tmp_home: Path):
@@ -358,7 +358,7 @@ def test_the_shorts_budget_counts_the_closing_line_the_audio_gets(tmp_home: Path
 
 
 def test_a_closing_line_that_claims_the_story_is_real_is_replaced(tmp_home: Path):
-    for claim in ("This is a true story, follow for more.", "Caught on camera, follow for more."):
+    for claim in ("This is a true story, follow for more.", "This really happened, follow for more."):
         ctx = _hooks_ctx(tmp_home, _all_too_long(claim), [_part(1), _part(2)])
         REGISTRY["hooks"].run(ctx)
         closings = ctx.read_json("closings.json")

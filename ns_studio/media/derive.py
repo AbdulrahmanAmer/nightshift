@@ -27,11 +27,12 @@ from ns_studio.media.clips import (
     blocked_for_job,
     clip_seed,
     fallback_beat,
+    job_probe,
     make_lemmatizer,
     record_footage_cost,
-    treatment_probe,
 )
 from ns_studio.media.dropped import RENDER_DROPPED, say_dropped, write_dropped
+from ns_studio.media.footage_fit import FitScorer
 from ns_studio.media.formats import footage_orientation, shot_range, style_for_format
 from ns_studio.media.job_formats import job_format, job_format_entry
 from ns_studio.media.master import ShortSpec, load_shorts, load_words
@@ -146,7 +147,7 @@ def derive_short(
     })
 
     treatment = visual_treatment(spec.visual_treatment or ctx.combo.visual_treatment)
-    beats = short_beats(plan, spec, fallback_beat(ctx))
+    beats = short_beats(plan, spec, fallback_beat(ctx, words))
     spans = beat_spans(beats, words, total)
     slots = plan_slots(spans, shot_range(treatment.cut_range_s, fmt))
     seed = clip_seed(ctx, item)
@@ -155,7 +156,8 @@ def derive_short(
     shots = assign_clips(
         beats=beats, slots=slots, searcher=searcher, cache=cache, blocked=blocked, seed=seed,
         wanted=footage_orientation(fmt), used=used, extra_keywords=ctx.channel.seed_keywords,
-        probe=treatment_probe(treatment, canvas) if ff.available() else None, label=item,
+        probe=job_probe(ctx, treatment, canvas), label=item,
+        scorer=FitScorer(ctx.services.embed, ctx.db, ctx.log), words=words,
     )
     luma = fit_caption_contrast(
         words=words, style=style, opts=opts, shots=shots, total_s=total, size=canvas, ass_path=ass,
@@ -202,6 +204,7 @@ class ShortsDeriveStage:
 
     name: str = "shorts_derive"
     tenant: Tenant = None
+    uses_embed: bool = True  # matches footage to the narration with the embed service (leased)
     inputs: tuple[str, ...] = (
         "shorts_timing.json", "visual_plan.json", "captions/report.json", "short_combos.json",
     )
@@ -214,7 +217,8 @@ class ShortsDeriveStage:
         manifest = ctx.read_json("audio/manifest.json")
         captions_report = ctx.read_json("captions/report.json")
         plan = ctx.read_json("visual_plan.json")
-        cache = ClipCache(ctx.db, ctx.paths, ctx.services.clip_sources, log=ctx.log)
+        cache = ClipCache.for_job(ctx, long=True)  # the master's data limit: its clips stage's cost counts
+        cache.tidy()
         searcher = Searcher(ctx.services.clip_sources, log=ctx.log, lemma=make_lemmatizer(ctx.paths))
         blocked = blocked_for_job(ctx, ("clips/shorts_shots.json",))
         used: set[tuple[str, str]] = set()  # one set for all Shorts: siblings never share a clip (NS-E611)

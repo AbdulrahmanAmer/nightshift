@@ -30,11 +30,12 @@ from ns_studio.media.clips import (
     blocked_for_job,
     clip_seed,
     fallback_beat,
+    job_probe,
     make_lemmatizer,
     record_footage_cost,
-    treatment_probe,
 )
 from ns_studio.media.diskfull import run_ffmpeg
+from ns_studio.media.footage_fit import FitScorer
 from ns_studio.media.footage_kept import KeptFootage
 from ns_studio.media.master import (
     CARD_S,
@@ -152,33 +153,36 @@ def run_clips_master(ctx: JobContext) -> None:
     timeline = timeline_from_manifest(ctx)
     plan = ctx.read_json("visual_plan.json")
     treatment = visual_treatment(ctx.combo.visual_treatment)
-    cache = ClipCache(ctx.db, ctx.paths, ctx.services.clip_sources, log=ctx.log)
-    cache.purge_expired()
+    cache = ClipCache.for_job(ctx, long=True)
+    cache.tidy()
     searcher = Searcher(ctx.services.clip_sources, log=ctx.log, lemma=make_lemmatizer(ctx.paths))
     blocked = blocked_for_job(ctx, ("clips/shots.json",))
     # the Short path's black check and redo rules, on the master's own canvas (rc8 WP5, review f8)
-    probe = treatment_probe(treatment, LANDSCAPE) if ff.available() else None
+    probe = job_probe(ctx, treatment, LANDSCAPE)
     used: set[tuple[str, str]] = set()
     shots: list[Shot] = []
+    scorer = FitScorer(ctx.services.embed, ctx.db, ctx.log)
     planned = []
     for ch, t in zip(chapters, timeline, strict=True):
-        beats = [b for b in plan if b.get("chapter") == ch.n] or [fallback_beat(ctx)]
         words = load_words(ctx, f"c{ch.n}")
+        beats = [b for b in plan if b.get("chapter") == ch.n] or [fallback_beat(ctx, words)]
         spans = beat_spans(beats, words, t.end - t.audio_start)
-        planned.append((ch, t, beats, plan_slots(spans, treatment.long_cut_range_s)))
-    cache.total = sum(len(slots) for _ch, _t, _b, slots in planned)
+        planned.append((ch, t, beats, plan_slots(spans, treatment.long_cut_range_s), words))
+    cache.total = sum(len(slots) for _ch, _t, _b, slots, _w in planned)
     cache.report(force=True)  # "0 of N clips": the size of the job before the first file (FR F5)
     kept = KeptFootage(ctx, cache)
     try:
-        for ch, t, beats, slots in planned:
+        for ch, t, beats, slots, words in planned:
             seed = clip_seed(ctx, f"long|{ch.n}")
             choose = partial(
                 assign_clips,
                 beats=beats, slots=slots, searcher=searcher, cache=cache, blocked=blocked,
                 seed=seed, wanted="landscape", used=used, allow_other=False,
                 extra_keywords=ctx.channel.seed_keywords, probe=probe, label=f"c{ch.n}",
+                scorer=scorer, words=words,
             )
-            got = kept.part(f"c{ch.n}", [seed, treatment.name, beats, slots], blocked, used, choose)
+            made_from = [seed, treatment.name, beats, slots, words]
+            got = kept.part(f"c{ch.n}", made_from, blocked, used, choose)
             shots += [_shift(s, t.audio_start) for s in got]
             ctx.log.info("clips_selected", job_id=ctx.job_id, item="long", chapter=ch.n, shots=len(got))
     finally:  # what the footage cost, also when the stage failed half way (F5)

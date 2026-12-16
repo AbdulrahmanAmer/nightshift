@@ -131,6 +131,10 @@ def limit_adjective(limit_s: int) -> str:
     return f"{max(1, round(limit_s / 60))}-minute"
 
 
+#: The ledger lines an estimate reads: they name the story model they were measured with (04-10).
+MODEL_KINDS = ("stage", "acquire", "cut_expected", "missed")
+
+
 class OutOfTime(StudioError):
     """The night's decision before a stage or a wait for the graphics card was not BEGIN (`nightfit`): the
     job stops there (NS-W211), its finished stages kept; `daily._left_for_time` acts on `decision` (STOP: it
@@ -326,6 +330,8 @@ class Night:
     overhead_s: float | None = None
     #: the simulated card's mark (`simulated_card_mark`, read once when the night opens), or None
     card: str | None = None
+    #: (the story model in use, the one older lines were measured with): `ledger.story_model`, read likewise
+    models: tuple[str | None, str | None] | None = None
     #: the PC's sleeps found during this night (4b.4), oldest first
     sleeps: list[Sleep] = field(default_factory=list)
     _beat_warned: bool = False
@@ -337,6 +343,8 @@ class Night:
     def __post_init__(self) -> None:
         if self.card is None:
             self.card = simulated_card_mark(self.paths)
+        if self.models is None:
+            self.models = ledger.story_model(self.paths)
         if self.overhead_s is None and self.limit_s is not None:
             self.overhead_s = nightfit.overhead(
                 ledger.overhead_samples(self.lines), nightfit.default_overhead(self.limit_s)
@@ -417,9 +425,10 @@ class Night:
         """Gather the inputs and ask `nightfit.decide` (never raises a decision itself). A decision that is
         not a plain BEGIN is written to the ledger (`decision`) with the numbers it was taken on."""
         room = self.room_s
-        stages = tuple(_estimate(self.lines, plan, n, room) for n in names)
+        measured = ledger.of_model(self.lines, *(self.models or (None, None)))
+        stages = tuple(_estimate(measured, plan, n, room) for n in names)
         job_s, basis = nightfit.job_seconds(plan, stages, whole=where == nightfit.NEW)
-        load = ledger.load_samples(self.lines, service) if service else []
+        load = ledger.load_samples(measured, service) if service else []
         q = nightfit.Question(
             where, self.left_s(), self.begun_tonight, room, stages, job_s, basis, self.job_facts(job_id),
             load_s=nightfit.overhead(load, 0.0), wait_cap_s=wait_cap_s,
@@ -443,6 +452,8 @@ class Night:
         line.setdefault("run_id", self.run_id)
         if self.card is not None:  # measured on the simulated card: every line says so (H-10)
             line.setdefault("simulated_card", self.card)
+        if kind in MODEL_KINDS and self.models and self.models[0]:
+            line.setdefault("llm", self.models[0])
         self.lines.append(line)
         if line.get("run_id") == self.run_id:
             for key in ("seconds", "wait_s", "load_s"):
@@ -650,6 +661,9 @@ def job_line(ctx: JobContext, kind: str, **fields: Any) -> None:
         mark = simulated_card_mark(ctx.paths)
         if mark is not None:  # measured on the simulated card (H-10)
             line["simulated_card"] = mark
+        model = ledger.story_model(ctx.paths)[0]
+        if kind in MODEL_KINDS and model:
+            line["llm"] = model
         ledger.write(ctx.paths, {"kind": kind, "at": now.isoformat(timespec="seconds"), **line}, when=now,
                      log=ctx.log)
     except Exception as e:  # noqa: BLE001 - the ledger never stops a job

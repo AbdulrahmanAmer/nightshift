@@ -211,7 +211,7 @@ def _llm(answers):
 
 def _pc(**kw):
     base = {
-        "unsafe_categories": [], "hook_honest": True, "title_honest": True, "standalone": None, "notes": "",
+        "unsafe_categories": [], "standalone": None, "notes": "",
     }
     return base | kw
 
@@ -225,12 +225,8 @@ def test_default_judge_unsafe_topics(tmp_home: Path):
     assert not judge.verdict_failed(judge.default_judge(ctx, "unsafe_topics", story="A story."))
 
 
-def test_default_judge_hook_title_and_standalone_per_item(tmp_home: Path):
+def test_default_judge_standalone_per_item(tmp_home: Path):
     ctx = make_ctx(tmp_home)
-    items = [{"item": "s1", "title": "T1", "hook": "H1"}, {"item": "s2", "title": "T2", "hook": ""}]
-    ctx.services.llm = _llm([_pc(hook_honest=False, notes="bait"), _pc()])
-    ans = judge.default_judge(ctx, "hook_title_honesty", story="S", items=items)
-    assert ans["failed_items"] == ["s1"] and "bait" in ans["reason"]
     moments = [{"k": 1, "text": "m1", "hook": ""}, {"k": 2, "text": "m2", "hook": ""}]
     ctx.services.llm = _llm([_pc(standalone=True), _pc(standalone=False, notes="needs context")])
     ans2 = judge.default_judge(ctx, "standalone_short", story="S", moments=moments)

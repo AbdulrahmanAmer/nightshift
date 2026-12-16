@@ -224,8 +224,42 @@ def picked_clip_uses(ctx: JobContext) -> list[ClipUse] | None:
     return uses
 
 
+#: Seconds two parts of one clip may touch by rounding without counting as the same footage.
+PART_TOUCH_S = 0.05
+
+
+def repeated_clips(ctx: JobContext) -> set[tuple[str, str, str]]:
+    """(source, clip id, item) of clips whose footage is seen twice in an item: two shots take overlapping
+    parts of the file. One long clip may fill several shots, each with a part of its own (T12). A shot that
+    does not say which part it takes counts as taking the whole clip."""
+    parts: dict[tuple[str, str, str], list[tuple[float, float]]] = {}
+    gone = dropped_items(ctx)  # a Short that was left out is not published
+    for name in SHOT_FILES:
+        if not ctx.file(name).exists():
+            continue
+        for item, entry in ctx.read_json(name).items():
+            if item in gone:
+                continue
+            for shot in entry.get("shots", []):
+                try:
+                    ss = float(shot["ss"])
+                    part = (ss, ss + float(shot["end"]) - float(shot["start"]))
+                except (KeyError, TypeError, ValueError):
+                    part = (0.0, float("inf"))
+                parts.setdefault((str(shot["source"]), str(shot["clip_id"]), str(item)), []).append(part)
+    out: set[tuple[str, str, str]] = set()
+    for key, taken in parts.items():
+        taken.sort()
+        seen_to = taken[0][1]
+        for start, end in taken[1:]:
+            if start < seen_to - PART_TOUCH_S:
+                out.add(key)
+            seen_to = max(seen_to, end)
+    return out
+
+
 class ClipReuse(Check):
-    """Spec 7.4: no clip twice in a video, 14 days per channel, 30 days across channels (E613).
+    """Spec 7.4: no footage twice in a video, 14 days per channel, 30 days across channels (E613).
 
     The job's own picks come from the shot files (the `clip_usage` rows of a job do not exist yet when this
     gate runs; they are the fallback for a job without shot files). A clip picked by the NS-W405 relaxation,
@@ -243,19 +277,21 @@ class ClipReuse(Check):
         """Check this job's clip picks against each other and against earlier usage."""
         now = self.clock()
         uses = picked_clip_uses(ctx)
+        from_rows = uses is None
         if uses is None:
             rows = ctx.db.query("select source, clip_id, item from clip_usage where job_id=?", (ctx.job_id,))
             uses = [(r["source"], r["clip_id"], r["item"], False) for r in rows]
         problems: set[str] = set()
         warnings: set[str] = set()
-        seen: set[tuple[str, str, str]] = set()
-        for source, clip_id, item, _relaxed in uses:
-            key = (source, clip_id, item)
-            if key in seen:
-                (warnings if self._has_relaxed(uses, key) else problems).add(
-                    f"{source}/{clip_id} used twice in {item}"
-                )
-            seen.add(key)
+        if from_rows:  # a usage row does not say which part of the clip was shown
+            keys = [(s, c, i) for s, c, i, _r in uses]
+            repeated = {k for k in keys if keys.count(k) > 1}
+        else:
+            repeated = repeated_clips(ctx)
+        for key in repeated:
+            (warnings if self._has_relaxed(uses, key) else problems).add(
+                f"{key[0]}/{key[1]} used twice in {key[2]}"
+            )
         for source, clip_id in {(s, c) for s, c, _i, _r in uses}:
             all_relaxed = all(rl for s, c, _i, rl in uses if (s, c) == (source, clip_id))
             others = ctx.db.query(

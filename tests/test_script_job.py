@@ -2,7 +2,7 @@
 """A story the owner (or the Assistant) wrote becomes a video: `JobRunRequest.script`, `studio run --script`,
 `POST /api/jobs/run` with a script and the Assistant's `start_script_job`. The text goes through a variant of
 the `script_import` stage; the owner's words are never cut, extended or replaced, and everything the pipeline
-would reject after the voice or the render (length, banned phrases, long sentences, chapters) is refused
+would reject after the voice or the render (length, chapters) is refused
 before a job exists."""
 
 from __future__ import annotations
@@ -219,13 +219,11 @@ def test_a_long_video_is_always_five_to_seven_chapters():
         plan_script(stray, "shorts_only", PACINGS)
 
 
-def test_banned_phrases_and_very_long_sentences_are_refused():
-    banned = next(ln.strip() for ln in (Path(__file__).parents[1] / "contracts" / "policy" / "banned_phrases.txt").read_text(encoding="utf-8").splitlines() if ln.strip() and not ln.startswith("#"))
-    with pytest.raises(ScriptRefused, match="does not allow"):
-        plan_script(SHORT + f" And then I said {banned} out loud to nobody at all.", "shorts_only", PACINGS)
-    run_on = " ".join(["word"] * 40) + "."
-    with pytest.raises(ScriptRefused, match="sentence in the script is too long to narrate well.*35 words or fewer"):
-        plan_script(SHORT + " " + run_on, "shorts_only", PACINGS)
+def test_the_owners_wording_is_never_refused():
+    """A worn phrase ("to be honest") or a long sentence in the owner's own script is the owner's choice."""
+    run_on = "I ran " + ", and then I ran".join([" down the hall"] * 10) + "."
+    plan = plan_script(SHORT + " To be honest, I was scared. " + run_on, "shorts_only", PACINGS)
+    assert "To be honest" in plan.markdown and "down the hall, and then I ran down" in plan.markdown
 
 
 # ------------------------------------------------------------------ the studio job
@@ -561,7 +559,6 @@ def test_post_jobs_run_refuses_a_bad_script_in_plain_words(env_client):
         ({"script": "x" * 30001}, "200 to 30000 characters"),
         ({"script": 12}, "valid string"),
         ({"script": long_script(600)}, "A Short can be about 2:45 at most"),
-        ({"script": SHORT + " " + " ".join(["word"] * 40) + "."}, "too long to narrate well"),
         ({"script": "## 1. One\n\nHello there friend.\n\n## 3. Three\n\n" + SHORT}, "chapter headings in the script do not work"),
     ):
         r = post(**dict[str, Any](body))

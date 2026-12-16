@@ -62,7 +62,13 @@ CREATE TABLE IF NOT EXISTS clips (
   width INTEGER, height INTEGER, duration REAL,
   local_path TEXT,
   fetched_at TEXT NOT NULL,
-  keywords TEXT,                     -- JSON array
+  keywords TEXT,                     -- JSON array: the search words that fetched the clip
+  -- What the site says the clip shows (08b-05); a database made before has them added by Db.migrate.
+  title TEXT,
+  tags TEXT,                         -- JSON array of the site's tags
+  size_bytes INTEGER,                -- the file in the cache
+  embedding BLOB,                    -- float32 vector of "title, tags" (ns_common.embed_client.to_blob)
+  last_used_at TEXT,                 -- the cache's least-recently-used order (03-06)
   PRIMARY KEY (source, clip_id)
 );
 

@@ -344,7 +344,7 @@ One job = **one story → one long-form master → 4–6 derived Shorts.** Write
 - **Shorts shot length:** 1.5–3 s; a 50 s Short ≈ 20 clips, drawn from the vertical pool fetched for its beats.
 - **Keyword dedupe:** `visual_plan` keywords are normalized (lowercase, lemmatized) and deduped per job; one API search (per source, per orientation) per unique keyword, page size 80. Typical job: **≤ 60 unique keywords → ≤ 240 API calls**, under Pexels' 200/hour when spread across the job (client enforces a token bucket: Pexels 180/h, Pixabay 90/min, and honours `429`).
 - **Cache:** every downloaded clip is kept in `cache\clips\<source>\<id>.mp4` with metadata (`source,id,url,license,duration,w,h,fetched_at,keywords[]`) for 90 days. Cache hits cost no API call. Pixabay search responses are cached 24 h as required.
-- **Reuse rules:** no clip twice in one video (unless the relaxation below applies) · no clip twice on one channel within **14 days** · no clip on two channels within **30 days** · a Short may use clips also used in its own master (different orientation anyway). Enforced from `clip_usage` in SQLite; a violation picks the next candidate, never fails the job unless the pool is empty (`NS-E402`, then the beat falls back to a mood-only keyword search). **Relaxation (decision D19, §13):** when every candidate for a beat is used or blocked, the picker first drops the 14/30-day windows ("earlier footage is reused"); if the pool is still too small it lets the same video repeat footage ("footage from this video is repeated"). Either way it logs `NS-W405` and marks those shots `relaxed` for the final gate, instead of failing the job after the writing and the voice are done. `NS-E402` is raised only when no relaxed pick exists.
+- **Reuse rules:** no footage twice in one video (unless the relaxation below applies); a long clip may fill up to `max_uses_per_clip` shots, each with its own part of the file · no clip twice on one channel within **14 days** · no clip on two channels within **30 days** · a Short may use clips also used in its own master (different orientation anyway). Enforced from `clip_usage` in SQLite; a violation picks the next candidate, never fails the job unless the pool is empty (`NS-E402`, then the beat falls back to a mood-only keyword search). **Relaxation (decision D19, §13):** when every candidate for a beat is used or blocked, the picker first drops the 14/30-day windows ("earlier footage is reused"); if the pool is still too small it lets the same video repeat footage ("footage from this video is repeated"). Either way it logs `NS-W405` and marks those shots `relaxed` for the final gate, instead of failing the job after the writing and the voice are done. `NS-E402` is raised only when no relaxed pick exists.
 - **Selection:** prefer ≥ 1080 p, duration ≥ shot length + 1 s, no watermark flag, no faces when `mood` is `intimate`/`horror` (Pexels/Pixabay don't expose this; we skip clips whose title/tags include `person, portrait, face`). Landscape in a vertical edit → centre crop over a blurred fill; portrait in a landscape edit is never used.
 
 ### 7.5 TTS chunking (WP-C + WP-E)
@@ -830,20 +830,17 @@ Every output shape is a **format preset** in `ns_studio/presets/formats/<id>.yam
 **Known weakness, stated plainly:** AI narration over stock footage is the visual fingerprint of channels removed in the reported January 2026 sweep. Nightshift's differentiators are the writing quality, the voice, honest metadata and variety. Visuals are the weakest layer and the first thing to upgrade after launch (custom B-roll, generated imagery, or on-brand motion graphics).
 
 ### 18.3 Content safety rules (`contracts/policy/unsafe_topics.yaml`)
-Blocked from ideas and stories, and re-checked at both gates:
-- Real, named people (living or dead), real brands as villains, real crimes or tragedies presented as fact.
-- Minors in any sexual, violent or endangering context.
-- Graphic gore, self-harm/suicide methods, instructions for weapons or drugs, hate or harassment of protected groups.
-- Medical, legal, financial or political advice.
-- Content imitating news reports or emergency alerts.
+The stories are fiction, and nothing judges them as true or false. Only these are blocked, in ideas and in stories:
+- A real living or recently dead person, recognisable by name, shown doing something criminal or shameful.
+- Anyone under 18 in sexual content.
+- Working instructions for self-harm, weapons or drugs.
+- A story that itself demeans a protected group.
 
-Horror and dark themes are allowed **as fiction** with implied, not graphic, violence. The `mature` audience adds an "age-restriction suggested" note when the classifier flags intensity.
+Everything else is allowed, dark and violent events and invented names included. The `mature` audience adds an "age-restriction suggested" note when the classifier flags intensity.
 
-### 18.4 Honest metadata rules
-- **No "true story", "real", "happened to me" claims** in titles, descriptions or tags for fiction. Every description carries "Original fiction." when `fiction_label: true`.
-- The hook and title must match what actually happens (judged by `policy_check.md`). No bait.
-- Tags must be relevant. No unrelated trending tags or competitor channel names.
-- Thumbnails must reflect the actual story.
+### 18.4 Metadata rules
+- **No explicit claim that a story is real** ("true story", "real footage", "this really happened") in titles, descriptions, tags or hooks. Every description carries "Original fiction." when `fiction_label: true`.
+- Tag count and length stay inside the limits. What the judge thinks of the tags' relevance, or of a Short standing alone, is a note for the owner and never ends a job.
 
 ### 18.5 Retention design
 **Shorts**
@@ -883,11 +880,10 @@ Horror and dark themes are allowed **as fiction** with implied, not graphic, vio
 |---|---|---|---|
 | `unsafe_topics` | text | LLM classifier flags any §18.3 item | E601 |
 | `real_entities` | text | spaCy `PERSON`/`ORG`/`GPE`/`EVENT` entity, or the text itself, matches `real_entities_block.txt` (real people and tragedies). Any other name is invented and allowed | E602 |
-| `misleading_claims` | text | Any `misleading_claims.txt` phrase ("true story", "real footage", "caught on camera"…) in title/description/tags/hooks | E603 |
-| `hook_title_honesty` | text | Judge says the hook or title promises something the story doesn't deliver | E604 |
+| `misleading_claims` | text | Any `misleading_claims.txt` phrase ("true story", "real footage", "this really happened"…) in title/description/tags/hooks | E603 |
 | `self_similarity` | text | Embedding similarity > 0.85 to any of the channel's past stories, or > 0.80 to another channel's | E605 |
-| `metadata_spam` | text | Tag count/length limits exceeded, or judge marks tags irrelevant | E606 |
-| `standalone_short` | text | Judge says a selected Short moment doesn't make sense without the master | E607 |
+| `metadata_spam` | text | Tag count/length limits exceeded. Tags the judge finds irrelevant are a note | E606 |
+| `standalone_short` | text | Never; a Short moment the judge finds hard to follow without the master is a note | — |
 | `render_uniqueness` | final | Perceptual hash (pHash of 10 sampled frames) too close to any prior render on any channel. A Short may share narration with its parent master but must differ in visuals and include its new hook | E611 |
 | `long_runtime` | final | Master < 8:30, or a mid-roll suggestion in the first/last 2 min | E612 |
 | `clip_reuse` | final | Violates §7.4 rules | E613 |

@@ -466,6 +466,10 @@ class FakeUpdateAdapter:
         """None (every model can be had) unless a test put a reason in `unavailable_models`."""
         return getattr(self, "unavailable_models", {}).get(name)
 
+    def model_owed(self) -> str:
+        """Nothing is owed unless a test says so."""
+        return getattr(self, "owed_model", "")
+
     def get_model(self, name: str, on_line: Callable[[str], None] = lambda _l: None) -> tuple[int, str]:
         """Pretend to download."""
         self.downloaded = [*getattr(self, "downloaded", []), name]
