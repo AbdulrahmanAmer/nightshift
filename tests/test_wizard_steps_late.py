@@ -385,6 +385,49 @@ def test_s08_service_failures_stop_the_install(tmp_path: Path):
         assert e2.value.code == "NS-E203" and bad in e2.value.detail
 
 
+def test_s08_any_other_failing_check_stops_the_install(tmp_path: Path):
+    """10a-03: supervisor.status, vram.idle and a check no handler names are not passes."""
+    for i, bad in enumerate((names.SUPERVISOR_STATUS, names.VRAM_IDLE)):
+        ctx2, _ = smoke_ctx(tmp_path / f"c{i}", {bad})
+        with pytest.raises(NsError) as e2:
+            S08Smoke().run(ctx2)
+        assert e2.value.code == "NS-E202" and bad in e2.value.detail
+        assert ctx2.flag("smoke") != "passed"
+    report = {"checks": [{"name": n, "passed": True} for n in names.QUICK_CHECKS]
+              + [{"name": "something.new", "passed": False, "log": "it broke"}]}
+    runner = FakeRunner(tmp_path / "d3", results={"ns verify --quick": RunResult(1, json.dumps(report))})
+    ctx3 = resolved(tmp_path / "c3", runner=runner)
+    with pytest.raises(NsError) as e3:
+        S08Smoke().run(ctx3)
+    assert e3.value.code == "NS-E202" and "something.new" in e3.value.detail and "it broke" in e3.value.detail
+
+
+def test_s08_a_failing_exit_with_no_failing_check_is_not_a_pass(tmp_path: Path):
+    report = {"checks": [{"name": n, "passed": True} for n in names.QUICK_CHECKS]}
+    runner = FakeRunner(tmp_path / "d", results={"ns verify --quick": RunResult(3, json.dumps(report))})
+    ctx = resolved(tmp_path / "c", runner=runner)
+    with pytest.raises(NsError) as e:
+        S08Smoke().run(ctx)
+    assert e.value.code == "NS-E202" and "exited with 3" in e.value.detail
+
+
+def test_s08_a_check_that_measured_nothing_is_not_called_ok(tmp_path: Path):
+    rows = [{"name": n, "passed": True, "value": "n/a" if n == names.VRAM_IDLE else 1}
+            for n in names.QUICK_CHECKS]
+    said = RunResult(0, json.dumps({"checks": rows}))
+    runner = FakeRunner(tmp_path / "d", results={"ns verify --quick": said})
+    ctx = resolved(tmp_path / "c", runner=runner)
+    S08Smoke().run(ctx)
+    table = dict(map(tuple, ctx.ui.tables[0][1]))
+    assert table[names.VRAM_IDLE] == "not checked" and table[names.LLAMA_START] == "ok"
+
+
+def test_s08_the_fallback_checks_still_pass_with_a_warning(tmp_path: Path):
+    ctx2, _ = smoke_ctx(tmp_path, {names.NVENC_PROBE})
+    S08Smoke().run(ctx2)
+    assert ctx2.flag("smoke") == "passed" and [c for c, _ in ctx2.warnings] == ["NS-W401"]
+
+
 def test_s08_no_report_is_e202_and_report_file_is_a_fallback(tmp_path: Path):
     runner = FakeRunner(tmp_path / "desktop", results={"ns verify --quick": RunResult(1, "", "boom")})
     ctx = resolved(tmp_path, runner=runner)
@@ -580,6 +623,22 @@ def test_s09_a_refused_scheduler_never_blocks_the_install(tmp_path: Path):
     assert not schedule_file(ctx.paths).exists() and read_run_time(ctx.paths) is None   # no task, no file
     saved = json.loads((ctx.paths.config / "dashboard.json").read_text(encoding="utf-8"))
     assert saved["run_time"] == "03:00"                  # the chosen time stays a preference
+
+
+def test_s09_a_scheduler_that_gave_no_answer_is_not_called_installed(tmp_path: Path):
+    """10a-14: a repair that asked for nothing, and `ns schedule install` did not answer: not "installed"."""
+    app = launcher_app(tmp_path, [])
+    runner = FakeRunner(tmp_path / "desktop", results={
+        "ns schedule install --time 03:00 --setup again": RunResult(1, "", "the service did not answer")})
+    ctx = make_test_context(
+        tmp_path, raw_answers=example_answers(), resolve=True, app_path=app, runner=runner
+    )
+    ctx.set_flag("first_install", False)
+    step = S09ShortcutsScheduler()
+    step.run(ctx)
+    assert ctx.flag("schedule") == "unchecked" and ctx.flag("schedule") != "installed"
+    assert "not checked (the service did not answer)" in ctx.ui.text
+    step.verify(ctx)                                     # a state setup can stand on: no blocker
 
 
 def test_s09_an_interactive_only_task_is_registered_and_the_owner_is_told(tmp_path: Path):

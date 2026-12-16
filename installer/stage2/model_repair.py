@@ -150,10 +150,36 @@ def _set_aside(ctx: StepContext, item: vd.DownloadItem, row: vd.Row) -> None:
     ctx.log.warn("model_damaged", f"{dest} does not match its SHA256 ({row.detail}): set aside, to fetch")
 
 
+def _size_only(ctx: StepContext, items: list[DownloadItem]) -> list[DownloadItem]:
+    """On a Repair: the model files on disk that no hash is pinned for (the owner's own story model, whisper's
+    side files). They cannot be checked by hash; they are checked by size (10a-07)."""
+    if not isinstance(ctx.flag(RECHECK_FLAG), str) or ctx.simulate:
+        return []
+    return [i for i in items if vd.is_model(i) and not i.stub and not pinned_sha256(i.sha256)
+            and Path(i.dest).is_file()]
+
+
 def check_models(ctx: StepContext, items: list[DownloadItem]) -> list[DownloadItem]:
     """Step 1 (see the module): returns the damaged files set aside in this run."""
     _sweep_markers(ctx, items)
     _sweep_record(ctx, items)
+    damaged = _check_by_hash(ctx, items)
+    sized = _size_only(ctx, items)
+    kept: list[str] = []
+    for item in sized:
+        row = vd.check_item(item, quick=True)
+        if row.status == vd.BAD:
+            _set_aside(ctx, item, row)
+            damaged.append(item)
+        elif row.status != vd.UNREADABLE:
+            kept.append(Path(item.dest).name)
+    if kept:
+        ctx.ui.say(f"{len(kept)} model files have no pinned hash, so they were checked by size only: "
+                   f"{', '.join(kept)}.")
+    return damaged
+
+
+def _check_by_hash(ctx: StepContext, items: list[DownloadItem]) -> list[DownloadItem]:
     todo = unhashed(ctx, items)
     if not todo:
         return []

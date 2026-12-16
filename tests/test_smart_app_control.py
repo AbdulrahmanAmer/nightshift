@@ -115,7 +115,7 @@ def test_the_installer_runner_turns_a_blocked_launch_into_a_result_that_classifi
     def blocked(*args: Any, **kwargs: Any) -> None:
         raise os_error(4551, "An Application Control policy has blocked this file")
 
-    monkeypatch.setattr(runner_mod.subprocess, "run", blocked)
+    monkeypatch.setattr(runner_mod.subprocess, "Popen", blocked)
     res = SubprocessRunner().run([r"D:\Nightshift\bin\uv\uv.exe", "--version"])
     assert res.returncode == 126 and not res.ok
     assert looks_blocked(res.text) and "uv.exe" in res.text
@@ -127,7 +127,7 @@ def test_the_installer_runner_still_raises_other_os_errors(monkeypatch: pytest.M
     def denied(*args: Any, **kwargs: Any) -> None:
         raise PermissionError(13, "denied")
 
-    monkeypatch.setattr(runner_mod.subprocess, "run", denied)
+    monkeypatch.setattr(runner_mod.subprocess, "Popen", denied)
     with pytest.raises(PermissionError):
         SubprocessRunner().run(["x.exe"])
 
