@@ -150,6 +150,8 @@ class PickPolicy:
     max_uses: int = 1
     #: How well a clip fits the beat, 0..1 (tags and description against the beat's words); None: not asked.
     fit: Callable[[ClipCandidate], float] | None = None
+    #: Called with candidates before a pick: lets `fit` get what it needs (vectors) for all of them at once.
+    prepare: Callable[[Sequence[ClipCandidate]], None] = lambda _cands: None
     #: True for a clip whose file is already in the cache (it costs no data).
     on_disk: Callable[[ClipCandidate], bool] = lambda _c: False
     #: Bytes this pick may still download; None: no limit.

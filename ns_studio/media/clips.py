@@ -20,6 +20,7 @@ from typing import Any
 
 from ns_common import ffmpeg as ff
 from ns_common.db import Db
+from ns_common.embed_client import to_blob
 from ns_common.errors import NsError
 from ns_common.logging import NsLogger
 from ns_common.paths import Paths
@@ -37,6 +38,7 @@ from ns_studio.media.footage import (
     norm_path,
     pick_best,
 )
+from ns_studio.media.footage_fit import FitScorer
 from ns_studio.media.formats import footage_orientation, shot_range
 from ns_studio.media.job_formats import job_format
 from ns_studio.media.presets import VisualTreatment, visual_treatment
@@ -169,6 +171,8 @@ class ClipCache:
         self._disk: set[tuple[str, str]] | None = None
         #: Files this run of the stage took from the cache or added to it: never evicted while it runs.
         self.touched: set[Path] = set()
+        #: Vectors of the words of clips (`FitScorer`), by clip: written to the table with a download.
+        self.vectors: dict[tuple[str, str], list[float]] = {}
         self.sources = {s.name: s for s in sources}
         self.now = now
         self.log = log
@@ -225,15 +229,17 @@ class ClipCache:
         """Clips in the cache as candidates, newest first: what a job at its data limit may still use."""
         out: list[ClipCandidate] = []
         rows = self.db.query(
-            "select source, clip_id, url, license, width, height, duration, local_path, keywords"
+            "select source, clip_id, url, license, width, height, duration, local_path, keywords, title, tags"
             " from clips where local_path is not null order by fetched_at desc"
         )
         for r in rows:
             if not r["width"] or not r["height"] or not Path(r["local_path"]).exists():
                 continue
-            words = tuple(json.loads(r["keywords"] or "[]"))
+            # what the site said when it is stored, else the words that fetched the clip
+            words = tuple(json.loads(r["tags"] or r["keywords"] or "[]"))
             c = ClipCandidate(r["source"], r["clip_id"], r["url"], "", int(r["width"]), int(r["height"]),
-                              float(r["duration"] or 0.0), words, ", ".join(words), r["license"],
+                              float(r["duration"] or 0.0), words, r["title"] or ", ".join(words),
+                              r["license"],
                               size=Path(r["local_path"]).stat().st_size)
             if c.orientation == orientation:
                 out.append(c)
@@ -257,14 +263,18 @@ class ClipCache:
                           limit_mb=mb(self.budget_bytes or 0), left_mb=mb(left or 0), **data)
 
     def policy(
-        self, *, fit: Callable[[ClipCandidate], float] | None, seed: int, sections: Sections
+        self, *, fit: Callable[[ClipCandidate], float] | None, seed: int, sections: Sections,
+        prepare: Callable[[Sequence[ClipCandidate]], None] | None = None,
     ) -> PickPolicy:
         """What `pick_for_slots` needs to share clips between shots and keep to the data limit."""
-        return PickPolicy(
+        policy = PickPolicy(
             limits=self.limits, sections=sections, max_uses=max(1, self.limits.max_uses_per_clip), fit=fit,
             on_disk=self.on_disk, budget_bytes=self.budget_left(), seed=seed,
             cached=self.cached_candidates, note=self.note_limit,
         )
+        if prepare is not None:
+            policy.prepare = prepare
+        return policy
 
     def _got_bytes(self, n: int) -> None:
         self.bytes += n
@@ -332,11 +342,12 @@ class ClipCache:
         now = self.now().isoformat()
         self.db.execute(
             "insert or replace into clips(source, clip_id, url, license, width, height, duration, local_path,"
-            " fetched_at, keywords, title, tags, size_bytes, last_used_at)"
-            " values (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " fetched_at, keywords, title, tags, size_bytes, last_used_at, embedding)"
+            " values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (cand.source, cand.id, cand.page_url, cand.license, cand.width, cand.height, cand.duration,
              str(dest), now, json.dumps(list(keywords)), cand.title, json.dumps(list(cand.tags)),
-             dest.stat().st_size if dest.exists() else None, now),
+             dest.stat().st_size if dest.exists() else None, now,
+             to_blob(vec) if (vec := self.vectors.get((cand.source, cand.id))) else None),
         )
         self.touched.add(dest)
         if self.log:
@@ -718,6 +729,8 @@ def select_for_beat(
                 if (c.source, c.id) not in seen:
                     seen.add((c.source, c.id))
                     pool.append((c, kw))
+        if policy is not None:
+            policy.prepare([c for c, _k in pool])
         picks = pick_for_slots(
             [c for c, _k in pool], slots, used=used, blocked=blocked, dark=dark, wanted=wanted,
             exclude=exclude, policy=policy,
@@ -757,7 +770,8 @@ def select_for_beat(
             if relaxed is not None:
                 relaxed.update((c.source, c.id) for c in relaxed_picks)
             kw_of = {(c.source, c.id): k for c, k in pool}
-            return [(c, kw_of[(c.source, c.id)]) for c in relaxed_picks]
+            # a clip from the cache (data limit) was not found by a keyword of this search: it takes the first
+            return [(c, kw_of.get((c.source, c.id), kws[0] if kws else "")) for c in relaxed_picks]
     if policy is not None and policy.budget_bytes is not None:
         picks = _within_limit(
             [], slots, used=used, blocked=blocked, dark=dark, wanted=wanted, exclude=exclude, policy=policy,
@@ -789,6 +803,7 @@ def _within_limit(
     cached = policy.cached(wanted) + (policy.cached(other) if other is not None else [])
     have = [c for c in [*candidates, *cached] if policy.on_disk(c)]
     have = list({(c.source, c.id): c for c in have}.values())
+    policy.prepare(have)
     free = replace(policy, budget_bytes=0)
     # last tier: every clip may be shown again over its own parts (no room left is not a reason to download)
     again = replace(free, max_uses=1_000_000, sections=Sections(policy.limits.section_gap_s))
@@ -799,6 +814,7 @@ def _within_limit(
         if picks is not None:
             policy.note("footage_budget_reached", slots=len(slots))
             return picks
+    policy.prepare(cached)
     over = pick_for_slots([*candidates, *cached], slots, used=used, blocked=blocked, dark=dark, wanted=wanted,
                           exclude=exclude, policy=replace(policy, budget_bytes=None))
     if over is None:
@@ -941,8 +957,13 @@ def assign_clips(
     extra_keywords: Sequence[str] = (),
     probe: BlackProbe | None = None,
     label: str = "",
+    scorer: FitScorer | None = None,
+    words: Sequence[Word] = (),
 ) -> list[Shot]:
-    """Choose, download and time-place one clip per slot; clips are never repeated within the video.
+    """Choose, download and time-place one clip per slot; a clip is shown in one part of the video only.
+
+    With `scorer` the clips whose tags and title fit the beat (and what `words` say there) win over those the
+    site listed first (03-03); a clip may fill several shots of the part, each with its own part of the file.
 
     `extra_keywords` (the channel's seed keywords) join the other beats' keywords as search words for a beat
     whose own pool runs dry. A shot picked by the NS-W405 relaxation carries `relaxed=True`.
@@ -960,8 +981,11 @@ def assign_clips(
     shots: list[Shot] = []
     spares_left = spare_bound(len(slots))
     excluded = cache.excluded  # the stage's: a dead or black clip is not tried again
+    if scorer is not None:
+        scorer.vectors = cache.vectors  # one dict: what the scorer knows, the cache writes with the download
     for bi, beat in enumerate(beats):
         pending = [s for s in slots if s.beat == bi]
+        fit = scorer.for_beat(beat, words) if scorer is not None else None
         elsewhere = [k for j, b in enumerate(beats) if j != bi for k in b["keywords"]]
         relaxed: set[tuple[str, str]] = set()
         last_failure: NsError | None = None
@@ -971,7 +995,8 @@ def assign_clips(
                     searcher, beat["keywords"], str(beat.get("mood", "")), pending,
                     used=before, blocked=blocked, wanted=wanted, allow_other=allow_other,
                     extra_keywords=[*elsewhere, *extra_keywords], relaxed=relaxed, exclude=excluded,
-                    policy=cache.policy(fit=None, seed=seed, sections=sections),
+                    policy=cache.policy(fit=fit, seed=seed, sections=sections,
+                                        prepare=scorer.prepare if scorer is not None else None),
                 )
             except NsError as e:
                 if last_failure is None or e.code != "NS-E402":
@@ -1060,6 +1085,7 @@ class ClipsStage:
 
     name: str = "clips"
     tenant: Tenant = None
+    uses_embed: bool = True  # matches footage to the narration with the embed service (leased)
     inputs: tuple[str, ...] = ("visual_plan.json", "captions/report.json", "story.json")
     outputs: tuple[str, ...] = ("clips/shots.json",)
 
@@ -1079,7 +1105,8 @@ class ClipsStage:
         searcher = Searcher(ctx.services.clip_sources, log=ctx.log, lemma=make_lemmatizer(ctx.paths))
         blocked = blocked_for_job(ctx, ("clips/shots.json",))
         probe = treatment_probe(treatment, (fmt.canvas.w, fmt.canvas.h)) if ff.available() else None
-        planned: list[tuple[int, list[dict[str, Any]], list[ShotSlot], float]] = []
+        scorer = FitScorer(ctx.services.embed, ctx.db, ctx.log)
+        planned: list[tuple[int, list[dict[str, Any]], list[ShotSlot], float, list[Word]]] = []
         for p in parts:
             n = p["n"]
             timeline = ctx.read_json(f"captions/s{n}.json")
@@ -1087,16 +1114,18 @@ class ClipsStage:
             beats = [b for b in plan if b.get("part") in (n, None)] or [fallback_beat(ctx)]
             total_s = float(timeline["audio_s"])
             spans = beat_spans(beats, words, total_s)
-            planned.append((n, beats, plan_slots(spans, shot_range(treatment.cut_range_s, fmt)), total_s))
-        cache.total = sum(len(slots) for _n, _b, slots, _t in planned)
+            slots = plan_slots(spans, shot_range(treatment.cut_range_s, fmt))
+            planned.append((n, beats, slots, total_s, words))
+        cache.total = sum(len(slots) for _n, _b, slots, _t, _w in planned)
         cache.report(force=True)  # "0 of N clips": the owner sees the size of the job before the first file
         out: dict[str, Any] = {}
         try:
-            for n, beats, slots, total_s in planned:
+            for n, beats, slots, total_s, words in planned:
                 shots = assign_clips(
                     beats=beats, slots=slots, searcher=searcher, cache=cache, blocked=blocked,
                     seed=clip_seed(ctx, f"s{n}"), wanted=footage_orientation(fmt),
                     extra_keywords=ctx.channel.seed_keywords, probe=probe, label=f"s{n}",
+                    scorer=scorer, words=words,
                 )
                 out[f"s{n}"] = {
                     "total_s": total_s,

@@ -34,6 +34,7 @@ from ns_studio.media.clips import (
     treatment_probe,
 )
 from ns_studio.media.diskfull import run_ffmpeg
+from ns_studio.media.footage_fit import FitScorer
 from ns_studio.media.master import (
     CARD_S,
     ChapterTiming,
@@ -157,20 +158,22 @@ def run_clips_master(ctx: JobContext) -> None:
     probe = treatment_probe(treatment, LANDSCAPE) if ff.available() else None
     used: set[tuple[str, str]] = set()
     shots: list[Shot] = []
+    scorer = FitScorer(ctx.services.embed, ctx.db, ctx.log)
     planned = []
     for ch, t in zip(chapters, timeline, strict=True):
         beats = [b for b in plan if b.get("chapter") == ch.n] or [fallback_beat(ctx)]
         words = load_words(ctx, f"c{ch.n}")
         spans = beat_spans(beats, words, t.end - t.audio_start)
-        planned.append((ch, t, beats, plan_slots(spans, treatment.long_cut_range_s)))
-    cache.total = sum(len(slots) for _ch, _t, _b, slots in planned)
+        planned.append((ch, t, beats, plan_slots(spans, treatment.long_cut_range_s), words))
+    cache.total = sum(len(slots) for _ch, _t, _b, slots, _w in planned)
     cache.report(force=True)  # "0 of N clips": the size of the job before the first file (FR F5)
     try:
-        for ch, t, beats, slots in planned:
+        for ch, t, beats, slots, words in planned:
             got = assign_clips(
                 beats=beats, slots=slots, searcher=searcher, cache=cache, blocked=blocked,
                 seed=clip_seed(ctx, f"long|{ch.n}"), wanted="landscape", used=used, allow_other=False,
                 extra_keywords=ctx.channel.seed_keywords, probe=probe, label=f"c{ch.n}",
+                scorer=scorer, words=words,
             )
             shots += [_shift(s, t.audio_start) for s in got]
             ctx.log.info("clips_selected", job_id=ctx.job_id, item="long", chapter=ch.n, shots=len(got))

@@ -19,7 +19,10 @@ def _events(ctx) -> list[dict]:
             for line in f.read_text(encoding="utf-8").splitlines()]
 
 
-def _replay(tmp_home: Path, **cache_kw):
+def _replay(tmp_home: Path, *, fit: bool = True, **cache_kw):
+    """The 88-shot plan through `assign_clips` as the clips stage calls it (with the fit matching on)."""
+    from ns_studio.media.footage_fit import FitScorer
+
     ctx = make_ctx(tmp_home)
     src = fr.ReplaySource()
     cache = ClipCache(ctx.db, ctx.paths, [src], log=ctx.log, **cache_kw)
@@ -28,6 +31,7 @@ def _replay(tmp_home: Path, **cache_kw):
     shots = assign_clips(
         beats=fr.beats(), slots=slots, searcher=Searcher([src]), cache=cache, blocked=set(), seed=7,
         wanted="portrait", extra_keywords=["horror story"], label="s1",
+        scorer=FitScorer(ctx.services.embed, ctx.db, ctx.log) if fit else None,
     )
     return ctx, src, cache, slots, shots
 
@@ -300,3 +304,91 @@ def test_the_clips_stage_tidies_the_cache_before_it_downloads(tmp_home: Path):
     _prepare_job(ctx)
     ClipsStage().run(ctx)
     assert not old.exists()
+
+
+# ---- 03-03 + 08b-05: footage that fits the narration ------------------------------------------------------
+
+
+def _about(beat: dict, tags: tuple[str, ...]) -> bool:
+    from ns_studio.media.footage_fit import words_of
+
+    return bool(words_of(" ".join(beat["keywords"])) & words_of(" ".join(tags)))
+
+
+def _fit_rate(ctx, shots, beats_) -> float:
+    """Share of shots whose clip's tags (as the cache stored them) carry a word of the beat's keywords."""
+    rows = ctx.db.query("select clip_id, tags from clips")
+    tags = {r["clip_id"]: tuple(json.loads(r["tags"])) for r in rows}
+    return sum(_about(beats_[s.beat], tags[s.clip_id]) for s in shots) / len(shots)
+
+
+def test_footage_is_matched_to_the_beat_by_what_the_site_says_about_it(tmp_path: Path, monkeypatch):
+    from ns_studio.media.footage import FootageLimits
+
+    beats_ = fr.beats()
+    # before: the site's order, a clip of its own per shot (what rc8 did); two homes so that no clip of the
+    # first run is in the cache of the second
+    monkeypatch.setenv("NIGHTSHIFT_HOME", str(tmp_path / "before"))
+    ctx0, _s, _c, _sl, before = _replay(
+        tmp_path, fit=False, limits=FootageLimits(max_uses_per_clip=1, size_weight=0.0))
+    monkeypatch.setenv("NIGHTSHIFT_HOME", str(tmp_path / "after"))
+    ctx, _s, cache, _sl, after = _replay(tmp_path)
+    old_rate, new_rate = _fit_rate(ctx0, before, beats_), _fit_rate(ctx, after, beats_)
+    print(f"FIT before={old_rate:.2f} after={new_rate:.2f} bytes_after={cache.bytes / fr.MB:.1f} MB")
+    assert new_rate >= 0.9 and new_rate >= old_rate + 0.25
+    assert cache.bytes < SHORT_TARGET_BYTES
+
+
+def test_words_alone_match_when_the_embedding_service_is_down_and_the_job_says_so(tmp_home: Path):
+    from ns_common.errors import NsError
+    from ns_studio.media.footage_fit import FitScorer
+
+    class Down:
+        def embed(self, texts):
+            raise NsError("NS-E316", "embed: connection refused")
+
+        def health(self):
+            return False
+
+    ctx = make_ctx(tmp_home)
+    src = fr.ReplaySource()
+    cache = ClipCache(ctx.db, ctx.paths, [src], log=ctx.log)
+    shots = assign_clips(
+        beats=fr.beats(), slots=fr.slots_88(), searcher=Searcher([src]), cache=cache, blocked=set(), seed=7,
+        wanted="portrait", extra_keywords=["horror story"], label="s1",
+        scorer=FitScorer(Down(), ctx.db, ctx.log),
+    )
+    assert len(shots) == 88 and _fit_rate(ctx, shots, fr.beats()) >= 0.9
+    said = [e for e in _events(ctx) if e["event"] == "clip_fit_words_only"]
+    assert len(said) == 1 and said[0]["level"] == "WARN"
+
+
+def test_the_vector_of_a_downloaded_clip_is_stored_and_a_cached_clip_is_matched_without_the_service(
+    tmp_home: Path,
+):
+    from ns_common.embed_client import FakeEmbed, from_blob
+    from ns_studio.media.footage_fit import FitScorer
+
+    ctx = make_ctx(tmp_home)
+    src = fr.ReplaySource()
+    cache = ClipCache(ctx.db, ctx.paths, [src], log=ctx.log)
+    shots = assign_clips(
+        beats=fr.beats()[:2], slots=[s for s in fr.slots_88() if s.beat < 2], searcher=Searcher([src]),
+        cache=cache, blocked=set(), seed=7, wanted="portrait", label="s1",
+        scorer=FitScorer(FakeEmbed(), ctx.db, ctx.log),
+    )
+    rows = ctx.db.query("select clip_id, embedding, tags from clips")
+    assert rows and all(r["embedding"] and len(from_blob(r["embedding"])) == 256 for r in rows)
+    assert {s.clip_id for s in shots} == {r["clip_id"] for r in rows}
+
+    class Counting(FakeEmbed):
+        calls = 0
+
+        def embed(self, texts):
+            Counting.calls += len(texts)
+            return super().embed(texts)
+
+    scorer = FitScorer(Counting(), ctx.db, ctx.log)
+    cached = cache.cached_candidates("portrait")
+    scorer.prepare(cached)
+    assert cached and Counting.calls == 0  # every vector came from the table

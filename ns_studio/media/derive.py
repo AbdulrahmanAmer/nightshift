@@ -30,6 +30,7 @@ from ns_studio.media.clips import (
     record_footage_cost,
     treatment_probe,
 )
+from ns_studio.media.footage_fit import FitScorer
 from ns_studio.media.formats import footage_orientation, shot_range, style_for_format
 from ns_studio.media.job_formats import job_format, job_format_entry
 from ns_studio.media.master import ShortSpec, load_shorts, load_words
@@ -150,6 +151,7 @@ def derive_short(
         beats=beats, slots=slots, searcher=searcher, cache=cache, blocked=blocked, seed=seed,
         wanted=footage_orientation(fmt), used=used, extra_keywords=ctx.channel.seed_keywords,
         probe=treatment_probe(treatment, canvas) if ff.available() else None, label=item,
+        scorer=FitScorer(ctx.services.embed, ctx.db, ctx.log), words=words,
     )
     luma = fit_caption_contrast(
         words=words, style=style, opts=opts, shots=shots, total_s=total, size=canvas, ass_path=ass,
@@ -183,6 +185,7 @@ class ShortsDeriveStage:
 
     name: str = "shorts_derive"
     tenant: Tenant = None
+    uses_embed: bool = True  # matches footage to the narration with the embed service (leased)
     inputs: tuple[str, ...] = (
         "shorts_timing.json", "visual_plan.json", "captions/report.json", "short_combos.json",
     )
