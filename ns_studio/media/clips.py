@@ -778,6 +778,10 @@ def select_for_beat(
             other=other if allow_other else None,
         )
         if picks is not None:
+            # a clip the reuse rules block, or one this video already shows, is a relaxed pick here too
+            again = {(c.source, c.id) for c in picks} & (blocked | used)
+            if again and relaxed is not None:
+                relaxed.update(again)
             return [(c, kws[0] if kws else "") for c in picks]
     raise NsError("NS-E402", f"keywords {kws} mood {mood!r}: {len(pool)} candidates for {len(slots)} slots")
 
@@ -1065,10 +1069,9 @@ def assign_clips(
                                 )
                         break
                     ss = clear
-                # The final policy gate (`ClipReuse`) fails a clip that shows in two shots of an item unless
-                # a shot is marked `relaxed`; a second part of one file is not a repeat, so those shots carry
-                # the mark until the gate tells overlapping parts from separate ones (policy/ is not T12's).
-                again = sections.uses(key) > 0
+                # footage seen twice (only the last-resort repeat does it) is a relaxed pick; another part of
+                # the same clip is not: the final gate (`ClipReuse`) compares the parts the same way
+                again = any(ss < b and a < ss + slot.length for a, b in sections.intervals(key))
                 used.add(key)
                 sections.add(key, ss, slot.length)
                 pending.remove(slot)

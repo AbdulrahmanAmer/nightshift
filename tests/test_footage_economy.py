@@ -7,6 +7,8 @@ import statistics
 from datetime import UTC, datetime
 from pathlib import Path
 
+import pytest
+
 from ns_studio.media.clips import ClipCache, Searcher, assign_clips
 from tests import footage_replay as fr
 from tests.helpers import make_ctx
@@ -72,6 +74,42 @@ def test_at_the_data_limit_the_job_reuses_its_clips_says_so_and_never_fails(tmp_
     assert cache.bytes <= limit and cache.limit_reuses > 0
     reached = [e for e in _events(ctx) if e["event"] == "footage_budget_reached"]
     assert reached and reached[0]["level"] == "WARN" and reached[0]["data"]["limit_mb"] == 40.0
+
+
+@pytest.mark.parametrize("limit_mb", [None, 40])
+def test_the_final_gate_passes_shared_clips_and_warns_only_of_footage_seen_twice(tmp_home: Path, limit_mb):
+    from ns_studio.policy.final_checks import ClipReuse
+
+    kw = {} if limit_mb is None else {"budget_bytes": limit_mb * fr.MB}
+    ctx, _src, _cache, _slots, shots = _replay(tmp_home, **kw)
+    ctx.write_json("clips/shots.json", {"s1": {"total_s": 1.0, "shots": [s.to_json() for s in shots]}})
+    res = ClipReuse().run(ctx)
+    assert res.passed, res.detail
+    assert ("NS-W405" in res.detail) == (limit_mb is not None)
+
+
+def test_a_blocked_clip_taken_at_the_data_limit_is_marked_as_reused(tmp_home: Path):
+    """The search finds nothing and the cache holds only a clip the rules block: the gate must be told."""
+    from ns_studio.media.clips import select_for_beat
+    from ns_studio.media.footage import Sections
+    from ns_studio.media.shotplan import ShotSlot
+
+    class Nothing(fr.ReplaySource):
+        def search(self, *a, **k):
+            return []
+
+    ctx = make_ctx(tmp_home)
+    cache = ClipCache(ctx.db, ctx.paths, [fr.ReplaySource()], log=ctx.log, budget_bytes=0)
+    have = cache.sources["pixabay"].search(fr.PHRASES[0][0], orientation="portrait")[0]
+    cache.ensure(have, ["x"])
+    key = (have.source, have.id)
+    relaxed: set[tuple[str, str]] = set()
+    picks = select_for_beat(
+        Searcher([Nothing()]), ["x"], "", [ShotSlot(0, 0.0, 2.0)], used=set(), blocked={key},
+        wanted=have.orientation, relaxed=relaxed,
+        policy=cache.policy(fit=None, seed=1, sections=Sections()),
+    )
+    assert [(c.source, c.id) for c, _k in picks] == [key] and relaxed == {key}
 
 
 def test_without_any_clip_to_reuse_one_more_comes_over_the_limit_rather_than_fail(tmp_home: Path):
