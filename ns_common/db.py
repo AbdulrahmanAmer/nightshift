@@ -95,15 +95,27 @@ class Db:
             have = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
             for name, decl in columns:
                 if name not in have:
-                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
+                    try:
+                        conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
+                    except sqlite3.OperationalError as e:
+                        # another process migrated the same file between the check and this ALTER
+                        if "duplicate column name" not in str(e):
+                            raise
 
     def execute(self, sql: str, params: Sequence | Mapping = ()) -> sqlite3.Cursor:
         return self.connect().execute(sql, params)
 
     def executemany(self, sql: str, rows: Iterable[Sequence]) -> None:
         conn = self.connect()
-        with conn:
+        # the connection is in autocommit (isolation_level=None): `with conn:` would begin nothing, so the
+        # transaction is explicit, and a failing row takes the earlier ones back with it
+        conn.execute("BEGIN")
+        try:
             conn.executemany(sql, rows)
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+        conn.execute("COMMIT")
 
     def query(self, sql: str, params: Sequence | Mapping = ()) -> list[sqlite3.Row]:
         return list(self.connect().execute(sql, params).fetchall())

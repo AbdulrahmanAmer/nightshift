@@ -642,14 +642,14 @@ def test_turning_the_engine_test_voice_off_ends_on_the_real_voice_engine(
 
 
 def test_the_name_and_theme_in_ui_prefs_follow_only_the_answers_that_changed(tmp_path: Path) -> None:
-    kept = install_with(tmp_path, owner_name="Abdo", ui_theme="dark")
+    kept = install_with(tmp_path, owner_name="Sam", ui_theme="dark")
     prefs = kept.paths.config / "ui_prefs.json"
     prefs.write_text(
-        json.dumps({"owner_name": "Abdo", "theme": "soft"}), encoding="utf-8"
+        json.dumps({"owner_name": "Sam", "theme": "soft"}), encoding="utf-8"
     )  # picked in the dashboard
-    ctx = reinstall_ctx(tmp_path, example_answers(owner_name="Abdulrahman", ui_theme="dark"))
+    ctx = reinstall_ctx(tmp_path, example_answers(owner_name="Sam", ui_theme="dark"))
     S01Questions().run(ctx)
-    assert json.loads(prefs.read_text(encoding="utf-8")) == {"owner_name": "Abdulrahman", "theme": "soft"}
+    assert json.loads(prefs.read_text(encoding="utf-8")) == {"owner_name": "Sam", "theme": "soft"}
 
 
 def test_setup_says_which_earlier_files_it_is_using_when_nothing_changed(tmp_path: Path) -> None:

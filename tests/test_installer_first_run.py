@@ -313,10 +313,10 @@ def test_the_support_contact_comes_from_installer_support_json(tmp_path, monkeyp
     app = tmp_path / "app"
     (app / "installer").mkdir(parents=True)
     (app / "installer" / "support.json").write_text(
-        json.dumps({"name": " Abdo ", "driveUrl": "https://drive.google.com/x"}), encoding="utf-8"
+        json.dumps({"name": " Sam ", "driveUrl": "https://drive.google.com/x"}), encoding="utf-8"
     )
     s.ctl.cfg.app_path = app
-    assert s.ctl._load_support() == {"name": "Abdo", "driveUrl": "https://drive.google.com/x"}
+    assert s.ctl._load_support() == {"name": "Sam", "driveUrl": "https://drive.google.com/x"}
     (app / "installer" / "support.json").write_text(
         json.dumps({"name": 5, "driveUrl": "javascript:alert(1)"}), encoding="utf-8"
     )

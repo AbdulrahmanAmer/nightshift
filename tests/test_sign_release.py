@@ -165,3 +165,38 @@ def test_a_byte_order_mark_before_the_key_is_not_part_of_the_key() -> None:
         said = done.stdout.decode("ascii", errors="replace").strip()
         assert (done.returncode, said) == (0, want), (given[:3], done.stdout, done.stderr)
     assert sign_release.read_key("﻿# the backup key\n" + key.decode("ascii") + "\n") == TEST_SEED
+
+
+def test_the_real_signer_asks_cryptography_by_name_and_signs_with_what_it_gives(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """11-13: `real_signer` finds `cryptography` through `importlib` (the type check cannot resolve a package
+    that only the signing machine has). Proven here against a stand-in package: the key is built from the
+    seed, the public half is the one the key gives, and the signature is the key's own. The real package's
+    bytes are compared with the reference code above when it is installed."""
+    import sys
+    import types
+
+    made: list[bytes] = []
+
+    class Key:
+        def public_key(self) -> object:
+            return types.SimpleNamespace(public_bytes_raw=lambda: b"P" * 32)
+
+        def sign(self, message: bytes) -> bytes:
+            return b"S" + message
+
+        @classmethod
+        def from_private_bytes(cls, seed: bytes) -> Key:
+            made.append(seed)
+            return cls()
+
+    names = ("cryptography", "cryptography.hazmat", "cryptography.hazmat.primitives",
+             "cryptography.hazmat.primitives.asymmetric", "cryptography.hazmat.primitives.asymmetric.ed25519")
+    for name in names:
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    monkeypatch.setattr(sys.modules[names[-1]], "Ed25519PrivateKey", Key, raising=False)
+    for parent, child in zip(names, names[1:], strict=False):
+        monkeypatch.setattr(sys.modules[parent], child.rsplit(".", 1)[1], sys.modules[child], raising=False)
+    signer = sign_release.real_signer(b"\x07" * 32)
+    assert made == [b"\x07" * 32] and signer.public == b"P" * 32 and signer.sign(b"m") == b"Sm"

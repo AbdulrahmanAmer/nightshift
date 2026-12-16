@@ -1249,9 +1249,30 @@ def _duration(job_dir: Path, item: str) -> float | None:
 
 _INSERT_OUTPUT = (
     "insert into outputs(output_id, job_id, channel, kind, k, title, path, duration_s, combo_id,"
-    " status, profile, created_at) values (?,?,?,?,?,?,?,?,?,'pending',?,?)"
+    " status, profile, created_at, phash) values (?,?,?,?,?,?,?,?,?,'pending',?,?,?)"
     " on conflict(output_id) do nothing"
 )
+#: The originality check's index (`ns_studio/policy/final_checks.py` INDEX_NAME): the one place outside
+#: `studio.db` that holds a video's hash, so a video put back keeps it.
+PHASH_INDEX = "phash_index.jsonl"
+
+
+def _hashes(paths: Paths) -> dict[str, str]:
+    """`<job id>/<item>` -> hash, from the originality index. A missing file or a torn line gives less, never
+    an error: the hash is a convenience of the row, not a reason to stop a restore."""
+    found: dict[str, str] = {}
+    try:
+        text = read_text_retry(paths.data / PHASH_INDEX)
+    except OSError:
+        return found
+    for line in text.splitlines():
+        try:
+            row = json.loads(line)
+            if row["hash"] and isinstance(row["hash"], str):
+                found[f"{row['job_id']}/{row['item']}"] = row["hash"]
+        except (ValueError, KeyError, TypeError):
+            continue
+    return found
 
 
 def put_back_videos(paths: Paths, db: Any, since: float | None) -> dict[str, Any]:
@@ -1273,13 +1294,15 @@ def insert_videos(db: Any, rows: list[tuple[Any, ...]]) -> list[str]:
 
 def find_videos(paths: Paths, db: Any, since: float | None) -> dict[str, Any]:
     """D8, reading only: each job folder whose `outbox/manifest.json` is newer than `since` (every one when
-    None) gives its items as `outputs` rows (`rows`, status `pending`, from the item's sheet `.json`) when
-    the database has no row of that id. An item whose sheet cannot be read is counted (`unreadable`); one
-    whose video is no longer where the manifest says (rejected, moved) is counted (`gone`)."""
+    None) gives its items as `outputs` rows (`rows`, status `pending`, from the item's sheet `.json`; the hash
+    from the originality index) when the database has no row of that id. An item whose sheet cannot be read
+    is counted (`unreadable`); one whose video is no longer where the manifest says (rejected, moved) is
+    counted (`gone`)."""
     from ns_common.models import Metadata
 
     rows: list[tuple[Any, ...]] = []
     unreadable = gone = 0
+    hashes = _hashes(paths)
     try:
         folders = sorted(p for p in paths.jobs_dir.iterdir() if p.is_dir())
     except FileNotFoundError:  # no job folder at all: positively no video. Any other OSError is raised: a
@@ -1313,7 +1336,8 @@ def find_videos(paths: Paths, db: Any, since: float | None) -> dict[str, Any]:
             if db.execute("select 1 from outputs where output_id=?", (output_id,)).fetchone():
                 continue
             rows.append((output_id, job_dir.name, meta.channel, meta.kind, meta.k, meta.title, str(mp4),
-                         _duration(job_dir, item), meta.combo_id, meta.profile, created))
+                         _duration(job_dir, item), meta.combo_id, meta.profile, created,
+                         hashes.get(output_id)))
     return {"rows": rows, "unreadable": unreadable, "gone": gone}
 
 

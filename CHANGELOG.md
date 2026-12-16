@@ -18,6 +18,10 @@ All notable changes to Nightshift are recorded here. The format follows
 - `dev/prove.py` works on any PC without naming its tools and its lock.
 
 ### Fixed
+- The smaller diagnostics zip hides the PC's names, folders and anything shaped like a key.
+- A log file that cannot be written no longer stops a job, and an FFmpeg that hangs ends with a clear error.
+- Videos put back after a database restore keep their originality hash.
+- Release tooling takes the repository's name from its checkout instead of spelling an account name.
 - The dashboard no longer switches to sample data for good when its first call reaches no engine; it asks again.
 - Taking the "fake voice" setup answer back brings the real voice engine back.
 - The story critic scores the same text about the same each time, against a scale with written meanings.
