@@ -484,3 +484,97 @@ def test_an_acquirer_without_heartbeat_is_fine_for_the_assistant():
     provider = SupervisorLlmProvider(lambda: {}, Plain())  # type: ignore[arg-type]
     provider.acquire()
     provider.release()
+
+
+# ---------------------------------------------------------------- A-11: the chat while a job holds the card
+
+
+class JobHoldsCard:
+    """The engine's `/status` while a job holds the card, and the loaded model's answers. No lease is given."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, replies: list[Any], **llama: Any) -> None:
+        import httpx
+
+        from ns_dashboard.assistant import llm as L
+
+        self.llama = {"state": "ready", "port": 8080, "model_alias": "code,story"} | llama
+        self.status: dict[str, Any] = {"gpu_owner": "studio:j1", "gpu_service": "llama", "gpu_held_s": 750}
+        self.replies, self.asked, self.leases = replies, [], []
+
+        def answer(request: httpx.Request) -> httpx.Response:
+            if not request.url.path.endswith("/chat/completions"):  # the dashboard's own /status polls
+                raise httpx.ConnectError("no engine in this test")
+            self.asked.append(str(request.url))
+            item = self.replies.pop(0)
+            if isinstance(item, Exception):
+                raise item
+            if callable(item):
+                item = item()
+            return httpx.Response(200, json={"choices": [{"message": item, "finish_reason": "stop"}]})
+
+        real = httpx.Client
+        monkeypatch.setattr("ns_common.llm_client.httpx.Client",
+                            lambda **kw: real(transport=httpx.MockTransport(answer), **kw))
+        self.provider = L.SupervisorLlmProvider(lambda: self.status | {"services": {"llama": self.llama}}, self)  # type: ignore[arg-type]
+
+    def acquire(self, *a: Any, **kw: Any) -> Any:
+        self.leases.append("acquire")
+        raise AssertionError("the chat asked for the card a job holds")
+
+    def release(self, *a: Any) -> None:
+        self.leases.append("release")
+
+    def voice_takes_over(self) -> None:
+        self.status |= {"gpu_service": "tts"}
+        self.llama["state"] = "stopped"
+
+
+def chat_beside(tmp_home: Path, card: JobHoldsCard, text: str = "hello") -> tuple[Any, list[dict[str, Any]]]:
+    dash, _, _ = make(tmp_home)
+    dash.assistant.provider = card.provider
+    return dash, run_chat(dash, text)
+
+
+def test_the_chat_answers_with_the_jobs_loaded_model_and_takes_no_lease(tmp_home: Path, monkeypatch):
+    card = JobHoldsCard(monkeypatch, [say("Hi there.")])
+    _, events = chat_beside(tmp_home, card)
+    assert kinds(events) == ["conversation", "message", "done"], events
+    assert events[1]["payload"]["text"] == "Hi there."
+    assert card.asked == ["http://127.0.0.1:8080/v1/chat/completions"] and card.leases == []
+
+
+@pytest.mark.parametrize("change", [
+    {"llama": {"model_alias": "story"}}, {"llama": {"state": "starting"}},
+    {"status": {"gpu_service": "tts"}}, {"status": {"gpu_owner": "opencode"}},
+])  # fmt: skip
+def test_else_the_chat_says_who_has_the_card_and_for_how_long(tmp_home: Path, monkeypatch, change):
+    card = JobHoldsCard(monkeypatch, [])
+    card.llama |= change.get("llama", {})
+    card.status |= change.get("status", {})
+    dash, events = chat_beside(tmp_home, card)
+    assert kinds(events) == ["conversation", "busy", "done"]
+    said = events[1]["payload"]["message"]
+    assert f"{card.status['gpu_owner']} has had the graphics card for 12 minutes" in said
+    assert len(dash.assistant_store.queued()) == 1 and card.asked == [] and card.leases == []
+
+
+def test_a_job_that_moves_the_card_during_the_first_call_leaves_the_request_queued(tmp_home: Path, monkeypatch):
+    import httpx
+
+    card = JobHoldsCard(monkeypatch, [httpx.ReadError("the model was stopped")])
+    dash, events = chat_beside(tmp_home, card)
+    assert kinds(events) == ["conversation", "busy", "done"]
+    assert len(dash.assistant_store.queued()) == 1 and card.leases == []
+
+
+def test_a_job_that_moves_the_card_between_two_calls_ends_the_answer_clearly(tmp_home: Path, monkeypatch):
+    card = JobHoldsCard(monkeypatch, [])
+
+    def first() -> dict[str, Any]:
+        card.voice_takes_over()
+        return call("list_channels")
+
+    card.replies.append(first)
+    dash, events = chat_beside(tmp_home, card)
+    assert kinds(events)[-2:] == ["message", "done"] and "I had to stop" in events[-2]["payload"]["text"]
+    assert len(card.asked) == 1 and card.leases == [] and dash.assistant_store.queued() == []

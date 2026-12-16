@@ -221,7 +221,7 @@ def _llama(
         cmd += ["--n-cpu-moe", str(fl.n_cpu_moe)]
     if fl.spec_type and mtp:
         cmd += ["--spec-type", fl.spec_type, "--spec-draft-n-max", str(fl.spec_draft_n_max or 3)]
-    # One slot, always: the GPU lock serialises every request anyway, and a build that gives each of N slots
+    # One slot, always: a chat beside a job waits for the job's call, and a build that gives each of N slots
     # ctx/N tokens would fail the Assistant's 9-12k token prompts and whole-story prompts (NS-E301).
     cmd += ["-np", "1"]
     if fl.threads:
