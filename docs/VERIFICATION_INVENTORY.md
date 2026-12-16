@@ -5,7 +5,7 @@ are kept between runs and maintained by the verification loop (docs/VERIFICATION
 starts as `U`; `tests/test_verification_inventory.py` fails when the code has an item this
 file does not list.
 
-Items: 275 (V-dev 151, V-ci 52, V-gpu 0, U 72).
+Items: 276 (V-dev 151, V-ci 52, V-gpu 0, U 73).
 
 | kind | id | status | evidence |
 |---|---|---|---|
@@ -281,6 +281,7 @@ Items: 275 (V-dev 151, V-ci 52, V-gpu 0, U 72).
 | service | `embed` | V-dev | dev fakes through the supervisor; real engines are V-gpu |
 | service | `tts` | V-dev | dev fakes through the supervisor; real engines are V-gpu |
 | service | `dashboard` | V-dev | dev fakes through the supervisor; real engines are V-gpu |
+| service | `whisper` | U |  |
 | workflow | `build-qwentts.yml` | U |  |
 | workflow | `ci.yml` | V-dev | every PR of 2026-11-04/05: 13 checks |
 | workflow | `release.yml` | V-dev | v0.1.10 and v0.1.11 assets verified |

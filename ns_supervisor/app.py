@@ -23,7 +23,7 @@ from fastapi.responses import JSONResponse, StreamingResponse  # pyright: ignore
 from pydantic import BaseModel, Field, StrictBool, StrictInt
 
 from installer.stage2.web import venvrepair
-from ns_common import first_start, homeguard
+from ns_common import card_times, first_start, homeguard
 from ns_common.atomic import sweep_stale_tmp
 from ns_common.config import load_install_state, load_runtime
 from ns_common.errors import NsError, describe
@@ -49,7 +49,7 @@ class AcquireBody(BaseModel):
     owner: str
     model_alias: str | None = None
     wait: bool = True
-    timeout_s: float = 7200
+    timeout_s: float = card_times.WAIT_CAP_S
     # The caller's own process (F-H47): the GPU is freed once it is gone. A pid that is not a positive whole
     # number (a string, 0, -5, 1.5, true) is refused with 422; missing means no check.
     pid: Annotated[StrictInt, Field(gt=0, le=0xFFFFFFFF)] | None = None

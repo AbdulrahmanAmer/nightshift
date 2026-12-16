@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from installer.stage2.web import venvrepair
-from ns_common import ports
+from ns_common import card_times, ports
 from ns_common.acquire import Endpoint, Service
 from ns_common.config import load_install_state
 from ns_common.errors import NsError, load_errors
@@ -34,6 +34,8 @@ class SupervisorClient:
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.client = client or httpx.Client(timeout=timeout_s)
+        #: The process named at every acquire that names none itself (None: none is named).
+        self.pid: int | None = None
 
     @classmethod
     def from_runtime(cls, rt: Runtime) -> SupervisorClient:
@@ -79,7 +81,8 @@ class SupervisorClient:
     ) -> Endpoint:
         """Acquire `service` for `owner`; blocks while the GPU is busy (up to `timeout_s`).
 
-        `pid`: the caller's own process; the engine frees the GPU once it is gone (sent only when given).
+        `pid`: the caller's own process (else `self.pid`); the engine frees the GPU once it is gone (sent only
+        when given).
         `vram_wait`: the nightly's load may wait for the card's memory inside `timeout_s` (sent only when set;
         anyone else gets NS-E208 at once when other programs hold it).
         """
@@ -90,11 +93,12 @@ class SupervisorClient:
             "wait": True,
             "timeout_s": timeout_s,
         }
+        pid = self.pid if pid is None else pid
         if pid is not None:
             body["pid"] = pid
         if vram_wait:
             body["vram_wait"] = True
-        r = self._call("POST", "/acquire", body=body, timeout_s=timeout_s + 240)
+        r = self._call("POST", "/acquire", body=body, timeout_s=card_times.answer_s(timeout_s))
         return Endpoint(str(r["endpoint"]), r.get("model_alias"))
 
     def release(self, service: Service, owner: str) -> None:

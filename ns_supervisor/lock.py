@@ -29,7 +29,9 @@ class _Waiter:
 class GpuLock:
     """One GPU tenant at a time. Waiters are served strictly in arrival order.
 
-    The holder may re-acquire with another service (a swap without leaving the queue). A waiter that
+    The holder may re-acquire with another service (a swap without leaving the queue): the later request is
+    the one that counts, and the engine ends an earlier one of the same owner that is still under way (its
+    guard compares the service too, 08a-07). A waiter that
     times out raises `NS-E201` and leaves the queue intact.
     """
 
@@ -95,9 +97,10 @@ class GpuLock:
         except ValueError:
             pass
 
-    def release(self, owner: str) -> bool:
-        """Release if `owner` holds the lock; returns False (and changes nothing) otherwise."""
-        if self.state.owner != owner:
+    def release(self, owner: str, service: str | None = None) -> bool:
+        """Release if `owner` holds the lock (with `service`: for that service); returns False (and changes
+        nothing) otherwise."""
+        if self.state.owner != owner or (service is not None and self.state.service != service):
             return False
         self._pass_on()
         return True

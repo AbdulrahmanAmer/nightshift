@@ -667,8 +667,8 @@ def test_status_says_simulated_only_when_it_is(tmp_path: Path) -> None:
         '{"name": "NVIDIA GeForce RTX 5060 Ti", "load_pct": 2.0, "vram_used_mb": 812, '
         '"vram_total_mb": 16311, "temp_c": 38.0}'
     )
-    assert sorted(rst) == ["busy", "gpu", "gpu_owner", "gpu_service", "holder_pid", "services", "session",
-                           "shutting_down", "uptime_s", "waiting"]  # fmt: skip
+    assert sorted(rst) == ["busy", "gpu", "gpu_held_s", "gpu_owner", "gpu_service", "holder_pid", "services",
+                           "session", "shutting_down", "uptime_s", "waiting"]  # fmt: skip
     assert "simulated" not in (EngineService._gpu(rst["gpu"]) or {"simulated": "no block"})
     assert GpuStatus(name="x").model_dump(mode="json") == {
         "name": "x", "load_pct": None, "vram_used_mb": None, "vram_total_mb": None, "temp_c": None,
@@ -801,6 +801,8 @@ ALLOWED: dict[tuple[str, str], str] = {
         "wraps FakeSmi itself (PcCard subclasses it, answering its own Card from the running llama's command)",
     ("tests/test_ns_tune.py", "dep"):
         "feeds scripted nvidia-smi output lines through the real SmiSource parser (a runner, as a recording does)",
+    ("tests/test_card_handover.py", "dep"):
+        "wraps FakeSmi itself (a subclass whose Card follows the processes that run): no second fake",
     ("tests/test_vram_busy.py", "dep"):
         "wraps FakeSmi itself (a subclass that answers a scripted list of its own Cards): no second fake",
 }
