@@ -261,7 +261,13 @@ def test_pipeline_clips_stage_then_final_gate(tmp_home: Path, monkeypatch: pytes
     ]
     ClipsStage().run(ctx)
     picks = ctx.read_json("clips/shots.json")["s1"]["shots"]
-    assert len(picks) == 5 and not any(s["relaxed"] for s in picks)
+    assert len(picks) == 5
+    # fresh footage is never an NS-W405 pick; only the second and later part of one file carries the mark
+    # the gate needs to let a clip show in two shots (T12: the gate cannot tell parts from a repeat yet)
+    first_use: set[str] = set()
+    for s in picks:
+        assert s["relaxed"] == (s["clip_id"] in first_use)
+        first_use.add(s["clip_id"])
     now = datetime.now(UTC)
     _gate(ctx, now)
     assert _result(ctx)["passed"]

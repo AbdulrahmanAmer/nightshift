@@ -149,7 +149,7 @@ def run_clips_master(ctx: JobContext) -> None:
     timeline = timeline_from_manifest(ctx)
     plan = ctx.read_json("visual_plan.json")
     treatment = visual_treatment(ctx.combo.visual_treatment)
-    cache = ClipCache(ctx.db, ctx.paths, ctx.services.clip_sources, log=ctx.log)
+    cache = ClipCache.for_job(ctx, long=True)
     cache.purge_expired()
     searcher = Searcher(ctx.services.clip_sources, log=ctx.log, lemma=make_lemmatizer(ctx.paths))
     blocked = blocked_for_job(ctx, ("clips/shots.json",))

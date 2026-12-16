@@ -194,7 +194,7 @@ class ShortsDeriveStage:
         manifest = ctx.read_json("audio/manifest.json")
         captions_report = ctx.read_json("captions/report.json")
         plan = ctx.read_json("visual_plan.json")
-        cache = ClipCache(ctx.db, ctx.paths, ctx.services.clip_sources, log=ctx.log)
+        cache = ClipCache.for_job(ctx, long=True)  # the master's data limit: its clips stage's cost counts
         searcher = Searcher(ctx.services.clip_sources, log=ctx.log, lemma=make_lemmatizer(ctx.paths))
         blocked = blocked_for_job(ctx, ("clips/shorts_shots.json",))
         used: set[tuple[str, str]] = set()  # one set for all Shorts: siblings never share a clip (NS-E611)
